@@ -19,7 +19,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26.0-rc.1"
+          go-version-file: go.mod
 
       - name: Build Linux binaries
         run: make build/linux
