@@ -138,6 +138,7 @@ func prepareConnectionRestart() error {
 
 type localService struct {
 	bridge *desktop.PlayerBridge
+	notice *desktop.UpdateNotice
 	port   int
 	stop   func()
 }
@@ -180,6 +181,14 @@ func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpda
 		<-mediaDone
 		return nil, err
 	}
+	notice, err := desktop.NewUpdateNotice(ctx, bc.Server.HTTP.Port, buildVersion, updater.prepare)
+	if err != nil {
+		bridge.Close()
+		cancel()
+		lis.Close()
+		<-mediaDone
+		return nil, err
+	}
 	var once sync.Once
 	var serverDone chan error
 	stop := func() {
@@ -212,8 +221,10 @@ func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpda
 		defer close(serverDone)
 		serverDone <- app.Serve(ctx, bc, app.Options{
 			WorkDir: layout.Data, AnalysisDir: filepath.Join(layout.Assets, "analysis"), ExternalMedia: true, OptionalAI: true, Listener: lis,
-			WrapHandler: func(h http.Handler) http.Handler { return desktop.WebUpdateHandler(layout.Assets, bridge.Wrap(h)) },
-			Ready:       func() { close(ready) },
+			WrapHandler: func(h http.Handler) http.Handler {
+				return desktop.WebUpdateHandler(layout.Assets, notice.Wrap(bridge.Wrap(h)))
+			},
+			Ready: func() { close(ready) },
 		})
 	}()
 	select {
@@ -225,7 +236,7 @@ func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpda
 	case <-ready:
 	}
 	ok = true
-	return &localService{bridge: bridge, port: bc.Server.HTTP.Port, stop: stop}, nil
+	return &localService{bridge: bridge, notice: notice, port: bc.Server.HTTP.Port, stop: stop}, nil
 }
 
 func run(smoke bool) error {
@@ -375,7 +386,7 @@ func run(smoke bool) error {
 		windowOptions.Mac = application.MacWindow{TitleBar: application.MacTitleBarHidden, InvisibleTitleBarHeight: titleBarHeight}
 	}
 	if local != nil {
-		windowOptions.JS = local.bridge.JavaScript(titleBarHeight)
+		windowOptions.JS = local.notice.JavaScript() + "\n" + local.bridge.JavaScript(titleBarHeight)
 	} else if webURL != "" {
 		// Remote pages never receive local native-player or settings capabilities.
 		windowOptions.JS = desktop.RemoteTitleBarJavaScript(connection.Address, titleBarHeight)
@@ -461,7 +472,11 @@ func run(smoke bool) error {
 			}
 		})
 	}
-	updater.start(ctx, gui, connectionErr == nil)
+	var notice *desktop.UpdateNotice
+	if local != nil {
+		notice = local.notice
+	}
+	updater.start(ctx, gui, connectionErr == nil, notice)
 	err = gui.Run()
 	if err != nil {
 		stop()

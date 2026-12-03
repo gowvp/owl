@@ -18,7 +18,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
-// Native confirmation and authenticated web confirmation share this coordinator.
+// Desktop confirmation and authenticated web confirmation share this coordinator.
 type desktopUpdater struct {
 	layout     desktop.Layout
 	current    string
@@ -113,7 +113,7 @@ func (u *desktopUpdater) complete(apply bool) {
 	}
 }
 
-func (u *desktopUpdater) start(ctx context.Context, gui *application.App, readyToRun bool) {
+func (u *desktopUpdater) start(ctx context.Context, gui *application.App, readyToRun bool, notice *desktop.UpdateNotice) {
 	u.mu.Lock()
 	u.quit = gui.Quit
 	u.mu.Unlock()
@@ -134,14 +134,18 @@ func (u *desktopUpdater) start(ctx context.Context, gui *application.App, readyT
 		}
 		if os.Getenv("OWL_UPDATE_ROLLBACK") == "1" {
 			_ = os.Unsetenv("OWL_UPDATE_ROLLBACK")
-			gui.Dialog.Warning().SetTitle("升级已回退").SetMessage("新版启动失败，已恢复旧版程序。请查看 update.log。").Show()
+			if notice != nil {
+				notice.Rollback()
+			} else {
+				gui.Dialog.Warning().SetTitle("升级已回退").SetMessage("新版启动失败，已恢复旧版程序。请查看 update.log。").Show()
+			}
 			return
 		}
-		go u.watch(ctx, gui)
+		go u.watch(ctx, gui, notice)
 	})
 }
 
-func (u *desktopUpdater) watch(ctx context.Context, gui *application.App) {
+func (u *desktopUpdater) watch(ctx context.Context, gui *application.App, notice *desktop.UpdateNotice) {
 	timer := time.NewTimer(6 * time.Second)
 	defer timer.Stop()
 	var seen string
@@ -160,6 +164,14 @@ func (u *desktopUpdater) watch(ctx context.Context, gui *application.App) {
 		u.mu.Unlock()
 		if err == nil && update != nil && update.Version != seen && !busy && ctx.Err() == nil {
 			seen = update.Version
+			if notice != nil {
+				notice.Offer(*update)
+				timer.Reset(30 * time.Minute)
+				continue
+			}
+			// No trusted local service page (remote mode or startup failure):
+			// keep confirmation host-owned; never grant a remote page local
+			// installation authority.
 			dialog := gui.Dialog.Question().SetTitle("发现新版本 " + update.Version).
 				SetMessage(fmt.Sprintf("当前版本 %s，升级包 %.1f MB。\n\n确认后将下载校验完整桌面包，停止并重启本机服务。配置及录像目录保留。", u.current, float64(update.Size)/(1024*1024)))
 			dialog.AddButton("立即升级").OnClick(func() {

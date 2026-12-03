@@ -1,0 +1,48 @@
+/* Only the injected update dialog. Never restyle the upstream page. */
+#owl-desktop-update-dialog {
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 40px));
+  max-width: none;
+  max-height: calc(100vh - 56px);
+  margin: auto;
+  padding: 26px;
+  overflow: auto;
+  border: 1px solid rgba(17, 24, 39, .08);
+  border-radius: 22px;
+  background: #fff;
+  color: #1c2430;
+  box-shadow: 0 24px 80px rgba(15, 23, 42, .18);
+  font: 14px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: light;
+  text-align: left;
+}
+#owl-desktop-update-dialog::backdrop { background: rgba(15, 23, 42, .28); backdrop-filter: blur(4px); }
+#owl-desktop-update-dialog [hidden] { display: none !important; }
+#owl-desktop-update-dialog .owl-update-icon {
+  display: grid; place-items: center; width: 46px; height: 46px;
+  color: #1c2430; background: #f0f2f5; border-radius: 14px; margin-bottom: 16px;
+}
+#owl-desktop-update-dialog .owl-update-icon svg { width: 25px; height: 25px; }
+#owl-desktop-update-dialog h2 { font-size: 21px; line-height: 1.35; font-weight: 700; margin: 0 0 7px; color: inherit; }
+#owl-desktop-update-dialog p { margin: 0; color: #687180; overflow-wrap: anywhere; }
+#owl-desktop-update-dialog .owl-update-details { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 14px; }
+#owl-desktop-update-dialog .owl-update-details span {
+  padding: 5px 10px; border-radius: 8px; background: #f5f6f8;
+  color: #515c6e; font-size: 12px; font-weight: 500;
+}
+#owl-desktop-update-dialog .owl-update-note { color: #687180; }
+#owl-desktop-update-dialog .owl-update-error { color: #b42318; margin-top: 12px; white-space: pre-wrap; }
+#owl-desktop-update-dialog .owl-update-progress { margin: 18px 0 4px; }
+#owl-desktop-update-dialog progress { width: 100%; height: 8px; margin-bottom: 7px; accent-color: #111827; }
+#owl-desktop-update-dialog .owl-update-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 24px; }
+#owl-desktop-update-dialog button {
+  appearance: none; border: 1px solid transparent; border-radius: 10px;
+  padding: 10px 18px; min-height: 41px; font: inherit; font-weight: 600; cursor: pointer;
+  outline-offset: 3px; transition: background .15s, opacity .15s;
+}
+#owl-desktop-update-dialog button:focus-visible { outline: 2px solid #64748b; }
+#owl-desktop-update-dialog .owl-update-later { color: #374151; background: #f4f5f7; border-color: #e6e8ec; }
+#owl-desktop-update-dialog .owl-update-later:hover { background: #e9ecf0; }
+#owl-desktop-update-dialog .owl-update-approve { color: #fff; background: #111827; }
+#owl-desktop-update-dialog .owl-update-approve:hover { background: #303a4b; }
+#owl-desktop-update-dialog button:disabled { opacity: .55; cursor: default; }
