@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -30,6 +31,12 @@ var buildTime string
 var embeddedIcon, embeddedNotices []byte
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "--apply-update" {
+		if err := desktop.ApplyDesktopUpdate(os.Args[2], os.Args[3], os.Stdin); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "--notices" {
 		var err error
 		if len(os.Args) == 3 {
@@ -92,6 +99,9 @@ func run(smoke bool) error {
 		return err
 	}
 	bc.BuildVersion = buildVersion
+	updater := &desktopUpdater{layout: layout, current: buildVersion}
+	bc.DesktopCheckUpdate = updater.check
+	bc.DesktopPrepareUpdate = updater.prepare
 	app.SetBuildInfo(buildVersion, gitBranch, gitHash, buildTime)
 	if smoke {
 		bc.Server.AI.Disabled = true
@@ -146,7 +156,7 @@ func run(smoke bool) error {
 	serverDone = make(chan error, 1)
 	go func() {
 		defer close(serverDone)
-		serverDone <- app.Serve(ctx, bc, app.Options{WorkDir: layout.Data, AnalysisDir: filepath.Join(layout.Assets, "analysis"), ExternalMedia: true, Listener: lis, WrapHandler: bridge.Wrap, Ready: func() { close(ready) }})
+		serverDone <- app.Serve(ctx, bc, app.Options{WorkDir: layout.Data, AnalysisDir: filepath.Join(layout.Assets, "analysis"), ExternalMedia: true, Listener: lis, WrapHandler: func(h http.Handler) http.Handler { return desktop.WebUpdateHandler(layout.Assets, bridge.Wrap(h)) }, Ready: func() { close(ready) }})
 	}()
 	select {
 	case err := <-serverDone:
@@ -203,5 +213,9 @@ func run(smoke bool) error {
 		tray.OnRightClick(tray.OpenMenu)
 		win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { win.Hide(); e.Cancel() })
 	}
-	return gui.Run()
+	updater.start(ctx, gui)
+	err = gui.Run()
+	stop()
+	updater.complete(err == nil)
+	return err
 }

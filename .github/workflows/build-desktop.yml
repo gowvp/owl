@@ -56,8 +56,13 @@ jobs:
       - name: Linux WebView prerequisites
         if: matrix.goos == 'linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
-      - name: Test configuration and parent-crash cleanup
-        run: go test ./desktop/...
+      - name: Test desktop configuration, update and parent-crash cleanup
+        run: |
+          go test -tags desktop ./desktop/... ./internal/conf
+          go test -tags desktop ./internal/web/api -run '^TestDesktopUpgradeAdminOnly$'
+      - name: Verify standalone upgrade route isolation
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: go test ./internal/web/api -run '^TestServerBuildDoesNotRegisterDesktopUpgrade$'
       - name: Build and package
         run: |
           python -m pip install Pillow lief==0.17.6

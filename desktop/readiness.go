@@ -67,7 +67,7 @@ func CheckWeb(ctx context.Context, port int) error {
 	}
 	for _, host := range hosts {
 		base := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
-		for _, path := range []string{"/health", "/", "/web/"} {
+		for _, path := range []string{"/health", "/", "/web/", "/__owl_desktop/update.js"} {
 			for {
 				req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 				if err != nil {
@@ -85,6 +85,19 @@ func CheckWeb(ctx context.Context, port int) error {
 				case <-time.After(100 * time.Millisecond):
 				}
 			}
+		}
+		// Unauthenticated browser requests cannot install desktop updates.
+		reqUpdate, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/app/upgrade", nil)
+		if err != nil {
+			return err
+		}
+		updateResp, err := client.Do(reqUpdate)
+		if err != nil {
+			return err
+		}
+		_ = updateResp.Body.Close()
+		if updateResp.StatusCode != http.StatusUnauthorized && updateResp.StatusCode != http.StatusForbidden {
+			return fmt.Errorf("unauthenticated desktop upgrade unexpectedly accessible via %s: %d", base, updateResp.StatusCode)
 		}
 		// Ordinary browsers (even on localhost) cannot launch native players.
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+playerRoute, bytes.NewBufferString(`{"action":"status","id":"smoke"}`))
