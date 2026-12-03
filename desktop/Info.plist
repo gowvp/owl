@@ -5,7 +5,7 @@
     <key>CFBundleDisplayName</key><string>owl</string>
     <key>CFBundleName</key><string>owl</string>
     <key>CFBundleIdentifier</key><string>com.gowvp.owl</string>
-    <key>CFBundleExecutable</key><string>Owl</string>
+    <key>CFBundleExecutable</key><string>owl</string>
     <key>CFBundleIconFile</key><string>owl.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Package Owl with published Web and ZLM binaries (never compile ZLM)."""
 import argparse
+import base64
+import io
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -514,31 +516,50 @@ def git(*args, default="dev"):
         return default
 
 
-def create_icons(www, assets, goos):
+def create_icons(www, assets, goos, tmp):
+    """Return PNG bytes for the embedded tray icon, generate OS-native icons."""
     from PIL import Image, ImageOps
 
-    with Image.open(www / "favicon.ico") as ico:
-        ico.convert("RGBA").save(assets / "icon.png", format="PNG")
+    logo = www / "assets" / "imgs" / "logo.avif"
+    with Image.open(logo if logo.is_file() else www / "favicon.ico") as original:
+        original = original.convert("RGBA")
+
+    def square(size):
+        artwork = ImageOps.contain(original, (size, size), Image.Resampling.LANCZOS)
+        canvas = Image.new("RGBA", (size, size))
+        canvas.alpha_composite(artwork, ((size - artwork.width) // 2,
+                                         (size - artwork.height) // 2))
+        return canvas
+
+    png = io.BytesIO()
+    square(256).save(png, format="PNG")
+    ico = None
     if goos == "darwin":
-        # The upstream owl logo is higher resolution than favicon.ico.
-        logo = www / "assets" / "imgs" / "logo.avif"
-        with Image.open(logo if logo.is_file() else www / "favicon.ico") as original:
-            artwork = ImageOps.contain(original.convert("RGBA"), (1024, 1024),
-                                       Image.Resampling.LANCZOS)
-            canvas = Image.new("RGBA", (1024, 1024))
-            canvas.alpha_composite(artwork, ((1024 - artwork.width) // 2,
-                                             (1024 - artwork.height) // 2))
-            canvas.save(assets / "owl.icns", format="ICNS")
+        # Finder requires an ICNS resource inside the application bundle.
+        square(1024).save(assets / "owl.icns", format="ICNS")
+    elif goos == "windows":
+        # This file is a build input only; the resource compiler embeds it
+        # directly in owl.exe so Explorer displays the native icon.
+        ico = tmp / "owl.ico"
+        square(256).save(ico, format="ICO",
+                         sizes=[(16, 16), (24, 24), (32, 32), (48, 48),
+                                (64, 64), (128, 128), (256, 256)])
+    return png.getvalue(), ico
 
 
 def is_package_doc(path):
-    return path.name.casefold().split(".", 1)[0] in ("readme", "reame", "license", "licenses")
+    name = path.name.casefold()
+    return name == "sources.json" or name.split(".", 1)[0] in ("readme", "reame", "license", "licenses")
 
 
 def assert_clean_package(package_dir):
     for path in package_dir.rglob("*"):
         if is_package_doc(path):
             raise ValueError(f"Unexpected documentation in package: {path}")
+        if path.name.casefold() == "icon.png" and path.parent in (
+                package_dir, package_dir / "owl.app" / "Contents" / "Resources",
+                package_dir / "Contents" / "Resources"):
+            raise ValueError(f"Unexpected standalone icon in package: {path}")
 
 
 def strip_package_docs(package_dir):
@@ -562,20 +583,53 @@ def strip_package_docs(package_dir):
     return notices
 
 
-def write_sources_manifest(assets, package_dir, tmp, web_source, zlm_source, player_source):
-    # Keep the license texts (including the original project license and
-    # prebuilt runtime notices) in the existing manifest, not separate files.
+def collect_notices(package_dir, tmp, web_source, zlm_source, player_source):
+    # Required license texts are embedded in the application executable, not
+    # separate files. Preserve downloadable artifact provenance in CI logs.
     license_stage = tmp / "notices"
     copy_licenses(license_stage, zlm_source)
-    notices = {
-        "owl": (ROOT / "LICENSE").read_text(encoding="utf-8"),
-        "upstream": {p.name: p.read_text(encoding="utf-8") for p in sorted(license_stage.iterdir())},
-        "bundled": strip_package_docs(package_dir),
-    }
-    (assets / "sources.json").write_text(json.dumps({
-        "web": web_source, "zlm": zlm_source, "native_player": player_source,
-        "third_party_notices": notices,
-    }, indent=2, ensure_ascii=False), encoding="utf-8")
+    texts = {"Owl": (ROOT / "LICENSE").read_text(encoding="utf-8")}
+    texts.update({p.name: p.read_text(encoding="utf-8") for p in sorted(license_stage.iterdir())})
+    texts.update(strip_package_docs(package_dir))
+    provenance = {"web": web_source, "zlm": zlm_source, "native_player": player_source}
+    print("Bundled sources:", json.dumps(provenance, ensure_ascii=False))
+    sections = ["owl and third-party notices", "Source: https://github.com/gowvp/owl",
+                "Bundled sources: " + json.dumps(provenance, ensure_ascii=False)]
+    sections.extend(f"=== {name} ===\n{text}" for name, text in texts.items())
+    return "\n\n".join(sections).encode("utf-8")
+
+
+def build_desktop_executable(exe, env, tags, ldflags, png, ico, notices):
+    # Build from a temporary package inside the module, so generated resource
+    # objects and data never touch the tracked cmd/desktop source directory.
+    with tempfile.TemporaryDirectory(prefix=".owl-go-build-", dir=ROOT / "build" / "desktop") as directory:
+        stage = Path(directory)
+        for source in (ROOT / "cmd" / "desktop").glob("*.go"):
+            if not source.name.endswith("_test.go"):
+                shutil.copy2(source, stage / source.name)
+        icon_b64 = base64.b64encode(png).decode("ascii")
+        notices_b64 = base64.b64encode(notices).decode("ascii")
+        (stage / "package_assets.go").write_text(
+            "package main\n\nimport \"encoding/base64\"\n\nfunc init() {\n"
+            f'\tembeddedIcon, _ = base64.StdEncoding.DecodeString("{icon_b64}")\n'
+            f'\tembeddedNotices, _ = base64.StdEncoding.DecodeString("{notices_b64}")\n'
+            "}\n", encoding="utf-8")
+        if ico is not None:
+            # rsrc is just a pinned build tool, not a shipped runtime or repo
+            # dependency. Generate an AMD64 COFF resource with the ICO groups.
+            host_env = os.environ | {"GOOS": host_target()[0], "GOARCH": host_target()[1], "CGO_ENABLED": "0"}
+            run("go", "run", "github.com/akavel/rsrc@v0.10.2",
+                "-arch", "amd64", "-ico", str(ico), "-o",
+                str(stage / "icon_windows_amd64.syso"), env=host_env, cwd=ROOT)
+        target = "./" + stage.relative_to(ROOT).as_posix()
+        run("go", "build", "-trimpath", "-tags", ",".join(tags), "-ldflags", " ".join(ldflags),
+            "-o", str(exe), target, env=env, cwd=ROOT)
+    if ico is not None:
+        import lief
+        binary = lief.PE.parse(str(exe))
+        if binary is None or not binary.has_resources or not binary.resources_manager.has_icons:
+            raise ValueError("Windows executable is missing its embedded icon")
+        print(f"Verified Windows PE icon resource: {len(binary.resources_manager.icons)} sizes")
 
 
 def create_macos_dmg(package_dir, dest, tmp):
@@ -590,7 +644,7 @@ def create_macos_dmg(package_dir, dest, tmp):
     run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", str(mount), str(dest))
     try:
         app = mount / "owl.app"
-        if not (app / "Contents/MacOS/Owl").is_file():
+        if not (app / "Contents/MacOS/owl").is_file():
             raise ValueError("DMG missing owl.app executable")
         if not (app / "Contents/Resources/owl.icns").is_file():
             raise ValueError("DMG missing the macOS application icon")
@@ -627,7 +681,7 @@ def package(args):
             shutil.copy2(ROOT / "desktop" / "Info.plist", contents / "Info.plist")
         web_source = download_web_frontend(args, tmp, assets)
         www = assets / "www"
-        create_icons(www, assets, goos)
+        icon, ico = create_icons(www, assets, goos, tmp)
         player_source = copy_player_runtime(args, tmp, assets, goos, arch)
 
         archive = tmp / "zlm.archive"
@@ -652,10 +706,10 @@ def package(args):
             zlm_source["msvc_runtime"] = runtime_source
         shutil.copytree(ROOT / "analysis", assets / "analysis",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pt", "*.onnx", ".venv", "*.log"))
-        write_sources_manifest(assets, package_dir, tmp, web_source, zlm_source, player_source)
+        notices = collect_notices(package_dir, tmp, web_source, zlm_source, player_source)
         assert_clean_package(package_dir)
 
-        exe = binary_dir / ("Owl.exe" if goos == "windows" else "Owl")
+        exe = binary_dir / ("owl.exe" if goos == "windows" else "owl")
         env = os.environ | {"GOOS": goos, "GOARCH": arch, "CGO_ENABLED": "0"}
         tags = ["desktop", "production"]
         if goos == "linux":
@@ -671,8 +725,7 @@ def package(args):
                    "-X", f"main.buildTime={datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}"]
         if goos == "windows":
             ldflags += ["-H", "windowsgui"]
-        run("go", "build", "-trimpath", "-tags", ",".join(tags), "-ldflags", " ".join(ldflags),
-            "-o", str(exe), "./cmd/desktop", env=env, cwd=ROOT)
+        build_desktop_executable(exe, env, tags, ldflags, icon, ico, notices)
         if goos == "darwin":
             run("codesign", "--force", "--deep", "--sign", "-", str(package_dir / "owl.app"))
         if args.smoke_test:
@@ -681,6 +734,10 @@ def package(args):
             probe_env = {k: v for k, v in os.environ.items()
                          if k not in ("LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_LIBRARY_PATH",
                                       "DYLD_FALLBACK_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES")}
+            notice_probe = tmp / "notice-probe.txt"
+            run(str(exe), "--notices", str(notice_probe), timeout=15)
+            if notice_probe.read_bytes() != notices:
+                raise ValueError("embedded advisory notices do not match the package's dependencies")
             run(str(exe), "--mpv-probe", str(assets / "player"), timeout=15, env=probe_env)
             smoke_data = tmp / "smoke-data"
             try:

@@ -26,7 +26,22 @@ var gitBranch = "dev"
 var gitHash = "debug"
 var buildTime string
 
+// The packaging script supplies these without standalone runtime assets.
+var embeddedIcon, embeddedNotices []byte
+
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "--notices" {
+		var err error
+		if len(os.Args) == 3 {
+			err = os.WriteFile(os.Args[2], embeddedNotices, 0644)
+		} else {
+			_, err = os.Stdout.Write(embeddedNotices)
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--mpv-player" {
 		if err := player.RunChild(os.Args[2], os.Stdin, os.Stdout); err != nil {
 			log.Print(err)
@@ -142,16 +157,16 @@ func run(smoke bool) error {
 		return desktop.CheckWeb(ctx, bc.Server.HTTP.Port)
 	}
 
-	icon, _ := os.ReadFile(filepath.Join(layout.Assets, "icon.png"))
+	icon := embeddedIcon
 	gui := application.New(application.Options{
-		Name: "Owl", Description: "GoWVP", Icon: icon,
+		Name: "owl", Description: "GoWVP", Icon: icon,
 		Mac:        application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
 		Windows:    application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
 		OnShutdown: stop,
 	})
 	webURL := fmt.Sprintf("http://127.0.0.1:%d/web/", bc.Server.HTTP.Port)
 	windowOptions := application.WebviewWindowOptions{
-		Name: "owl", Title: "Owl · GoWVP", Width: 1280, Height: 820, MinWidth: 800, MinHeight: 600,
+		Name: "owl", Title: "owl · GoWVP", Width: 1280, Height: 820, MinWidth: 800, MinHeight: 600,
 		URL: webURL,
 	}
 	titleBarHeight := 0
@@ -169,7 +184,7 @@ func run(smoke bool) error {
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		tray := gui.SystemTray.New()
 		tray.SetIcon(icon)
-		tray.SetTooltip("Owl")
+		tray.SetTooltip("owl")
 		menu := gui.Menu.New()
 		menu.Add("打开桌面端").OnClick(func(*application.Context) {
 			win.Show()

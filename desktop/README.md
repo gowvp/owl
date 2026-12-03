@@ -21,7 +21,7 @@ Windows 运行需要系统 WebView2 Runtime；macOS 需要 Apple Silicon，原�
 跨平台 Linux 构建采用 Wails 的可选 purego 后端，发布 CI 使用原生构建。macOS DMG 打包必须在 macOS 构建机上执行（使用系统 hdiutil）。
 Linux 交叉编译或本机测试可用 `--purego`，运行时仍需要 GTK3、WebKitGTK 4.1（例如 Ubuntu/Debian 的 `libwebkit2gtk-4.1-0`）。
 
-产物位于 `build/desktop/`。Windows 解压后运行 `Owl.exe`；Linux 解压运行 `./Owl`；
+产物位于 `build/desktop/`。Windows 解压后运行 `owl.exe`；Linux 解压运行 `./owl`；
 macOS 打开 `owl-desktop-darwin-arm64.dmg`，将 `owl.app` 拖至 Applications 后运行（本地构建为 ad-hoc 签名，公开分发如需公证应使用自己的开发者证书）。
 
 ### 前端及 ZLMediaKit 来源
@@ -38,7 +38,7 @@ macOS 打开 `owl-desktop-darwin-arm64.dmg`，将 `owl.app` 拖至 Applications 
   不需要下载 ZLM，也不会编译 ZLM。包内必须包含唯一、架构正确且第三方依赖静态链接的 `MediaServer[.exe]`。
 
 所有自动下载都校验 GitHub 提供的 SHA256，打包会检查 ZLM 二进制架构和第三方静态依赖（仅允许系统基础库及微软 VC 运行库）；不会打包 ZLM 的第三方动态库，也绝不编译 ZLM 源码。Windows 官方 ZLM 的 VC14 C++ 运行库由构建机 Visual Studio 的 x64 Redistributable CRT 目录提取所需 DLL 并随包分发，用户无需安装 VC 运行库；其他构建机可通过 `OWL_MSVC_REDIST_DIR` 指定官方 x64 CRT 目录。原生构建会执行 `MediaServer -v`
-确认依赖可加载；发布 CI 还会启动临时 Owl 与 ZLM 实例检查 `/health`、`/web/`，并验证父进程强制退出后的子进程清理。包内 `sources.json` 记录实际下载来源。必要授权声明收录于 `sources.json`，发行包不再单独包含 README、LICENSE 或 licenses 目录。不会提交 ZLM 二进制。发布工作流自动构建四种架构，
+确认依赖可加载；发布 CI 还会启动临时 Owl 与 ZLM 实例检查 `/health`、`/web/`，并验证父进程强制退出后的子进程清理。构建日志记录实际下载来源。必要的授权声明嵌入可执行文件，执行 `owl --notices` 查看，或 `owl.exe --notices notices.txt` 导出；发行包不再单独包含 README、LICENSE、licenses 目录或 sources.json。Windows 图标嵌入 PE 资源，托盘图标嵌入可执行文件，不另设 icon.png。不会提交 ZLM 二进制。发布工作流自动构建四种架构，
 可在 Actions 手动触发构建，选择 `macos` 仅重建 macOS，或选择 `windows-macos` 仅重建这两个平台，填写已有 Release 标签可补齐失败的发行包（不修改 Git 标签）；可选仓库 secret `ZLM_ARTIFACT_TOKEN` 用于直接取得官方二进制。
 
 ## 数据目录与运行
@@ -88,7 +88,7 @@ WebRTC 继续在原 WebView 播放；其他协议保留上游网页行为。桌�
 
 四种平台默认锁定 libmpv 0.41.0（发布标签 `20260906162952`，包含 FFmpeg），SDL2 固定 2.32.10。
 可用 `--mpv-tag` 指定对应预编译包的发行标签。构建阶段会验证 SHA256、架构、动态链接依赖及 Unix 库的可重定位性，
-并记录到 `sources.json`。Linux 包包含非 glibc 共享库（GLIBC 2.35+），macOS 运行库最低系统版本 macOS 11。
+并记录到构建日志和程序内的授权声明。Linux 包包含非 glibc 共享库（GLIBC 2.35+），macOS 运行库最低系统版本 macOS 11。
 系统图形/音频驱动及 Wails 所需的系统 WebView 仍由操作系统提供，不需要额外安装播放器。
 运行时仅从包内 `player/`（macOS 为 `owl.app/Contents/Resources/player/`）加载 libmpv/SDL2，不回退到系统安装版本。
 
