@@ -173,7 +173,7 @@ func (u *desktopUpdater) watch(ctx context.Context, gui *application.App, notice
 			// keep confirmation host-owned; never grant a remote page local
 			// installation authority.
 			dialog := gui.Dialog.Question().SetTitle("发现新版本 " + update.Version).
-				SetMessage(fmt.Sprintf("当前版本 %s，升级包 %.1f MB。\n\n确认后将下载校验完整桌面包，停止并重启本机服务。配置及录像目录保留。", u.current, float64(update.Size)/(1024*1024)))
+				SetMessage(fmt.Sprintf("当前版本 %s。\n\n确认后将下载校验完整桌面包，停止并重启本机服务。配置及录像目录保留。", u.current))
 			dialog.AddButton("立即升级").OnClick(func() {
 				go func() {
 					restart, err := u.prepare(ctx, update.Version, nil)

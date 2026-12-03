@@ -15,7 +15,7 @@ function createUpdateDialog(onAction) {
     </div>
     <h2 id="owl-update-heading"></h2>
     <p id="owl-update-summary"></p>
-    <div class="owl-update-details"><span class="owl-update-current"></span><span class="owl-update-size"></span></div>
+    <div class="owl-update-details"><span class="owl-update-current"></span></div>
     <p id="owl-update-note" class="owl-update-note"></p>
     <div class="owl-update-progress" hidden>
       <progress max="100" aria-label="升级包下载进度"></progress>
@@ -61,8 +61,6 @@ function createUpdateDialog(onAction) {
     get("#owl-update-summary").textContent = rollback ? "新版启动失败，已恢复旧版程序。" : "Owl 有新的桌面版本可以安装。";
     get(".owl-update-details").hidden = rollback;
     get(".owl-update-current").textContent = "当前版本 " + state.current;
-    get(".owl-update-size").hidden = !state.size;
-    get(".owl-update-size").textContent = "升级包 " + (state.size / 1048576).toFixed(1) + " MB";
     get("#owl-update-note").textContent = rollback ? "请查看本机 update.log 了解详细信息。" :
       "确认后将下载并校验完整桌面包，完成后自动重启。配置、数据库及录像保留。";
     get(".owl-update-progress").hidden = !inProgress;

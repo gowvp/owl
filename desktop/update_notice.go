@@ -32,7 +32,6 @@ type updateNoticeState struct {
 	Phase   string `json:"phase"`
 	Current string `json:"current"`
 	Version string `json:"version"`
-	Size    int64  `json:"size"`
 	Percent int    `json:"percent"`
 	Error   string `json:"error,omitempty"`
 }
@@ -67,7 +66,7 @@ func (n *UpdateNotice) Offer(update DesktopUpdate) {
 	if n.state.Version == update.Version || (n.state.Phase != "" && n.state.Phase != "available" && n.state.Phase != "failed") {
 		return
 	}
-	n.state = updateNoticeState{Phase: "available", Current: n.state.Current, Version: update.Version, Size: update.Size}
+	n.state = updateNoticeState{Phase: "available", Current: n.state.Current, Version: update.Version}
 }
 
 func (n *UpdateNotice) Rollback() {

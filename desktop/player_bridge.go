@@ -162,11 +162,15 @@ func titleBarJavaScript(macTitleBarHeight int) string {
 	titleBar := ""
 	if macTitleBarHeight > 0 {
 		css, _ := json.Marshal(macTitleBarCSS)
-		titleBar = fmt.Sprintf(`document.documentElement.style.setProperty("--owl-macos-titlebar-height", "%dpx");
+		titleBar = fmt.Sprintf(`const mountTitleBar = () => {
+  document.documentElement.style.setProperty("--owl-macos-titlebar-height", "%dpx");
   const titleBarStyle = document.createElement("style");
   titleBarStyle.id = "owl-macos-titlebar";
   titleBarStyle.textContent = %s;
-  (document.head || document.documentElement).appendChild(titleBarStyle);`, macTitleBarHeight, css)
+  (document.head || document.documentElement).appendChild(titleBarStyle);
+  };
+  if (document.documentElement) mountTitleBar();
+  else document.addEventListener("DOMContentLoaded", mountTitleBar, {once:true});`, macTitleBarHeight, css)
 	}
 	return titleBar
 }

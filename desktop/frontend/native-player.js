@@ -87,6 +87,8 @@ function protocolGroup(button) {
 const nativeStyle = document.createElement("style");
 nativeStyle.textContent = `
 button[data-owl-native-protocol] > svg { display: none !important; }
+/* Ant Design's copy tooltip is portalled outside the protocol group. */
+body:has(button[data-owl-native-protocol]:hover) .ant-tooltip { visibility: hidden !important; }
 [data-owl-native-active-group] button:not([data-owl-native-selected]) { background:#f5f5f7 !important; color:#6e6e73 !important; border-color:rgba(0,0,0,.06) !important; box-shadow:none !important; }
 button[data-owl-native-selected] { background:#1d1d1f !important; color:#fff !important; border-color:#1d1d1f !important; }
 .owl-inline-player { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:#000; color:white; z-index:20; overflow:hidden; border-radius:inherit; }
@@ -99,7 +101,6 @@ button[data-owl-native-selected] { background:#1d1d1f !important; color:#fff !im
 .owl-inline-controls button:hover { background:#ffffff45; }
 .owl-inline-player:fullscreen { width:100vw; height:100vh; border-radius:0; }
 `;
-(document.head || document.documentElement).appendChild(nativeStyle);
 
 function decorateButtons() {
   for (const button of document.querySelectorAll('[role="dialog"] button')) {
@@ -112,8 +113,15 @@ function decorateButtons() {
   }
 }
 
-new MutationObserver(decorateButtons).observe(document.documentElement, {subtree:true, childList:true});
-decorateButtons();
+function mountNativePlayerStyle() {
+  (document.head || document.documentElement).appendChild(nativeStyle);
+  new MutationObserver(decorateButtons).observe(document.documentElement, {subtree:true, childList:true});
+  decorateButtons();
+}
+// Some WebViews execute injected JS before the document root exists. Keep
+// API observation installed immediately, but mount the DOM adapter when ready.
+if (document.documentElement) mountNativePlayerStyle();
+else document.addEventListener("DOMContentLoaded", mountNativePlayerStyle, {once:true});
 // Suppress the upstream copy tooltip; the button now plays, not copies.
 document.addEventListener("mouseover", event => {
   const button = event.target instanceof Element ? event.target.closest("button[data-owl-native-protocol]") : null;

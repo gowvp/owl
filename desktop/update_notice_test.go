@@ -61,7 +61,7 @@ func TestUpdateNoticeApproval(t *testing.T) {
 			t.Fatalf("unauthorized approval: %d", got.Code)
 		}
 	}
-	if got := do("status", ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"phase":"available"`) {
+	if got := do("status", ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"phase":"available"`) || strings.Contains(got.Body.String(), `"size"`) {
 		t.Fatal(got.Code, got.Body.String())
 	}
 	if calls.Load() != 0 {
