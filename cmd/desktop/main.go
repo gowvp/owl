@@ -70,7 +70,9 @@ func main() {
 	}
 	smoke := len(os.Args) == 3 && os.Args[1] == "--smoke-test"
 	if err := run(smoke); err != nil {
-		log.Fatal(err)
+		// Backend shutdown may have closed the active log writer.
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }
 

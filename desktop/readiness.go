@@ -86,18 +86,26 @@ func CheckWeb(ctx context.Context, port int) error {
 				}
 			}
 		}
-		// Unauthenticated browser requests cannot install desktop updates.
-		reqUpdate, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/app/upgrade", nil)
-		if err != nil {
-			return err
-		}
-		updateResp, err := client.Do(reqUpdate)
-		if err != nil {
-			return err
-		}
-		_ = updateResp.Body.Close()
-		if updateResp.StatusCode != http.StatusUnauthorized && updateResp.StatusCode != http.StatusForbidden {
-			return fmt.Errorf("unauthenticated desktop upgrade unexpectedly accessible via %s: %d", base, updateResp.StatusCode)
+		// A freshly installed server rejects protected endpoints with 409
+		// until account initialization; initialized servers reject with 401/403.
+		for _, endpoint := range []struct{ method, path string }{
+			{http.MethodGet, "/app/desktop/version/check"},
+			{http.MethodPost, "/app/upgrade"},
+		} {
+			reqUpdate, err := http.NewRequestWithContext(ctx, endpoint.method, base+endpoint.path, nil)
+			if err != nil {
+				return err
+			}
+			updateResp, err := client.Do(reqUpdate)
+			if err != nil {
+				return err
+			}
+			_ = updateResp.Body.Close()
+			switch updateResp.StatusCode {
+			case http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict:
+			default:
+				return fmt.Errorf("unauthenticated desktop upgrade unexpectedly accessible via %s%s: %d", base, endpoint.path, updateResp.StatusCode)
+			}
 		}
 		// Ordinary browsers (even on localhost) cannot launch native players.
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+playerRoute, bytes.NewBufferString(`{"action":"status","id":"smoke"}`))
