@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Package Owl with published Web and ZLM binaries (never compile ZLM)."""
 import argparse
-import base64
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -25,6 +24,12 @@ WEB_REPO = "gowvp/gb28181_web"
 MPV_REPO = "jason-yau/mpv-prebuilt"
 MPV_TAG = "20260906162952"
 SDL_VERSION = "2.32.10"
+# The official Windows ZLM builds use the MSVC v14 toolchain runtime even
+# though their media/crypto dependencies are all statically linked.
+MSVC_RUNTIME = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
+                "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll",
+                "vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll",
+                "concrt140.dll", "vccorlib140.dll"}
 
 
 def is_player_library(path):
@@ -38,14 +43,21 @@ def run(*args, **kwargs):
 
 
 def get_json(path, token=None):
-    args = ["curl", "--fail", "--silent", "--show-error", "--retry", "2",
-            "-H", "Accept: application/vnd.github+json"]
-    if token:
-        args += ["-H", f"Authorization: Bearer {token}"]
-    try:
-        return json.loads(subprocess.check_output(args + ["https://api.github.com/" + path]))
-    except subprocess.CalledProcessError:
-        raise RuntimeError(f"GitHub metadata request failed: {path}") from None
+    # Release runners share anonymous GitHub API rate limits. The repository
+    # token can read public metadata, but not cross-repo Actions archives.
+    metadata_token = token or os.getenv("OWL_GITHUB_TOKEN")
+    credentials = [metadata_token, None] if metadata_token and not token else [token]
+    for credential in credentials:
+        args = ["curl", "--fail", "--silent", "--show-error", "--retry", "2",
+                "-H", "Accept: application/vnd.github+json"]
+        if credential:
+            args += ["-H", f"Authorization: Bearer {credential}"]
+        try:
+            return json.loads(subprocess.check_output(
+                args + ["https://api.github.com/" + path], stderr=subprocess.PIPE))
+        except subprocess.CalledProcessError:
+            continue
+    raise RuntimeError(f"GitHub metadata request failed: {path}")
 
 
 def download(url, dest, digest, token=None):
@@ -95,14 +107,12 @@ def zlm_artifact(target, dest, artifact_id):
                 break
     if not artifact or artifact["expired"] or not artifact["name"].startswith(kind + "_master_") or artifact["workflow_run"]["head_branch"] != "master":
         raise ValueError(f"no unexpired official {kind} master artifact")
-    # GitHub's archive endpoint requires authorization; public nightly.link
-    # can proxy the same immutable artifact if no cross-repository token exists.
-    # Always check GitHub's own archive digest, even via the mirror.
-    try:
+    # GitHub's archive endpoint requires a cross-repository credential.
+    # Without one, download the exact public artifact through nightly.link.
+    # Both routes must match GitHub's own SHA256.
+    if token:
         download(artifact["archive_download_url"], dest, artifact.get("digest"), token)
-    except RuntimeError:
-        if token:
-            raise
+    else:
         download(f"https://nightly.link/{OFFICIAL}/actions/artifacts/{artifact['id']}.zip",
                  dest, artifact.get("digest"))
     return {"repo": OFFICIAL, "artifact_id": artifact["id"], "name": artifact["name"],
@@ -320,18 +330,22 @@ def copy_player_runtime(args, tmp, assets, goos, arch):
 
 
 def copy_licenses(directory, zlm_source):
+    # Raw text URLs are not subject to api.github.com's anonymous API quota.
+    # License notices are required; do not silently omit them on network errors.
     directory.mkdir()
-    for repo, filename, ref in (
-        (OFFICIAL, "ZLMediaKit.txt", zlm_source.get("commit", "master")),
-        (WEB_REPO, "gb28181_web.txt", "main"),
-        ("wailsapp/wails", "Wails.txt", "v3.1.0"),
-        ("mpv-player/mpv", "libmpv.txt", "master"),
-        ("libsdl-org/SDL", "SDL2.txt", "release-2.32.10"),
+    for repo, filename, ref, source in (
+        (OFFICIAL, "ZLMediaKit.txt", zlm_source.get("commit", "master"), "LICENSE"),
+        (WEB_REPO, "gb28181_web.txt", "main", "LICENSE.txt"),
+        ("wailsapp/wails", "Wails.txt", "v3.1.0", "LICENSE"),
+        ("mpv-player/mpv", "libmpv.txt", "master", "LICENSE.GPL"),
+        ("libsdl-org/SDL", "SDL2.txt", "release-2.32.10", "LICENSE.txt"),
     ):
-        license_info = get_json(f"repos/{repo}/license?ref={ref}")
-        if license_info.get("encoding") != "base64":
-            raise ValueError(f"unable to get {repo} license notice")
-        (directory / filename).write_bytes(base64.b64decode(license_info["content"]))
+        url = f"https://raw.githubusercontent.com/{repo}/{ref}/{source}"
+        path = directory / filename
+        run("curl", "--fail", "--silent", "--show-error", "--location",
+            "--retry", "3", url, "-o", str(path))
+        if not path.is_file() or not path.read_bytes().strip():
+            raise ValueError(f"missing license notice for {repo}")
 
 
 def unpack(archive, destination):
@@ -369,7 +383,8 @@ def validate_binary(path, goos, arch):
 
 
 def verify_zlm_static(executable, goos, arch):
-    """Reject non-system DLL/so/dylib dependencies in prebuilt ZLM executables."""
+    """Reject third-party shared dependencies, returning required MSVC runtime DLLs."""
+    required_runtime = set()
     import lief
 
     if goos == "darwin":
@@ -399,13 +414,71 @@ def verify_zlm_static(executable, goos, arch):
             mswsock msvcrt ncrypt netapi32 normaliz ntdll ole32 oleaut32 opengl32 psapi rpcrt4
             secur32 setupapi shcore shell32 shlwapi user32 userenv ucrtbase uxtheme version winhttp
             wininet winmm ws2_32 wsock32 wtsapi32""".split())
+        required_runtime = {dep.lower() for dep in dependencies if dep.lower() in MSVC_RUNTIME}
         external = [dep for dep in dependencies
                     if not (dep.lower().startswith(("api-ms-win-", "ext-ms-win-"))
-                            or dep.lower().removesuffix(".dll") in system)]
+                            or dep.lower().removesuffix(".dll") in system
+                            or dep.lower() in required_runtime)]
     if external:
         raise ValueError(f"ZLM requires non-system shared libraries: {', '.join(external)}. "
                          "Use a precompiled ZLM with static third-party dependencies.")
     print(f"Verified ZLM static third-party dependencies for {goos}/{arch}: {', '.join(dependencies)}")
+
+    return required_runtime
+
+
+def find_msvc_redist(required):
+    """Find Microsoft's app-local redistributable CRT, not arbitrary system DLLs."""
+    override = os.getenv("OWL_MSVC_REDIST_DIR")
+    candidates = [Path(override)] if override else []
+    if not override and platform.system() == "Windows":
+        redist = os.getenv("VCToolsRedistDir")
+        if redist:
+            candidates.extend(Path(redist).glob("x64/Microsoft.VC*.CRT"))
+        installer = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
+        vswhere = installer / "Microsoft Visual Studio/Installer/vswhere.exe"
+        if vswhere.is_file():
+            result = subprocess.check_output(
+                [str(vswhere), "-all", "-products", "*", "-utf8", "-property", "installationPath"],
+                text=True, encoding="utf-8", errors="replace")
+            for install in result.splitlines():
+                root = Path(install.strip()) / "VC/Redist/MSVC"
+                versions = sorted(root.glob("*"), key=lambda p: tuple(
+                    int(x) for x in re.findall(r"\d+", p.name)), reverse=True)
+                for version in versions:
+                    candidates.extend(version.glob("x64/Microsoft.VC*.CRT"))
+    for directory in candidates:
+        if not directory.is_dir():
+            continue
+        available = {p.name.lower(): p for p in directory.iterdir()
+                     if p.is_file() and p.name.lower() in MSVC_RUNTIME}
+        if required <= available.keys():
+            return directory, available
+    raise ValueError("Microsoft x64 VC redistributable CRT not found. Install Visual Studio "
+                     "C++ redist on the build host or set OWL_MSVC_REDIST_DIR to its "
+                     "x64/Microsoft.VC143.CRT directory.")
+
+
+def copy_msvc_runtime(destination, required):
+    directory, available = find_msvc_redist(required)
+    pending, copied = set(required), {}
+    while pending:
+        name = pending.pop()
+        if name in copied:
+            continue
+        source = available.get(name)
+        if not source:
+            raise ValueError(f"Microsoft redistributable is missing {name}")
+        validate_binary(source, "windows", "amd64")
+        pending.update(verify_zlm_static(source, "windows", "amd64") - copied.keys())
+        target = destination / name
+        shutil.copy2(source, target)
+        with target.open("rb") as file:
+            copied[name] = hashlib.file_digest(file, "sha256").hexdigest()
+    print(f"Bundled Microsoft x64 VC runtime from {directory}: {', '.join(sorted(copied))}")
+    return {"provider": "Microsoft Visual C++ Redistributable",
+            "version": directory.parent.parent.name,
+            "files": dict(sorted(copied.items()))}
 
 
 def copy_zlm(archive, staging, destination, goos, arch):
@@ -416,16 +489,17 @@ def copy_zlm(archive, staging, destination, goos, arch):
         raise ValueError(f"expected exactly one {name}, found {len(candidates)}; check ZLM archive")
     executable = candidates[0]
     validate_binary(executable, goos, arch)
-    verify_zlm_static(executable, goos, arch)
+    required_runtime = verify_zlm_static(executable, goos, arch)
     destination.mkdir()
     for path in executable.parent.iterdir():
         if path.is_file() and path.name in (name, "default.pem", "novideo.yuv"):
             shutil.copy2(path, destination / path.name)
     (destination / name).chmod(0o755)
+    runtime_source = copy_msvc_runtime(destination, required_runtime) if required_runtime else None
     # Native smoke test: dependency-loading and command line, no server starts.
     if (goos, arch) == host_target():
         run(str(destination / name), "-v", stdout=subprocess.DEVNULL)
-    return destination / name
+    return runtime_source
 
 
 def host_target():
@@ -484,7 +558,9 @@ def package(args):
                                       f"zlmediakit_master_linux_{arch}_noffmpeg_latest.tar.gz", archive)
         else:
             zlm_source = zlm_artifact(goos, archive, args.zlm_artifact_id)
-        copy_zlm(archive, tmp / "zlm", assets / "zlm", goos, arch)
+        runtime_source = copy_zlm(archive, tmp / "zlm", assets / "zlm", goos, arch)
+        if runtime_source:
+            zlm_source["msvc_runtime"] = runtime_source
         shutil.copytree(ROOT / "analysis", assets / "analysis",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pt", "*.onnx", ".venv", "*.log"))
         (assets / "sources.json").write_text(json.dumps({"web": web_source, "zlm": zlm_source, "native_player": player_source}, indent=2), encoding="utf-8")
@@ -502,7 +578,7 @@ def package(args):
                 env["CGO_ENABLED"] = "1"
             else:
                 tags += ["purego"]
-        version = git("describe", "--tags", "--always", default="dev")
+        version = os.getenv("OWL_BUILD_VERSION") or git("describe", "--tags", "--always", default="dev")
         ldflags = ["-s", "-w", "-X", f"main.buildVersion={version}", "-X", f"main.gitBranch={git('rev-parse', '--abbrev-ref', 'HEAD')}",
                    "-X", f"main.gitHash={git('rev-parse', '--short', 'HEAD')}",
                    "-X", f"main.buildTime={datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}"]

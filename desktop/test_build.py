@@ -1,5 +1,7 @@
 """Packaging checks independent of the host architecture."""
 import struct
+import os
+import hashlib
 import zipfile
 import unittest
 from types import SimpleNamespace
@@ -80,6 +82,62 @@ class PlayerBundleTests(unittest.TestCase):
                 with patch.object(lief.MachO, "parse", return_value=mach_o("/usr/lib/libSystem.B.dylib", dep)):
                     with self.assertRaisesRegex(ValueError, "non-system shared libraries"):
                         build.verify_zlm_static(path, "darwin", "arm64")
+
+    def test_zlm_windows_crt_only(self):
+        import lief
+
+        def pe(*dependencies, delayed=()):
+            return SimpleNamespace(
+                imports=[SimpleNamespace(name=name) for name in dependencies],
+                delay_imports=[SimpleNamespace(name=name) for name in delayed])
+
+        required = {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
+        with patch.object(lief.PE, "parse", return_value=pe(
+                "KERNEL32.dll", "MSVCP140.dll", "VCRUNTIME140.dll",
+                delayed=("VCRUNTIME140_1.dll",))):
+            self.assertEqual(build.verify_zlm_static(Path("MediaServer.exe"), "windows", "amd64"), required)
+        for dep in ("libcrypto-3-x64.dll", "avcodec-63.dll", "vulkan-1.dll", "msvcp140d.dll"):
+            with self.subTest(dep=dep):
+                with patch.object(lief.PE, "parse", return_value=pe("MSVCP140.dll", dep)):
+                    with self.assertRaisesRegex(ValueError, "non-system shared libraries"):
+                        build.verify_zlm_static(Path("MediaServer.exe"), "windows", "amd64")
+
+    def test_copy_msvc_runtime_closure(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            crt = root / "14.44.35112" / "x64" / "Microsoft.VC143.CRT"
+            crt.mkdir(parents=True)
+            output = root / "zlm"
+            output.mkdir()
+            names = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
+            for name in names:
+                (crt / name).write_bytes(name.encode())
+            (crt / "libssl.dll").write_bytes(b"must not be copied")
+
+            def dependencies(path, goos, arch):
+                return {"vcruntime140.dll", "vcruntime140_1.dll"} if path.name == "msvcp140.dll" else set()
+
+            with patch.dict(os.environ, {"OWL_MSVC_REDIST_DIR": str(crt)}):
+                with patch.object(build, "validate_binary") as validate:
+                    with patch.object(build, "verify_zlm_static", side_effect=dependencies):
+                        result = build.copy_msvc_runtime(output, {"msvcp140.dll"})
+            self.assertEqual(validate.call_count, 3)
+            self.assertEqual(set(result["files"]), set(names))
+            self.assertEqual(result["version"], "14.44.35112")
+            self.assertEqual(set(p.name for p in output.iterdir()), set(names))
+            for name in names:
+                self.assertEqual(result["files"][name], hashlib.sha256(name.encode()).hexdigest())
+
+    def test_copy_licenses_without_api(self):
+        with TemporaryDirectory() as directory:
+            dest = Path(directory) / "licenses"
+            def fetch(*args):
+                self.assertTrue(any(str(x).startswith("https://raw.githubusercontent.com/") for x in args))
+                Path(args[-1]).write_text("license", encoding="utf-8")
+            with patch.object(build, "get_json", side_effect=AssertionError("unexpected API call")):
+                with patch.object(build, "run", side_effect=fetch):
+                    build.copy_licenses(dest, {"commit": "deadbeef"})
+            self.assertEqual(len(list(dest.iterdir())), 5)
 
 
 if __name__ == "__main__":

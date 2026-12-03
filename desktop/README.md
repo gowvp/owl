@@ -31,14 +31,14 @@ macOS 解压打开 `Owl.app`（本地构建为 ad-hoc 签名，公开分发如�
   发布的 master noffmpeg 预编译包，避免运行时依赖旧版本 libav*；可用 `--zlm-release-tag` 固定版本。
 - Windows amd64、macOS arm64：优先使用 [ZLMediaKit 官方 Actions](https://github.com/ZLMediaKit/ZLMediaKit/actions)
   的 Windows / macOS master 已编译产物。设置 `ZLM_ARTIFACT_TOKEN`（对公开上游有 Actions 读取权限的 token）
-  可直接下载；不设置时先尝试官方下载，若无法匿名访问则通过 nightly.link 下载同一产物。可用 `--zlm-artifact-id` 固定仍未过期的下载 ID。
+  可直接下载；不设置时通过 nightly.link 下载同一产物并校验官方 SHA256。可用 `--zlm-artifact-id` 固定仍未过期的下载 ID。
   GitHub Actions 产物会过期；不使用 PR 产物。
 - 若已有可信预编译包，可使用 `--zlm-archive path/to/archive.zip --zlm-sha256 <SHA256>`，
   不需要下载 ZLM，也不会编译 ZLM。包内必须包含唯一、架构正确且第三方依赖静态链接的 `MediaServer[.exe]`。
 
-所有自动下载都校验 GitHub 提供的 SHA256，打包会检查 ZLM 二进制架构和第三方静态依赖（仅允许系统基础库）；不会打包 ZLM 的动态库，也绝不编译 ZLM 源码。原生构建会执行 `MediaServer -v`
+所有自动下载都校验 GitHub 提供的 SHA256，打包会检查 ZLM 二进制架构和第三方静态依赖（仅允许系统基础库及微软 VC 运行库）；不会打包 ZLM 的第三方动态库，也绝不编译 ZLM 源码。Windows 官方 ZLM 的 VC14 C++ 运行库由构建机 Visual Studio 的 x64 Redistributable CRT 目录提取所需 DLL 并随包分发，用户无需安装 VC 运行库；其他构建机可通过 `OWL_MSVC_REDIST_DIR` 指定官方 x64 CRT 目录。原生构建会执行 `MediaServer -v`
 确认依赖可加载；发布 CI 还会启动临时 Owl 与 ZLM 实例检查 `/health`、`/web/`，并验证父进程强制退出后的子进程清理。包内 `sources.json` 记录实际下载来源。同时附带上游许可证。不会提交 ZLM 二进制。发布工作流自动构建四种架构，
-可在 Actions 手动触发构建；可选仓库 secret `ZLM_ARTIFACT_TOKEN` 用于直接取得官方二进制。
+可在 Actions 手动触发构建，选择 `windows-macos` 仅重建这两个平台，填写已有 Release 标签可补齐失败的发行包（不修改 Git 标签）；可选仓库 secret `ZLM_ARTIFACT_TOKEN` 用于直接取得官方二进制。
 
 ## 数据目录与运行
 

@@ -2,6 +2,18 @@ name: Build desktop packages
 
 on:
   workflow_dispatch:
+    inputs:
+      targets:
+        description: Platforms to build
+        type: choice
+        options:
+          - all
+          - windows-macos
+        default: all
+      release_tag:
+        description: Existing Release tag to repair (empty = Actions artifacts only)
+        type: string
+        required: false
   release:
     types: [published]
 
@@ -13,24 +25,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: windows-2022
-            goos: windows
-            goarch: amd64
-          - runner: ubuntu-24.04
-            goos: linux
-            goarch: amd64
-          - runner: ubuntu-24.04-arm
-            goos: linux
-            goarch: arm64
-          - runner: macos-15
-            goos: darwin
-            goarch: arm64
+        include: >-
+          ${{ fromJSON(inputs.targets == 'windows-macos' &&
+          '[{"runner":"windows-2022","goos":"windows","goarch":"amd64"},{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]' ||
+          '[{"runner":"windows-2022","goos":"windows","goarch":"amd64"},{"runner":"ubuntu-24.04","goos":"linux","goarch":"amd64"},{"runner":"ubuntu-24.04-arm","goos":"linux","goarch":"arm64"},{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]') }}
     runs-on: ${{ matrix.runner }}
     env:
       ZLM_ARTIFACT_TOKEN: ${{ secrets.ZLM_ARTIFACT_TOKEN }}
+      OWL_GITHUB_TOKEN: ${{ github.token }}
+      OWL_BUILD_VERSION: ${{ github.event.release.tag_name || inputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
+      - name: Verify existing Release for manual repair
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" = false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -54,7 +67,8 @@ jobs:
           path: build/desktop/owl-desktop-*
           if-no-files-found: error
       - name: Attach to release
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event.release.tag_name || inputs.release_tag }}
           files: build/desktop/owl-desktop-*
