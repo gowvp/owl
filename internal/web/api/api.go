@@ -79,13 +79,16 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 		},
 	}))
 
-	const staticDir = "www"
+	staticDir := uc.Conf.WebDir
+	if staticDir == "" {
+		staticDir = filepath.Join(system.Getwd(), "www")
+	}
 	admin := r.Group(staticPrefix, gzip.Gzip(gzip.DefaultCompression))
-	admin.Static("/", filepath.Join(system.Getwd(), staticDir))
+	admin.Static("/", staticDir)
 	r.NoRoute(func(c *gin.Context) {
 		// react-router 路由指向前端资源
 		if strings.HasPrefix(c.Request.URL.Path, staticPrefix) {
-			c.File(filepath.Join(system.Getwd(), staticDir, "index.html"))
+			c.File(filepath.Join(staticDir, "index.html"))
 			return
 		}
 		c.JSON(404, gin.H{"msg": "来到了无人的荒漠"})

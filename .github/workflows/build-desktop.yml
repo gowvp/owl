@@ -1,0 +1,60 @@
+name: Build desktop packages
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            goos: windows
+            goarch: amd64
+          - runner: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+          - runner: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+          - runner: macos-15
+            goos: darwin
+            goarch: arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      ZLM_ARTIFACT_TOKEN: ${{ secrets.ZLM_ARTIFACT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Linux WebView prerequisites
+        if: matrix.goos == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+      - name: Test configuration and parent-crash cleanup
+        run: go test ./desktop/...
+      - name: Build and package
+        run: |
+          python -m pip install Pillow lief==0.17.6
+          python -m unittest discover -s desktop -p test_build.py
+          python desktop/build.py --smoke-test --goos ${{ matrix.goos }} --goarch ${{ matrix.goarch }}
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: owl-desktop-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: build/desktop/owl-desktop-*
+          if-no-files-found: error
+      - name: Attach to release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/desktop/owl-desktop-*

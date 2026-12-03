@@ -237,3 +237,8 @@ PRODUCTION_HOST = remoteHost
 release/push:
 	@scp build/linux_amd64/bin $(PRODUCTION_HOST):/home/app/$(MODULE_NAME)
 	@echo "push Successed"
+
+## build/desktop: 构建本机 Owl 桌面包（依赖 Python 3.12+、Pillow 及对应平台 Wails 依赖）
+.PHONY: build/desktop
+build/desktop:
+	python desktop/build.py

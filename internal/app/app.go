@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,10 +23,30 @@ import (
 	"github.com/ixugo/goddd/pkg/system"
 )
 
-// Run 初始化启动配置和服务，ONVIF 凭据必须先保存成功，避免服务使用无法恢复的随机密码。
+// Run retains the standalone server entry point and signal handling.
 func Run(bc *conf.Bootstrap) {
-	if err := bc.InitONVIF(); err != nil {
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	if err := Serve(ctx, bc, Options{}); err != nil {
 		panic(err)
+	}
+}
+
+// Options lets the desktop host own the media process and select writable and
+// read-only directories independently of the executable's location.
+type Options struct {
+	WorkDir       string
+	AnalysisDir   string
+	ExternalMedia bool
+	Listener      net.Listener
+	Ready         func()
+	WrapHandler   func(http.Handler) http.Handler
+}
+
+// Serve runs the same backend until the host cancels its context.
+func Serve(ctx context.Context, bc *conf.Bootstrap, opts Options) error {
+	if err := bc.InitONVIF(); err != nil {
+		return err
 	}
 	if bc.Server.Recording.DiskUsageThreshold <= 0 {
 		bc.Server.Recording.DiskUsageThreshold = 95.0
@@ -49,12 +72,19 @@ func Run(bc *conf.Bootstrap) {
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	// 以可执行文件所在目录为工作目录，防止以服务方式运行时，工作目录切换到其它位置
-	bin, _ := os.Executable()
-	if err := os.Chdir(filepath.Dir(bin)); err != nil {
+	workDir := opts.WorkDir
+	if workDir == "" {
+		bin, _ := os.Executable()
+		workDir = filepath.Dir(bin)
+	}
+	if err := os.Chdir(workDir); err != nil {
+		if opts.WorkDir != "" {
+			return err
+		}
 		slog.Error("change work dir fail", "err", err)
 	}
 
@@ -64,15 +94,17 @@ func Run(bc *conf.Bootstrap) {
 	// 校验并初始化 APISecret
 	initAPISecret(bc)
 
-	go setupZLM(ctx, bc.ConfigDir)
+	if !opts.ExternalMedia {
+		go setupZLM(ctx, bc.ConfigDir)
+	}
 	if !bc.Server.AI.Disabled {
-		go setupAIClient(ctx, "http://127.0.0.1:15123/ai", bc.Debug)
+		go setupAIClient(ctx, fmt.Sprintf("http://127.0.0.1:%d/ai", bc.Server.HTTP.Port), bc.Debug, opts.AnalysisDir)
 	}
 
 	handler, cleanUp, err := wireApp(bc, log)
 	if err != nil {
 		slog.Error("程序构建失败", "err", err)
-		panic(err)
+		return err
 	}
 	defer cleanUp()
 	// 先回收预览子进程，再释放 Wire 创建的业务依赖。
@@ -80,27 +112,32 @@ func Run(bc *conf.Bootstrap) {
 		defer closer.Close()
 	}
 
+	if opts.WrapHandler != nil {
+		handler = opts.WrapHandler(handler)
+	}
+
 	svc := server.New(handler,
 		server.Port(strconv.Itoa(bc.Server.HTTP.Port)),
 		server.ReadTimeout(bc.Server.HTTP.Timeout.Duration()),
 		server.WriteTimeout(bc.Server.HTTP.Timeout.Duration()),
+		server.Listener(opts.Listener),
 	)
 	go svc.Start()
-	interrupt := make(chan os.Signal, 1)
-	signal.Notify(interrupt, syscall.SIGINT, syscall.SIGTERM)
+	if opts.Ready != nil {
+		opts.Ready()
+	}
 	fmt.Println("服务启动成功 port:", bc.Server.HTTP.Port)
 
+	var serveErr error
 	select {
-	case s := <-interrupt:
-		slog.Info(`<-interrupt`, "signal", s.String())
-	case err := <-svc.Notify():
-		system.ErrPrintf("err: %s\n", err.Error())
-		slog.Error(`<-server.Notify()`, "err", err)
+	case <-ctx.Done():
+	case serveErr = <-svc.Notify():
+		if errors.Is(serveErr, http.ErrServerClosed) {
+			serveErr = nil
+		}
 	}
 	cancel()
-	if err := svc.Shutdown(); err != nil {
-		slog.Error(`server.Shutdown()`, "err", err)
-	}
+	return errors.Join(serveErr, svc.Shutdown())
 }
 
 // SetupLog 初始化日志
@@ -208,8 +245,10 @@ func findPythonPath() string {
 	return "python3"
 }
 
-func setupAIClient(ctx context.Context, callback string, debug bool) {
-	workDir := filepath.Join(system.Getwd(), "analysis")
+func setupAIClient(ctx context.Context, callback string, debug bool, workDir string) {
+	if workDir == "" {
+		workDir = filepath.Join(system.Getwd(), "analysis")
+	}
 	if _, err := os.Stat(filepath.Join(workDir, "main.py")); err != nil && os.IsNotExist(err) {
 		slog.Info("main.py 文件不存在，跳过启动 ai", "path", filepath.Join(workDir, "main.py"))
 		return

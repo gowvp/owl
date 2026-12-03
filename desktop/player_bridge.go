@@ -1,0 +1,319 @@
+package desktop
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gowvp/owl/desktop/player"
+)
+
+//go:embed frontend/native-player.js
+var nativePlayerAdapter string
+
+const playerRoute = "/__owl_desktop/player"
+const maxPlayers = 8
+
+type playerSession struct {
+	pipe io.WriteCloser
+	cmd  *exec.Cmd
+	done chan struct{}
+}
+
+func (s *playerSession) stop() {
+	_ = s.pipe.Close()
+	select {
+	case <-s.done:
+	case <-time.After(4 * time.Second):
+		_ = s.cmd.Process.Kill()
+		<-s.done
+	}
+}
+
+// PlayerBridge is private to the Wails window. A random capability is injected
+// into that WebView, not exposed in the public Owl HTTP API or static assets.
+type PlayerBridge struct {
+	token, origin, dir string
+	mediaPorts         map[string]string
+	mu                 sync.Mutex
+	active             map[string]*playerSession
+	lastError          map[string]string
+	closed             bool
+}
+
+func NewPlayerBridge(l Layout, httpPort int) (*PlayerBridge, error) {
+	b := &PlayerBridge{origin: fmt.Sprintf("http://127.0.0.1:%d", httpPort), dir: filepath.Join(l.Assets, "player"),
+		mediaPorts: map[string]string{"rtsp": "18554", "rtmp": "1935"}, active: make(map[string]*playerSession), lastError: make(map[string]string)}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, err
+	}
+	b.token = hex.EncodeToString(secret)
+	// Preserve configured ZLM port overrides rather than hardcoding URLs.
+	f, err := os.Open(filepath.Join(l.Data, "configs", "zlm.ini"))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	section := ""
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.TrimSpace(line[1 : len(line)-1])
+			continue
+		}
+		if _, ok := b.mediaPorts[section]; !ok {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if ok && strings.TrimSpace(key) == "port" {
+			b.mediaPorts[section] = strings.TrimSpace(val)
+		}
+	}
+	return b, scanner.Err()
+}
+func (b *PlayerBridge) JavaScript() string {
+	origin, _ := json.Marshal(b.origin)
+	token, _ := json.Marshal(b.token)
+	return fmt.Sprintf(`(() => {
+  if (window.top !== window || location.origin !== %s || window.owlNativePlayer) return;
+  const secret = %s;
+  const call = async (body, signal) => {
+    const res = await fetch("%s", {method:"POST", headers:{"Content-Type":"application/json","X-Owl-Desktop-Token":secret}, body:JSON.stringify(body), signal});
+    if (!res.ok) {const result = await res.json().catch(()=>({})); throw new Error(result.error || "Native player unavailable");}
+    return res.json();
+  };
+  Object.defineProperty(window,"owlNativePlayer",{value:Object.freeze({
+    play: (id,url,signal) => call({action:"play",id,url},signal),
+    stop: id => call({action:"stop",id}),
+    status: id => call({action:"status",id}),
+  }), configurable:false});
+  %s
+})();`, origin, token, playerRoute, nativePlayerAdapter)
+}
+
+var playerID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+type bridgeRequest struct{ Action, ID, URL string }
+
+func (b *PlayerBridge) Wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != playerRoute {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		send := func(code int, body map[string]any) { w.WriteHeader(code); _ = json.NewEncoder(w).Encode(body) }
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		origin, originErr := url.Parse(b.origin)
+		if err != nil || originErr != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() ||
+			r.Host != origin.Host || r.Header.Get("Origin") != b.origin || r.Method != http.MethodPost ||
+			subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Owl-Desktop-Token")), []byte(b.token)) != 1 {
+			send(http.StatusForbidden, map[string]any{"error": "native player is available only in Owl desktop"})
+			return
+		}
+		var in bridgeRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&in); err != nil || !playerID.MatchString(in.ID) {
+			send(http.StatusBadRequest, map[string]any{"error": "invalid player request"})
+			return
+		}
+		switch in.Action {
+		case "play":
+			protocol, err := b.validateURL(in.URL)
+			if err != nil {
+				send(http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			if err := b.start(r.Context(), in.ID, player.Request{URL: in.URL, Protocol: protocol}); err != nil {
+				send(http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+				return
+			}
+			send(http.StatusOK, map[string]any{"playing": true})
+		case "stop":
+			b.stop(in.ID)
+			send(http.StatusOK, map[string]any{"playing": false})
+		case "status":
+			playing, msg := b.status(in.ID)
+			send(http.StatusOK, map[string]any{"playing": playing, "error": msg})
+		default:
+			send(http.StatusBadRequest, map[string]any{"error": "unsupported player action"})
+		}
+	})
+}
+
+// Only URLs returned by Owl's local media routes are permitted; this bridge
+// does not expose general-purpose execution, arbitrary file or remote URL access.
+func (b *PlayerBridge) validateURL(raw string) (string, error) {
+	if len(raw) > 7000 || strings.ContainsAny(raw, "\x00\r\n") {
+		return "", fmt.Errorf("invalid playback URL")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Fragment != "" || u.Hostname() != "127.0.0.1" || u.Path == "" || path.Clean(u.Path) != u.Path {
+		return "", fmt.Errorf("only local Owl media URLs are supported")
+	}
+	switch u.Scheme {
+	case "http":
+		if "http://"+u.Host == b.origin && strings.HasPrefix(u.Path, "/proxy/sms/") && strings.HasSuffix(u.Path, ".flv") && u.Query().Get("token") != "" {
+			return "FLV", nil
+		}
+	case "rtsp", "rtmp":
+		p, e := strconv.Atoi(b.mediaPorts[u.Scheme])
+		if e == nil && p > 0 && p <= 65535 && u.Port() == strconv.Itoa(p) && len(strings.Split(strings.TrimPrefix(u.Path, "/"), "/")) == 2 {
+			return strings.ToUpper(u.Scheme), nil
+		}
+	}
+	return "", fmt.Errorf("unsupported protocol or media port")
+}
+
+func (b *PlayerBridge) status(id string) (bool, string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, active := b.active[id]
+	msg := b.lastError[id]
+	delete(b.lastError, id)
+	return active, msg
+}
+func (b *PlayerBridge) stop(id string) {
+	b.mu.Lock()
+	s := b.active[id]
+	delete(b.active, id)
+	delete(b.lastError, id)
+	b.mu.Unlock()
+	if s != nil {
+		s.stop()
+	}
+}
+func (b *PlayerBridge) Close() {
+	b.mu.Lock()
+	b.closed = true
+	sessions := b.active
+	b.active = make(map[string]*playerSession)
+	b.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, s := range sessions {
+		wg.Add(1)
+		go func(s *playerSession) { defer wg.Done(); s.stop() }(s)
+	}
+	wg.Wait()
+}
+func (b *PlayerBridge) start(ctx context.Context, id string, req player.Request) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	// Serialize start/replacement for each slot, and publish a session before
+	// waiting for startup so closing the drawer can interrupt initialization.
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return errors.New("desktop player is shutting down")
+	}
+	if b.active[id] == nil && len(b.active) >= maxPlayers {
+		b.mu.Unlock()
+		return errors.New("native player window limit reached")
+	}
+	previous := b.active[id]
+	delete(b.lastError, id)
+	cmd := exec.Command(exe, "--mpv-player", b.dir)
+	hideConsole(cmd)
+	cmd.Stderr = os.Stderr
+	pipe, err := cmd.StdinPipe()
+	if err != nil {
+		b.mu.Unlock()
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = pipe.Close()
+		b.mu.Unlock()
+		return err
+	}
+	if err = cmd.Start(); err != nil {
+		_ = pipe.Close()
+		b.mu.Unlock()
+		return fmt.Errorf("start native player: %w", err)
+	}
+	s := &playerSession{pipe: pipe, cmd: cmd, done: make(chan struct{})}
+	b.active[id] = s
+	b.mu.Unlock()
+	if previous != nil {
+		go previous.stop()
+	}
+	ready := make(chan player.Response, 1)
+	go func() {
+		var response player.Response
+		reader := bufio.NewReader(stdout)
+		if line, err := reader.ReadBytes('\n'); err == nil {
+			if err = json.Unmarshal(line, &response); err != nil {
+				response.Error = "invalid native player response"
+			}
+		} else {
+			response.Error = "native player exited before initialization"
+		}
+		ready <- response
+		var final player.Response
+		if response.Ready {
+			if line, err := reader.ReadBytes('\n'); err == nil {
+				_ = json.Unmarshal(line, &final)
+			}
+		}
+		_, _ = io.Copy(io.Discard, reader)
+		_ = cmd.Wait()
+		close(s.done)
+		b.mu.Lock()
+		if b.active[id] == s {
+			delete(b.active, id)
+			if final.Error != "" {
+				if len(b.lastError) >= 64 {
+					clear(b.lastError)
+				}
+				b.lastError[id] = final.Error
+			}
+		}
+		b.mu.Unlock()
+	}()
+	if err = json.NewEncoder(pipe).Encode(req); err != nil {
+		s.stop()
+		return errors.New("native player pipe closed")
+	}
+	select {
+	case res := <-ready:
+		if !res.Ready {
+			s.stop()
+			if res.Error == "" {
+				res.Error = "native player startup failed"
+			}
+			return errors.New(res.Error)
+		}
+		return nil
+	case <-ctx.Done():
+		s.stop()
+		return ctx.Err()
+	case <-time.After(12 * time.Second):
+		s.stop()
+		return errors.New("native player startup timeout")
+	}
+}

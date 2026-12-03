@@ -53,6 +53,13 @@ Omitted fields enable the feature with the same defaults. An empty binary path r
 
 Transcoding uses software encoding with up to 2 encoder threads per camera. Preview video is bounded by a 4 Mbps VBV maximum rate and a 1 Mbit buffer to avoid oversized keyframe bursts; source resolution and original recordings remain unchanged. The concurrency limit counts cameras, not viewers; adjust it to the server's CPU capacity and source resolution/frame rate. This feature handles live WebRTC previews on the default ZLM node; other protocols, recordings, Lalmax and remote nodes retain existing behavior.
 
+## Desktop application
+
+The Wails desktop app reuses the existing web UI and built-in Go server, and ships a prebuilt ZLMediaKit binary.
+It targets Windows amd64, Linux amd64/arm64, and macOS arm64, with Windows tray and macOS menu bar support.
+The desktop player also provides native libmpv FLV, RTSP and RTMP playback (H.264/H.265), alongside WebRTC. The desktop archive bundles libmpv and SDL2 for all four targets; no separate player installation is required.
+See the [desktop build and usage guide](desktop/README.md).
+
 ## Open Source Libraries
 
 Thanks to @panjjo for the open-source library [panjjo/gosip](https://github.com/panjjo/gosip). GoWVP's SIP signaling is based on this library. Due to underlying encapsulation requirements, it's not a direct dependency but rather included in the pkg package.

@@ -58,6 +58,13 @@ PreviewMaxConcurrent = 3
 
 当前使用 CPU 软件转码，每路最多 2 个编码线程；预览视频采用 4 Mbps 的 VBV 最大码率和 1 Mbit 缓冲限制，避免大关键帧突发导致 WebRTC 黑屏，保持源分辨率和原始录像；`PreviewMaxConcurrent` 限制同时转码的摄像头数量，不限制同一路的观众数量。实际 CPU 消耗取决于分辨率和帧率，上限按服务器性能调整。此功能仅处理默认 ZLM 节点的实时 WebRTC 预览，其他播放协议、回放、Lalmax 和远程节点保持原有行为。
 
+## 桌面版
+
+Owl 桌面版通过 Wails 复用现有 Web 界面与内置 Go 服务，发布包包含预编译的 ZLMediaKit，
+支持 Windows amd64、Linux amd64/arm64 和 macOS arm64。Windows 系统托盘、macOS 状态栏支持打开或退出窗口。
+桌面播放器支持 libmpv 原生 FLV、RTSP、RTMP 播放（H.264/H.265），原 WebRTC 播放保留。四种平台的桌面压缩包均内置 libmpv 与 SDL2，无需另行安装播放器运行库。
+参见 [桌面版构建与使用指南](desktop/README.md)。
+
 ## 开源库
 
 感谢 @panjjo 大佬的开源库 [panjjo/gosip](https://github.com/panjjo/gosip)，GoWVP 的 sip 信令基于此库，出于底层封装需要，并非直接依赖该项目，而是源代码放到了 pkg 包中。

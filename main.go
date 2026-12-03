@@ -1,16 +1,13 @@
 package main
 
 import (
-	"expvar"
 	"flag"
 	"os"
 	"path/filepath"
 	"strconv"
-	"time"
 
 	"github.com/gowvp/owl/internal/app"
 	"github.com/gowvp/owl/internal/conf"
-	"github.com/ixugo/goddd/domain/version/versionapi"
 	"github.com/ixugo/goddd/pkg/system"
 )
 
@@ -48,19 +45,7 @@ func main() {
 	bc.ConfigDir = filedir
 	bc.ConfigPath = filePath
 
-	{
-		expvar.NewString("version").Set(buildVersion)
-		expvar.NewString("git_branch").Set(gitBranch)
-		expvar.NewString("git_hash").Set(gitHash)
-		expvar.NewString("build_time").Set(buildTime)
-		expvar.Publish("timestamp", expvar.Func(func() any {
-			return time.Now().Format(time.DateTime)
-		}))
-	}
-
-	// 如果需要执行表迁移，递增此版本号和表更新说明
-	versionapi.DBVersion = "0.0.27"
-	versionapi.DBRemark = "gb28181 channel ptz support"
+	app.SetBuildInfo(buildVersion, gitBranch, gitHash, buildTime)
 
 	app.Run(&bc)
 }

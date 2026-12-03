@@ -1,0 +1,96 @@
+# Owl 桌面版
+
+桌面端使用 Wails 3，入口为 `cmd/desktop/main.go`。窗口直接访问进程自身的 HTTP 服务
+`http://127.0.0.1:15123/web/`，API、WebSocket、播放代理和原 Web 页面完全复用。
+Windows 任务栏托盘、macOS 顶部状态栏菜单为「打开桌面端」「打开网页端」「退出」；关闭窗口仅隐藏（Linux 关闭窗口退出）。
+
+## 构建
+
+安装 Go（版本见根目录 go.mod）、Python 3.12+、Git、curl；安装打包工具：
+```sh
+python -m pip install Pillow lief==0.17.6
+python desktop/build.py
+```
+
+原生构建建议在相应系统执行。Linux 需要 GTK3、WebKitGTK 4.1 开发库
+（Ubuntu 24.04：`sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev`）。
+Windows 运行需要系统 WebView2 Runtime；macOS 需要 Apple Silicon，原生打包需要 Xcode Command Line Tools。
+可通过 `--goos windows --goarch amd64` / `--goos linux --goarch amd64` /
+`--goos linux --goarch arm64` / `--goos darwin --goarch arm64` 构建目标；
+跨平台 Unix 构建采用 Wails 的可选 purego 后端，发布 CI 使用原生构建。
+Linux 交叉编译或本机测试可用 `--purego`，运行时仍需要 GTK3、WebKitGTK 4.1（例如 Ubuntu/Debian 的 `libwebkit2gtk-4.1-0`）。
+
+产物位于 `build/desktop/`。Windows 解压后运行 `Owl.exe`；Linux 解压运行 `./Owl`；
+macOS 解压打开 `Owl.app`（本地构建为 ad-hoc 签名，公开分发如需公证应使用自己的开发者证书）。
+
+### 前端及 ZLMediaKit 来源
+
+- Web：直接从 [gb28181_web Release](https://github.com/gowvp/gb28181_web/releases) 下载 `www.zip`，校验 SHA256，原样解压到包内 `www/`。无需 Node.js、Yarn、npm 或重新编译前端；`--web-tag` 可指定发布标签。
+  桌面专用的原生播放器适配器由 Wails 注入窗口，不修改 Release 中的 HTML、JS 或 CSS 文件。普通浏览器完全使用原版 Web 页面。
+- Linux amd64/arm64：下载 [BenLocal/ZLMediaKit-Build](https://github.com/BenLocal/ZLMediaKit-Build/releases)
+  发布的 master noffmpeg 预编译包，避免运行时依赖旧版本 libav*；可用 `--zlm-release-tag` 固定版本。
+- Windows amd64、macOS arm64：优先使用 [ZLMediaKit 官方 Actions](https://github.com/ZLMediaKit/ZLMediaKit/actions)
+  的 Windows / macOS master 已编译产物。设置 `ZLM_ARTIFACT_TOKEN`（对公开上游有 Actions 读取权限的 token）
+  可直接下载；不设置时先尝试官方下载，若无法匿名访问则通过 nightly.link 下载同一产物。可用 `--zlm-artifact-id` 固定仍未过期的下载 ID。
+  GitHub Actions 产物会过期；不使用 PR 产物。
+- 若已有可信预编译包，可使用 `--zlm-archive path/to/archive.zip --zlm-sha256 <SHA256>`，
+  不需要下载 ZLM，也不会编译 ZLM。包内必须包含唯一、架构正确且第三方依赖静态链接的 `MediaServer[.exe]`。
+
+所有自动下载都校验 GitHub 提供的 SHA256，打包会检查 ZLM 二进制架构和第三方静态依赖（仅允许系统基础库）；不会打包 ZLM 的动态库，也绝不编译 ZLM 源码。原生构建会执行 `MediaServer -v`
+确认依赖可加载；发布 CI 还会启动临时 Owl 与 ZLM 实例检查 `/health`、`/web/`，并验证父进程强制退出后的子进程清理。包内 `sources.json` 记录实际下载来源。同时附带上游许可证。不会提交 ZLM 二进制。发布工作流自动构建四种架构，
+可在 Actions 手动触发构建；可选仓库 secret `ZLM_ARTIFACT_TOKEN` 用于直接取得官方二进制。
+
+## 数据目录与运行
+
+配置及数据独立于应用包（更新程序不会覆盖原配置）：
+
+- Windows：`%APPDATA%\Owl`
+- Linux：`${XDG_CONFIG_HOME:-$HOME/.config}/Owl`
+- macOS：`~/Library/Application Support/Owl`
+
+首次运行创建 `configs/config.toml` 与 `configs/zlm.ini`，同目录保留 SQLite、录像等数据。
+浏览器访问本机 `http://127.0.0.1:15123/web/`，局域网其他设备访问 `http://<运行 Owl 的电脑 IP>:15123/web/`（需允许 HTTP/SIP/媒体所需端口通过系统防火墙，仍须登录 Owl）。托盘「打开网页端」使用系统默认浏览器。普通网页没有桌面原生播放器权限。
+默认 Owl HTTP 15123、SIP 15060、ZLM HTTP 18080、RTSP 18554、RTMP 1935、RTP 20000–20100。
+首次使用前端初始化界面设置账户及设备接入地址；局域网设备接入需要正确设置媒体 SDP IP 与本机防火墙。
+修改 ZLM HTTP 端口时需要在两个配置文件中同步修改后重启。已有配置不会被覆盖。
+应用日志见 `desktop.log` 和 `configs/logs/`，ZLM 日志在 `logs/zlm/`。
+
+桌面应用通过 exec 启动独立监护子进程，再由监护进程 exec 启动前台 MediaServer。
+主进程正常退出或被系统强制终止时，匿名管道的写端关闭，监护进程收到 EOF、停止并回收 MediaServer。
+ZLM 自身退出时主进程仍在的情况下会重启（例如 Owl 修改 RTC 端口后的重启）。
+不要独立运行打包内的 MediaServer。
+
+Python AI 源码随包分发，不强制安装模型或 Python 依赖；未安装 Python、依赖缺失或 AI 服务启动失败
+不会阻止 Owl 主服务启动。可在 `config.toml` 中设置 `[Server.AI] Disabled = true` 禁用。
+需要 FFmpeg 的按需 H.265 转码预览和录像功能，请将 FFmpeg 安装到 PATH（可在配置中指定 PreviewFFmpeg）。
+
+
+## 原生直播播放（libmpv）
+
+打开通道播放详情，底部 **FLV、RTSP、RTMP** 按钮在桌面端直接启动 libmpv 原生播放窗口，
+WebRTC 继续在原 WebView 播放；其他协议保留上游网页行为。桌面适配器从当前播放 API 响应识别现有协议按钮，不改写上游发布文件。
+原生窗口使用 SDL2 + OpenGL 渲染，FFmpeg/libmpv 解码 H.264/H.265，启用 `hwdec=auto-copy`，
+硬件不可用时自动回退软件解码。无需在 WebView 中传输逐帧像素。
+原生窗口快捷键：空格暂停、F 全屏、M 静音、Esc 关闭。
+关闭播放详情、切换通道或协议、退出 Owl 时会回收对应原生窗口。
+
+### 播放器运行库（全部内置）
+
+最终用户不需要安装 mpv、libmpv、SDL2 或对应 Python 模块；构建脚本按目标系统/架构下载预编译运行库，随压缩包分发，不提交二进制到仓库：
+
+| 目标 | libmpv 来源 | SDL2 来源 |
+| --- | --- | --- |
+| Windows amd64 | [jason-yau/mpv-prebuilt](https://github.com/jason-yau/mpv-prebuilt/releases) x86_64 LGPL | SDL 官方 x64 DLL |
+| Linux amd64 | [jason-yau/mpv-prebuilt](https://github.com/jason-yau/mpv-prebuilt/releases) x86_64 LGPL | PySDL2-dll manylinux x86_64 |
+| Linux arm64 | 同上 ARM64 LGPL | PySDL2-dll manylinux aarch64 |
+| macOS arm64 | 同上 macOS ARM64 LGPL | PySDL2-dll universal2（提取 ARM64 slice） |
+
+四种平台默认锁定 libmpv 0.41.0（发布标签 `20260906162952`，包含 FFmpeg），SDL2 固定 2.32.10。
+可用 `--mpv-tag` 指定对应预编译包的发行标签。构建阶段会验证 SHA256、架构、动态链接依赖及 Unix 库的可重定位性，
+并记录到 `sources.json`。Linux 包包含非 glibc 共享库（GLIBC 2.35+），macOS 运行库最低系统版本 macOS 11。
+系统图形/音频驱动及 Wails 所需的系统 WebView 仍由操作系统提供，不需要额外安装播放器。
+运行时仅从包内 `player/`（macOS 为 `Owl.app/Contents/Resources/player/`）加载 libmpv/SDL2，不回退到系统安装版本。
+
+如果有自己的可信、可重定位预编译包，可传 `--player-archive PATH --player-sha256 SHA256`；同样执行依赖校验。
+原生发布构建会用 `--mpv-probe` 在移除动态库搜索路径环境变量后测试实际打包的库与 C API 符号。
+此处的播放器库不影响 ZLMediaKit 的链接方式。
