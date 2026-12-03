@@ -113,13 +113,13 @@ func (u *desktopUpdater) complete(apply bool) {
 	}
 }
 
-func (u *desktopUpdater) start(ctx context.Context, gui *application.App) {
+func (u *desktopUpdater) start(ctx context.Context, gui *application.App, readyToRun bool) {
 	u.mu.Lock()
 	u.quit = gui.Quit
 	u.mu.Unlock()
 	gui.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		// A replacement acknowledges backend and native application startup.
-		if ready := os.Getenv("OWL_UPDATE_READY_FILE"); ready != "" {
+		if ready := os.Getenv("OWL_UPDATE_READY_FILE"); ready != "" && readyToRun {
 			_ = os.Unsetenv("OWL_UPDATE_READY_FILE")
 			if filepath.Base(ready) == "ready" && filepath.IsAbs(ready) && strings.HasPrefix(filepath.Base(filepath.Dir(ready)), ".owl-update-") {
 				file, err := os.OpenFile(ready, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)

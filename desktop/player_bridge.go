@@ -95,9 +95,7 @@ func NewPlayerBridge(l Layout, httpPort int) (*PlayerBridge, error) {
 	}
 	return b, scanner.Err()
 }
-func (b *PlayerBridge) JavaScript(macTitleBarHeight int) string {
-	origin, _ := json.Marshal(b.origin)
-	token, _ := json.Marshal(b.token)
+func titleBarJavaScript(macTitleBarHeight int) string {
 	titleBar := ""
 	if macTitleBarHeight > 0 {
 		css, _ := json.Marshal(macTitleBarCSS)
@@ -107,6 +105,26 @@ func (b *PlayerBridge) JavaScript(macTitleBarHeight int) string {
   titleBarStyle.textContent = %s;
   (document.head || document.documentElement).appendChild(titleBarStyle);`, macTitleBarHeight, css)
 	}
+	return titleBar
+}
+
+// RemoteTitleBarJavaScript contains only presentation CSS, never a native
+// player capability or a settings endpoint.
+func RemoteTitleBarJavaScript(origin string, height int) string {
+	if height <= 0 {
+		return ""
+	}
+	encoded, _ := json.Marshal(origin)
+	return fmt.Sprintf(`(() => {
+ if(window.top!==window || location.origin!==%s)return;
+ %s
+ })();`, encoded, titleBarJavaScript(height))
+}
+
+func (b *PlayerBridge) JavaScript(macTitleBarHeight int) string {
+	origin, _ := json.Marshal(b.origin)
+	token, _ := json.Marshal(b.token)
+	titleBar := titleBarJavaScript(macTitleBarHeight)
 	return fmt.Sprintf(`(() => {
   if (window.top !== window || location.origin !== %s || window.owlNativePlayer) return;
   const secret = %s;

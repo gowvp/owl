@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>owl · 服务端连接设置</title>
+  <link rel="stylesheet" href="/connection.css">
+  <script defer src="/connection.js"></script>
+</head>
+<body>
+  <main>
+    <h1>服务端连接设置</h1>
+    <p class="subtitle">选择桌面端连接的 Owl 服务。</p>
+    <div id="startup-error" role="alert" hidden></div>
+    <form id="settings">
+      <fieldset>
+        <legend>连接方式</legend>
+        <label class="option"><input type="radio" name="mode" value="local" checked><span><strong>本机服务</strong><small>启动内置 Owl 和 ZLMediaKit，支持局域网访问。</small></span></label>
+        <label class="option"><input type="radio" name="mode" value="remote"><span><strong>远程服务</strong><small>连接已部署的 Owl，不启动本机服务。</small></span></label>
+      </fieldset>
+      <label for="address">远程服务端地址</label>
+      <input id="address" type="text" placeholder="https://owl.example.com" autocomplete="off" spellcheck="false">
+      <p class="hint">支持 HTTP / HTTPS，例如 http://192.168.1.10:15123。</p>
+      <p class="hint">保存后桌面端将自动重启。本机配置、数据库和录像保留；切换到远程服务时，本机服务及其连接将停止。</p>
+      <div id="message" role="status" aria-live="polite"></div>
+      <button id="save" type="submit" disabled>保存并重启</button>
+    </form>
+  </main>
+</body>
+</html>

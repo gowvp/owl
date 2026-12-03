@@ -4,16 +4,20 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/gowvp/owl/desktop"
 	"github.com/gowvp/owl/desktop/player"
@@ -31,6 +35,19 @@ var buildTime string
 var embeddedIcon, embeddedNotices []byte
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--restart-connection" {
+		// Wait for the old desktop process to finish native shutdown. The
+		// parent owns the only pipe writer and closes it on process exit.
+		request, err := io.ReadAll(io.LimitReader(os.Stdin, 32))
+		if err != nil || string(request) != "restart\n" {
+			return
+		}
+		if err := launchDesktop(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 4 && os.Args[1] == "--apply-update" {
 		if err := desktop.ApplyDesktopUpdate(os.Args[2], os.Args[3], os.Stdin); err != nil {
 			log.Fatal(err)
@@ -76,6 +93,140 @@ func main() {
 	}
 }
 
+// Keep the pipe reachable until this process actually exits. This works
+// even when AppKit terminates the process without returning from gui.Run.
+var restartPipe io.WriteCloser
+
+func launchDesktop() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe)
+	cmd.Dir = filepath.Dir(exe)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+func prepareConnectionRestart() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, "--restart-connection")
+	cmd.Dir = filepath.Dir(exe)
+	pipe, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		pipe.Close()
+		return err
+	}
+	if _, err = io.WriteString(pipe, "restart\n"); err != nil {
+		pipe.Close()
+		_ = cmd.Process.Release()
+		return err
+	}
+	restartPipe = pipe
+	_ = cmd.Process.Release()
+	return nil
+}
+
+type localService struct {
+	bridge *desktop.PlayerBridge
+	port   int
+	stop   func()
+}
+
+// Start the embedded server only in local mode. A failed local service must
+// not prevent the user from opening Settings and selecting a remote server.
+func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpdater, smoke bool) (*localService, error) {
+	bc, err := layout.Prepare()
+	if err != nil {
+		return nil, err
+	}
+	bc.BuildVersion = buildVersion
+	bc.DesktopCheckUpdate = updater.check
+	bc.DesktopPrepareUpdate = updater.prepare
+	app.SetBuildInfo(buildVersion, gitBranch, gitHash, buildTime)
+	if smoke {
+		bc.Server.AI.Disabled = true
+	}
+	lis, err := net.Listen("tcp", ":"+strconv.Itoa(bc.Server.HTTP.Port))
+	if err != nil {
+		return nil, fmt.Errorf("Owl HTTP listener: %w", err)
+	}
+	mediaLis, err := net.Listen("tcp", ":"+strconv.Itoa(bc.Media.HTTPPort))
+	if err != nil {
+		lis.Close()
+		return nil, fmt.Errorf("ZLM HTTP listener: %w", err)
+	}
+	_ = mediaLis.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	mediaDone, err := desktop.StartMedia(ctx, layout)
+	if err != nil {
+		cancel()
+		lis.Close()
+		return nil, err
+	}
+	bridge, err := desktop.NewPlayerBridge(layout, bc.Server.HTTP.Port)
+	if err != nil {
+		cancel()
+		lis.Close()
+		<-mediaDone
+		return nil, err
+	}
+	var once sync.Once
+	var serverDone chan error
+	stop := func() {
+		once.Do(func() {
+			bridge.Close()
+			cancel()
+			if serverDone != nil {
+				if err := <-serverDone; err != nil {
+					log.Print(err)
+				}
+			}
+			if err := <-mediaDone; err != nil {
+				log.Print(err)
+			}
+			_ = lis.Close()
+		})
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			stop()
+		}
+	}()
+	if err := desktop.WaitMedia(ctx, bc); err != nil {
+		return nil, err
+	}
+	ready := make(chan struct{})
+	serverDone = make(chan error, 1)
+	go func() {
+		defer close(serverDone)
+		serverDone <- app.Serve(ctx, bc, app.Options{
+			WorkDir: layout.Data, AnalysisDir: filepath.Join(layout.Assets, "analysis"), ExternalMedia: true, Listener: lis,
+			WrapHandler: func(h http.Handler) http.Handler { return desktop.WebUpdateHandler(layout.Assets, bridge.Wrap(h)) },
+			Ready:       func() { close(ready) },
+		})
+	}()
+	select {
+	case err := <-serverDone:
+		if err == nil {
+			err = errors.New("本机服务在启动完成前退出")
+		}
+		return nil, err
+	case <-ready:
+	}
+	ok = true
+	return &localService{bridge: bridge, port: bc.Server.HTTP.Port, stop: stop}, nil
+}
+
 func run(smoke bool) error {
 	layout, err := desktop.DefaultLayout()
 	if err != nil {
@@ -94,130 +245,199 @@ func run(smoke bool) error {
 	if err != nil {
 		return err
 	}
-	log.SetOutput(io.MultiWriter(startupLog, os.Stderr))
-	defer func() { _ = startupLog.Sync() }()
-	bc, err := layout.Prepare()
-	if err != nil {
-		return err
-	}
-	bc.BuildVersion = buildVersion
-	updater := &desktopUpdater{layout: layout, current: buildVersion}
-	bc.DesktopCheckUpdate = updater.check
-	bc.DesktopPrepareUpdate = updater.prepare
-	app.SetBuildInfo(buildVersion, gitBranch, gitHash, buildTime)
-	if smoke {
-		bc.Server.AI.Disabled = true
-	}
-
-	// Reserve the actual Owl port before starting any child. This also prevents
-	// a second desktop instance from accidentally loading another service.
-	lis, err := net.Listen("tcp", ":"+strconv.Itoa(bc.Server.HTTP.Port))
-	if err != nil {
-		return fmt.Errorf("Owl HTTP listener: %w", err)
-	}
-	defer lis.Close()
-	mediaAddr := ":" + strconv.Itoa(bc.Media.HTTPPort)
-	mediaLis, err := net.Listen("tcp", mediaAddr)
-	if err != nil {
-		return fmt.Errorf("ZLM HTTP listener: %w", err)
-	}
-	_ = mediaLis.Close()
+	writer := io.MultiWriter(startupLog, os.Stderr)
+	log.SetOutput(writer)
+	defer func() { _ = startupLog.Sync(); _ = startupLog.Close() }()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	mediaDone, err := desktop.StartMedia(ctx, layout)
-	if err != nil {
-		return err
+	updater := &desktopUpdater{layout: layout, current: buildVersion}
+	connection, connectionErr := layout.LoadConnection()
+	if smoke {
+		connection, connectionErr = desktop.DefaultConnection(), nil
 	}
-	bridge, err := desktop.NewPlayerBridge(layout, bc.Server.HTTP.Port)
-	if err != nil {
-		cancel()
-		<-mediaDone
-		return err
+	var local *localService
+	if connectionErr == nil && connection.Mode == "local" {
+		local, connectionErr = startLocal(ctx, layout, updater, smoke)
 	}
-	var stopOnce sync.Once
-	var serverDone chan error
 	stop := func() {
-		stopOnce.Do(func() {
-			bridge.Close()
-			cancel()
-			if serverDone != nil {
-				if err := <-serverDone; err != nil {
-					log.Print(err)
+		cancel()
+		if local != nil {
+			local.stop()
+		}
+		log.SetOutput(writer)
+	}
+	defer stop()
+	if smoke {
+		if connectionErr != nil {
+			return connectionErr
+		}
+		return desktop.CheckWeb(ctx, local.port)
+	}
+
+	startupError := ""
+	if connectionErr != nil {
+		startupError = connectionErr.Error()
+		log.SetOutput(writer)
+		log.Print(connectionErr)
+	}
+	var restartRequested, shuttingDown atomic.Bool
+	settings, err := desktop.NewConnectionSettings(connection, startupError, func(next desktop.Connection) error {
+		// Mutually exclusive with the desktop updater. Never restart for a
+		// connection change while an approved installation is in progress.
+		updater.mu.Lock()
+		defer updater.mu.Unlock()
+		if updater.closed || updater.busy || updater.quit == nil {
+			return errors.New("桌面端正在升级或退出，请稍后再试")
+		}
+		if err := layout.SaveConnection(next); err != nil {
+			return err
+		}
+		updater.busy = true
+		restartRequested.Store(true)
+		quit := updater.quit
+		go func() { time.Sleep(400 * time.Millisecond); quit() }()
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	defer settings.Close()
+	var finishOnce sync.Once
+	var finishErr error
+	finishShutdown := func() {
+		finishOnce.Do(func() {
+			stop()
+			updater.complete(true)
+			if restartRequested.Load() {
+				finishErr = prepareConnectionRestart()
+				if finishErr != nil {
+					log.Printf("restart desktop: %v", finishErr)
 				}
-			}
-			if err := <-mediaDone; err != nil {
-				log.Print(err)
 			}
 		})
 	}
-	defer stop()
-	if err := desktop.WaitMedia(ctx, bc); err != nil {
-		return err
-	}
-	ready := make(chan struct{})
-	serverDone = make(chan error, 1)
-	go func() {
-		defer close(serverDone)
-		serverDone <- app.Serve(ctx, bc, app.Options{WorkDir: layout.Data, AnalysisDir: filepath.Join(layout.Assets, "analysis"), ExternalMedia: true, Listener: lis, WrapHandler: func(h http.Handler) http.Handler { return desktop.WebUpdateHandler(layout.Assets, bridge.Wrap(h)) }, Ready: func() { close(ready) }})
-	}()
-	select {
-	case err := <-serverDone:
-		return err
-	case <-ready:
-	}
-	if smoke {
-		return desktop.CheckWeb(ctx, bc.Server.HTTP.Port)
-	}
-
 	icon := embeddedIcon
 	gui := application.New(application.Options{
 		Name: "owl", Description: "GoWVP", Icon: icon,
-		Mac:        application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
-		Windows:    application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
-		OnShutdown: stop,
+		Mac:          application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
+		Windows:      application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
+		OnShutdown:   func() { shuttingDown.Store(true); stop() },
+		PostShutdown: func() { finishShutdown() },
 	})
-	webURL := fmt.Sprintf("http://127.0.0.1:%d/web/", bc.Server.HTTP.Port)
-	windowOptions := application.WebviewWindowOptions{
-		Name: "owl", Title: "owl · GoWVP", Width: 1280, Height: 820, MinWidth: 800, MinHeight: 600,
-		URL: webURL,
-	}
-	titleBarHeight := 0
-	if runtime.GOOS == "darwin" {
-		// Keep the standard AppKit window controls and native title-bar drag
-		// handling; the WebView's background fills the transparent strip.
-		titleBarHeight = 28
-		windowOptions.Mac = application.MacWindow{
-			TitleBar:                application.MacTitleBarHidden,
-			InvisibleTitleBarHeight: titleBarHeight,
+	webURL := ""
+	if connectionErr == nil {
+		if connection.Mode == "remote" {
+			webURL = connection.WebURL()
+		} else {
+			webURL = fmt.Sprintf("http://127.0.0.1:%d/web/", local.port)
 		}
 	}
-	windowOptions.JS = bridge.JavaScript(titleBarHeight)
+	windowURL := webURL
+	if windowURL == "" {
+		windowURL = settings.URL()
+	}
+	windowOptions := application.WebviewWindowOptions{
+		Name: "owl", Title: "owl · GoWVP", Width: 1280, Height: 820, MinWidth: 800, MinHeight: 600, URL: windowURL,
+	}
+	titleBarHeight := 0
+	if runtime.GOOS == "darwin" && webURL != "" {
+		titleBarHeight = 28
+		windowOptions.Mac = application.MacWindow{TitleBar: application.MacTitleBarHidden, InvisibleTitleBarHeight: titleBarHeight}
+	}
+	if local != nil {
+		windowOptions.JS = local.bridge.JavaScript(titleBarHeight)
+	} else if webURL != "" {
+		// Remote pages never receive local native-player or settings capabilities.
+		windowOptions.JS = desktop.RemoteTitleBarJavaScript(connection.Address, titleBarHeight)
+	}
 	win := gui.Window.NewWithOptions(windowOptions)
+	var settingsWindow *application.WebviewWindow
+	var settingsMu sync.Mutex
+	showSettings := func(*application.Context) {
+		settingsMu.Lock()
+		defer settingsMu.Unlock()
+		if shuttingDown.Load() {
+			return
+		}
+		if webURL == "" {
+			win.Show()
+			win.Focus()
+			return
+		}
+		if settingsWindow == nil {
+			settingsWindow = gui.Window.NewWithOptions(application.WebviewWindowOptions{
+				Name: "connection-settings", Title: "owl · 服务端连接设置", Width: 560, Height: 610, MinWidth: 460, MinHeight: 500, URL: settings.URL(),
+			})
+			settingsWindow.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+				if !shuttingDown.Load() {
+					settingsWindow.Hide()
+					e.Cancel()
+				}
+			})
+		}
+		settingsWindow.Show()
+		if settingsWindow.IsMinimised() {
+			settingsWindow.UnMinimise()
+		}
+		settingsWindow.Focus()
+	}
+	menu := gui.Menu.New()
+	if runtime.GOOS == "darwin" {
+		menu.AddSubmenu("owl").Add("退出").SetAccelerator("CmdOrCtrl+q").OnClick(func(*application.Context) { gui.Quit() })
+	}
+	menu.AddSubmenu("设置").Add("服务端连接…").SetAccelerator("CmdOrCtrl+,").OnClick(showSettings)
+	if runtime.GOOS == "darwin" {
+		menu.AddRole(application.EditMenu)
+		gui.Menu.SetApplicationMenu(menu)
+	} else {
+		win.SetMenu(menu)
+	}
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		tray := gui.SystemTray.New()
 		tray.SetIcon(icon)
 		tray.SetTooltip("owl")
-		menu := gui.Menu.New()
-		menu.Add("打开桌面端").OnClick(func(*application.Context) {
+		trayMenu := gui.Menu.New()
+		trayMenu.Add("打开桌面端").OnClick(func(*application.Context) {
 			win.Show()
 			if win.IsMinimised() {
 				win.UnMinimise()
 			}
 			win.Focus()
 		})
-		menu.Add("打开网页端").OnClick(func(*application.Context) {
+		trayMenu.Add("打开网页端").OnClick(func(*application.Context) {
+			if webURL == "" {
+				showSettings(nil)
+				return
+			}
 			if err := gui.Browser.OpenURL(webURL); err != nil {
 				log.Print(err)
 			}
 		})
-		menu.Add("退出").OnClick(func(*application.Context) { gui.Quit() })
-		tray.SetMenu(menu)
+		trayMenu.Add("退出").OnClick(func(*application.Context) { gui.Quit() })
+		tray.SetMenu(trayMenu)
 		tray.OnRightClick(tray.OpenMenu)
-		win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { win.Hide(); e.Cancel() })
+		win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+			if !shuttingDown.Load() {
+				win.Hide()
+				e.Cancel()
+			}
+		})
+	} else {
+		// Auxiliary settings window must not keep Linux alive after main closes.
+		win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+			if !shuttingDown.Load() {
+				e.Cancel()
+				go gui.Quit()
+			}
+		})
 	}
-	updater.start(ctx, gui)
+	updater.start(ctx, gui, connectionErr == nil)
 	err = gui.Run()
-	stop()
-	updater.complete(err == nil)
-	return err
+	if err != nil {
+		stop()
+		updater.complete(false)
+		return err
+	}
+	finishShutdown()
+	return finishErr
 }
