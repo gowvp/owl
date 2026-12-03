@@ -30,6 +30,9 @@ import (
 //go:embed frontend/native-player.js
 var nativePlayerAdapter string
 
+//go:embed frontend/macos-titlebar.css
+var macTitleBarCSS string
+
 const playerRoute = "/__owl_desktop/player"
 const maxPlayers = 8
 
@@ -92,9 +95,18 @@ func NewPlayerBridge(l Layout, httpPort int) (*PlayerBridge, error) {
 	}
 	return b, scanner.Err()
 }
-func (b *PlayerBridge) JavaScript() string {
+func (b *PlayerBridge) JavaScript(macTitleBarHeight int) string {
 	origin, _ := json.Marshal(b.origin)
 	token, _ := json.Marshal(b.token)
+	titleBar := ""
+	if macTitleBarHeight > 0 {
+		css, _ := json.Marshal(macTitleBarCSS)
+		titleBar = fmt.Sprintf(`document.documentElement.style.setProperty("--owl-macos-titlebar-height", "%dpx");
+  const titleBarStyle = document.createElement("style");
+  titleBarStyle.id = "owl-macos-titlebar";
+  titleBarStyle.textContent = %s;
+  (document.head || document.documentElement).appendChild(titleBarStyle);`, macTitleBarHeight, css)
+	}
 	return fmt.Sprintf(`(() => {
   if (window.top !== window || location.origin !== %s || window.owlNativePlayer) return;
   const secret = %s;
@@ -109,7 +121,8 @@ func (b *PlayerBridge) JavaScript() string {
     status: id => call({action:"status",id}),
   }), configurable:false});
   %s
-})();`, origin, token, playerRoute, nativePlayerAdapter)
+  %s
+})();`, origin, token, playerRoute, titleBar, nativePlayerAdapter)
 }
 
 var playerID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)

@@ -1,0 +1,25 @@
+/*
+ * Native titlebar is transparent and its top strip handles window dragging.
+ * The route's own background extends through this strip; its controls start
+ * below the native traffic lights and drag area. Never serve this to browsers.
+ * The upstream release wraps its route in Ant Design and Vaul containers.
+ */
+#app > .ant-app > [vaul-drawer-wrapper] > :first-child > :first-child,
+#app > .ant-app > :first-child:not([vaul-drawer-wrapper]),
+#app > :first-child:not(.ant-app) {
+  box-sizing: border-box;
+  border-top: var(--owl-macos-titlebar-height) solid transparent;
+}
+
+/* The floor plan is a full-viewport child of the desktop route.
+   Fit it into the parent's content area instead of losing the bottom controls. */
+#app > .ant-app > [vaul-drawer-wrapper] > :first-child > :first-child > .min-h-dvh,
+#app > .ant-app > :first-child:not([vaul-drawer-wrapper]) > .min-h-dvh {
+  height: 100%;
+  min-height: 0;
+}
+
+/* The initialization dialog calculates its own viewport-based height. */
+#app .init-shell .init-panel {
+  max-height: calc(100dvh - 48px - var(--owl-macos-titlebar-height));
+}

@@ -2,6 +2,7 @@
 
 桌面端使用 Wails 3，入口为 `cmd/desktop/main.go`。窗口直接访问进程自身的 HTTP 服务
 `http://127.0.0.1:15123/web/`，API、WebSocket、播放代理和原 Web 页面完全复用。
+macOS 窗口使用透明原生标题栏，Web 页面背景延伸到标题区，保留左上角交通灯和顶部拖动区域。
 Windows 任务栏托盘、macOS 顶部状态栏菜单为「打开桌面端」「打开网页端」「退出」；关闭窗口仅隐藏（Linux 关闭窗口退出）。
 
 ## 构建
@@ -38,7 +39,7 @@ macOS 打开 `owl-desktop-darwin-arm64.dmg`，将 `owl.app` 拖至 Applications 
 
 所有自动下载都校验 GitHub 提供的 SHA256，打包会检查 ZLM 二进制架构和第三方静态依赖（仅允许系统基础库及微软 VC 运行库）；不会打包 ZLM 的第三方动态库，也绝不编译 ZLM 源码。Windows 官方 ZLM 的 VC14 C++ 运行库由构建机 Visual Studio 的 x64 Redistributable CRT 目录提取所需 DLL 并随包分发，用户无需安装 VC 运行库；其他构建机可通过 `OWL_MSVC_REDIST_DIR` 指定官方 x64 CRT 目录。原生构建会执行 `MediaServer -v`
 确认依赖可加载；发布 CI 还会启动临时 Owl 与 ZLM 实例检查 `/health`、`/web/`，并验证父进程强制退出后的子进程清理。包内 `sources.json` 记录实际下载来源。必要授权声明收录于 `sources.json`，发行包不再单独包含 README、LICENSE 或 licenses 目录。不会提交 ZLM 二进制。发布工作流自动构建四种架构，
-可在 Actions 手动触发构建，选择 `windows-macos` 仅重建这两个平台，填写已有 Release 标签可补齐失败的发行包（不修改 Git 标签）；可选仓库 secret `ZLM_ARTIFACT_TOKEN` 用于直接取得官方二进制。
+可在 Actions 手动触发构建，选择 `macos` 仅重建 macOS，或选择 `windows-macos` 仅重建这两个平台，填写已有 Release 标签可补齐失败的发行包（不修改 Git 标签）；可选仓库 secret `ZLM_ARTIFACT_TOKEN` 用于直接取得官方二进制。
 
 ## 数据目录与运行
 

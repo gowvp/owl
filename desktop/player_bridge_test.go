@@ -124,3 +124,25 @@ func TestNativePlayerSessionLifecycle(t *testing.T) {
 		t.Fatal("player survived Owl shutdown")
 	}
 }
+
+func TestMacTitleBarInjection(t *testing.T) {
+	b := bridgeFixture(t)
+	normal := b.JavaScript(0)
+	if strings.Contains(normal, "owl-macos-titlebar") {
+		t.Fatal("macOS title bar styling leaked to another platform")
+	}
+	mac := b.JavaScript(28)
+	for _, expected := range []string{
+		`"--owl-macos-titlebar-height", "28px"`,
+		`titleBarStyle.id = "owl-macos-titlebar"`,
+		`[vaul-drawer-wrapper]`,
+		`border-top: var(--owl-macos-titlebar-height) solid transparent`,
+	} {
+		if !strings.Contains(mac, expected) {
+			t.Errorf("macOS WebView script is missing %q", expected)
+		}
+	}
+	if strings.Index(mac, "location.origin !==") >= strings.Index(mac, "titleBarStyle.id") {
+		t.Fatal("title bar styling must be behind the trusted WebView origin guard")
+	}
+}

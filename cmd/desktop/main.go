@@ -150,11 +150,22 @@ func run(smoke bool) error {
 		OnShutdown: stop,
 	})
 	webURL := fmt.Sprintf("http://127.0.0.1:%d/web/", bc.Server.HTTP.Port)
-	win := gui.Window.NewWithOptions(application.WebviewWindowOptions{
+	windowOptions := application.WebviewWindowOptions{
 		Name: "owl", Title: "Owl · GoWVP", Width: 1280, Height: 820, MinWidth: 800, MinHeight: 600,
 		URL: webURL,
-		JS:  bridge.JavaScript(),
-	})
+	}
+	titleBarHeight := 0
+	if runtime.GOOS == "darwin" {
+		// Keep the standard AppKit window controls and native title-bar drag
+		// handling; the WebView's background fills the transparent strip.
+		titleBarHeight = 28
+		windowOptions.Mac = application.MacWindow{
+			TitleBar:                application.MacTitleBarHidden,
+			InvisibleTitleBarHeight: titleBarHeight,
+		}
+	}
+	windowOptions.JS = bridge.JavaScript(titleBarHeight)
+	win := gui.Window.NewWithOptions(windowOptions)
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		tray := gui.SystemTray.New()
 		tray.SetIcon(icon)

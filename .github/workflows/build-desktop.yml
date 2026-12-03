@@ -9,6 +9,7 @@ on:
         options:
           - all
           - windows-macos
+          - macos
         default: all
       release_tag:
         description: Existing Release tag to repair (empty = Actions artifacts only)
@@ -26,7 +27,9 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(inputs.targets == 'windows-macos' &&
+          ${{ fromJSON(inputs.targets == 'macos' &&
+          '[{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]' ||
+          inputs.targets == 'windows-macos' &&
           '[{"runner":"windows-2022","goos":"windows","goarch":"amd64"},{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]' ||
           '[{"runner":"windows-2022","goos":"windows","goarch":"amd64"},{"runner":"ubuntu-24.04","goos":"linux","goarch":"amd64"},{"runner":"ubuntu-24.04-arm","goos":"linux","goarch":"arm64"},{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]') }}
     runs-on: ${{ matrix.runner }}
