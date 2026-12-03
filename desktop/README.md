@@ -80,7 +80,9 @@ Python AI 源码随包分发，不强制安装模型或 Python 依赖；未安�
 
 ## 原生直播播放（libmpv）
 
-在本机服务模式打开通道播放详情，底部 **FLV、HLS、RTSP、RTMP** 按钮直接切换为内嵌 libmpv 播放，
+在本机服务模式打开通道播放详情，默认使用 **WS-FLV** 内嵌 libmpv 播放；没有 WS-FLV 地址时保留上游默认协议。
+WS-FLV 通过本机播放器进程的私有回环 HTTP 通道转发实际 WebSocket 二进制 FLV 数据，不重新编码。
+底部 **WS-FLV、FLV、HLS、RTSP、RTMP** 按钮直接切换为内嵌 libmpv 播放，手动选择协议后不会自动切回，
 不再复制链接，也不弹出 SDL 独立窗口。WebRTC 保留上游网页播放器；普通浏览器及远程服务模式保持原网页行为。
 桌面适配器从播放 API 响应识别现有协议按钮，不改写上游发布文件。
 libmpv 原生解码 H.264/H.265，启用 `hwdec=auto-copy`，不可用时自动回退软件解码；输出音频由 libmpv 原生处理。

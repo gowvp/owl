@@ -1,10 +1,11 @@
 // Runs inside the trusted desktop WebView only. Keep www.zip untouched:
 // observe the public play API, then augment its existing protocol buttons.
 const bridge = window.owlNativePlayer;
-const protocols = new Map([["FLV", "flv"], ["HLS", "hls"], ["RTSP", "rtsp"], ["RTMP", "rtmp"]]);
+const protocols = new Map([["WS-FLV", "ws-flv"], ["FLV", "flv"], ["HLS", "hls"], ["RTSP", "rtsp"], ["RTMP", "rtmp"]]);
 const streams = new Map();
 const addresses = ["webrtc", "flv", "ws-flv", "hls", "rtsp", "rtmp"];
 const pending = new WeakMap();
+const defaultSelection = new WeakMap();
 let active = null;
 let sequence = 0;
 
@@ -73,7 +74,12 @@ function protocolGroup(button) {
   if (!["WebRTC", "FLV", "RTSP", "RTMP"].every(name => names.has(name))) return null;
   const input = group.parentElement?.querySelector("input[readonly]");
   const dialog = group.closest('[role="dialog"]');
-  return input && dialog ? {input, dialog, group} : null;
+  // The footer's collapsed toggle also shows the selected protocol. Find
+  // its text node without replacing React-owned controls or the chevron.
+  const toggle = group.parentElement?.previousElementSibling?.querySelector("button");
+  const label = toggle && Array.from(toggle.childNodes).find(node =>
+    node.nodeType === Node.TEXT_NODE && (node.textContent.trim() === "WebRTC" || protocols.has(node.textContent.trim())));
+  return input && dialog ? {input, dialog, group, label} : null;
 }
 
 // Keep the upstream layout: only native protocol buttons and the existing
@@ -127,6 +133,7 @@ function finish(session, resume = true) {
   if (document.fullscreenElement === session.overlay) document.exitFullscreen().catch(() => {});
   session.overlay.remove();
   if (session.input.isConnected && session.input.value === session.url) session.input.value = session.originalLink;
+  if (session.label?.textContent === session.name) session.label.textContent = session.originalLabel;
   session.button.removeAttribute("aria-pressed");
   delete session.button.dataset.owlNativeSelected;
   delete session.group.dataset.owlNativeActiveGroup;
@@ -144,6 +151,7 @@ function syncSelection(session) {
   session.group.dataset.owlNativeActiveGroup = "";
   session.button.dataset.owlNativeSelected = "";
   session.button.setAttribute("aria-pressed", "true");
+  if (session.label?.isConnected && session.label.textContent !== session.name) session.label.textContent = session.name;
   if (!session.video.paused) session.video.pause();
   session.video.muted = true;
   return true;
@@ -218,7 +226,7 @@ function start(button, context, url) {
   const video = context.dialog.querySelector("video");
   if (!video?.parentElement) return;
   const session = {
-    ...context, button, url, originalLink:context.input.value, id:"inline-"+Date.now()+"-"+(++sequence),
+    ...context, button, url, name:button.textContent.trim(), originalLabel:context.label?.textContent, originalLink:context.input.value, id:"inline-"+Date.now()+"-"+(++sequence),
     controller:new AbortController(), video, muted:video.muted, wasPlaying:!video.paused,
     paused:false, mutedNative:false
   };
@@ -283,6 +291,32 @@ function start(button, context, url) {
   });
 }
 
+// The upstream release itself starts WebRTC after the Play API resolves.
+// Switch the actual opened drawer to its own WS-FLV URL exactly once per
+// channel response. Manual choices (including WebRTC) are not overridden.
+function selectDefaultProtocol() {
+  for (const dialog of document.querySelectorAll('[role="dialog"]')) {
+    if (dialog.dataset.state === "closed" || dialog.getClientRects().length === 0) {
+      defaultSelection.delete(dialog);
+      continue;
+    }
+    const button = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent.trim() === "WS-FLV" && protocolGroup(b));
+    if (!button) continue;
+    const context = protocolGroup(button);
+    if (!context || !context.dialog.querySelector("video")) continue;
+    const item = streams.get(context.input.value);
+    if (!item || defaultSelection.get(dialog) === item) continue;
+    // If protocol selection controls have not committed the new React state,
+    // wait for the next pass instead of switching to a stale stream.
+    if (button.disabled && item["ws-flv"]) continue;
+    defaultSelection.set(dialog, item);
+    if (item["ws-flv"] && !button.disabled) start(button, context, item["ws-flv"]);
+    // Missing WS-FLV leaves upstream WebRTC usable; manual FLV/HLS are available.
+  }
+}
+// The controlled input's value is a property, not necessarily a DOM mutation.
+const defaultTimer = setInterval(selectDefaultProtocol, 150);
+
 document.addEventListener("click", event => {
   const button = event.target instanceof Element ? event.target.closest("button") : null;
   if (!button || button.disabled) return;
@@ -294,14 +328,16 @@ document.addEventListener("click", event => {
     void navigator.clipboard?.writeText(active.url).catch(()=>{});
     return;
   }
-  if (name !== "WebRTC" && name !== "WS-FLV" && !protocols.has(name)) return;
+  if (name !== "WebRTC" && !protocols.has(name)) return;
   const context = protocolGroup(button);
   if (!context) return;
+  const item = streams.get(context.input.value);
+  if (item) defaultSelection.set(context.dialog, item);
   if (!protocols.has(name)) {
     if (active?.dialog === context.dialog) finish(active, false);
     return;
   }
-  const url = streams.get(context.input.value)?.[protocols.get(name)];
+  const url = item?.[protocols.get(name)];
   event.preventDefault();
   event.stopImmediatePropagation();
   const video = context.dialog.querySelector("video");
@@ -317,4 +353,4 @@ document.addEventListener("click", event => {
   }
   start(button, context, url);
 }, true);
-window.addEventListener("pagehide", () => { if(active) finish(active,false); });
+window.addEventListener("pagehide", () => { clearInterval(defaultTimer); if(active) finish(active,false); });

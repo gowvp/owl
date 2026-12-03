@@ -302,6 +302,11 @@ func (b *PlayerBridge) validateURL(raw string) (string, error) {
 		return "", fmt.Errorf("only local Owl media URLs are supported")
 	}
 	switch u.Scheme {
+	case "ws":
+		if "http://"+u.Host == b.origin && strings.HasPrefix(u.Path, "/proxy/sms/") &&
+			strings.HasSuffix(u.Path, ".flv") && u.Query().Get("token") != "" {
+			return "WS-FLV", nil
+		}
 	case "http":
 		if "http://"+u.Host == b.origin && strings.HasPrefix(u.Path, "/proxy/sms/") && u.Query().Get("token") != "" {
 			switch {

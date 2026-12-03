@@ -37,7 +37,12 @@ func TestNativePlayerURL(t *testing.T) {
 		{"rtsp://127.0.0.1:554/live/test", ""},
 		{"rtmp://192.0.2.10:1935/live/test", ""},
 		{"file:///tmp/movie.mp4", ""},
-		{"ws://127.0.0.1:15123/proxy/sms/live/test.live.flv?token=sample", ""},
+		{"ws://127.0.0.1:15123/proxy/sms/live/test.live.flv?token=sample", "WS-FLV"},
+		{"ws://127.0.0.1:15123/proxy/sms/live/test.live.flv", ""},
+		{"ws://127.0.0.1:15124/proxy/sms/live/test.live.flv?token=sample", ""},
+		{"ws://192.0.2.10:15123/proxy/sms/live/test.live.flv?token=sample", ""},
+		{"ws://127.0.0.1:15123/proxy/sms/live/test.m3u8?token=sample", ""},
+		{"ws://127.0.0.1:15123/other/test.flv?token=sample", ""},
 	} {
 		got, err := b.validateURL(c.url)
 		if c.protocol == "" {

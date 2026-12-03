@@ -242,6 +242,14 @@ func RunChild(dir string, parent io.Reader, out io.Writer) error {
 }
 
 func renderFrames(dir string, req Request, lost <-chan struct{}, controls <-chan Control, onReady func() error, onFrame func([]byte) error) error {
+	if req.Protocol == "WS-FLV" {
+		localURL, closeRelay, err := startWSFLVRelay(req.URL, lost)
+		if err != nil {
+			return err
+		}
+		defer closeRelay()
+		req.URL = localURL
+	}
 	ml, err := openLibrary(dir, true)
 	if err != nil {
 		return err

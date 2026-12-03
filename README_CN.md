@@ -62,7 +62,7 @@ PreviewMaxConcurrent = 3
 
 Owl 桌面版通过 Wails 复用现有 Web 界面与内置 Go 服务，发布包包含预编译的 ZLMediaKit，
 支持 Windows amd64、Linux amd64/arm64 和 macOS arm64。Windows 系统托盘、macOS 状态栏支持打开或退出窗口。
-桌面播放器支持 libmpv 原生 FLV、RTSP、RTMP 播放（H.264/H.265），原 WebRTC 播放保留。四种平台的桌面压缩包均内置 libmpv 与 SDL2，无需另行安装播放器运行库。
+桌面本机服务模式默认使用 libmpv 原生 WS-FLV 内嵌播放（H.264/H.265），支持手动切换 FLV、HLS、RTSP、RTMP 或 WebRTC。四种平台的桌面压缩包均内置 libmpv 与 SDL2，无需另行安装播放器运行库。
 参见 [桌面版构建与使用指南](desktop/README.md)。
 
 ## 开源库

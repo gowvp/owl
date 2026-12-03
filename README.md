@@ -57,7 +57,7 @@ Transcoding uses software encoding with up to 2 encoder threads per camera. Prev
 
 The Wails desktop app reuses the existing web UI and built-in Go server, and ships a prebuilt ZLMediaKit binary.
 It targets Windows amd64, Linux amd64/arm64, and macOS arm64, with Windows tray and macOS menu bar support.
-The desktop player also provides native libmpv FLV, RTSP and RTMP playback (H.264/H.265), alongside WebRTC. The desktop archive bundles libmpv and SDL2 for all four targets; no separate player installation is required.
+In local service mode, the desktop player defaults to embedded native libmpv WS-FLV playback (H.264/H.265), with manual switching to FLV, HLS, RTSP, RTMP or WebRTC. The desktop archive bundles libmpv and SDL2 for all four targets; no separate player installation is required.
 See the [desktop build and usage guide](desktop/README.md).
 
 ## Open Source Libraries
