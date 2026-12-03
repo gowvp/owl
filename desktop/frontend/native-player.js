@@ -137,6 +137,7 @@ function stillCurrent(session) {
 function finish(session, resume = true) {
   if (active === session) active = null;
   clearInterval(session.timer);
+  clearTimeout(session.retryTimer);
   session.controller.abort();
   if (document.fullscreenElement === session.overlay) document.exitFullscreen().catch(() => {});
   session.overlay.remove();
@@ -166,13 +167,36 @@ function syncSelection(session) {
 }
 
 function failure(session, error) {
-  if (active !== session) return;
+  if (active !== session || !stillCurrent(session) || session.retrying) return;
+  session.retrying = true;
   session.ready = false;
   session.controller.abort();
-  void bridge.stop(session.id).catch(() => {});
-  session.status.textContent = "原生播放失败：" + (error?.message ?? error) + "\n请重新选择协议播放";
+  session.retries = (session.retries || 0) + 1;
+  const delay = Math.min(30, 2 ** Math.min(session.retries, 5));
+  session.status.textContent = "连接中断，" + delay + " 秒后自动重连（第 " + session.retries + " 次）";
   session.status.hidden = false;
   session.canvas.hidden = true;
+  session.retryTimer = setTimeout(async () => {
+    if (active !== session || !stillCurrent(session)) return;
+    await bridge.stop(session.id).catch(() => {});
+    if (active !== session) return;
+    session.controller = new AbortController();
+    connect(session);
+  }, delay * 1000);
+}
+function connect(session) {
+  session.retrying=false;
+  session.lastFrame=Date.now();
+  bridge.play(session.id,session.url,session.controller.signal,session.width).then(async result=>{
+    if(active!==session){void bridge.stop(session.id).catch(()=>{});return;}
+    session.ready=true;
+    await bridge.control(session.id,"volume",session.volume);
+    await bridge.control(session.id,"mute",session.mutedNative);
+    await bridge.control(session.id,"pause",session.paused);
+    return displayFrames(session,result.width,result.height);
+  }).catch(error=>{
+    if(active===session&&!session.controller.signal.aborted) failure(session,error);
+  });
 }
 
 async function displayFrames(session, width, height) {
@@ -203,6 +227,8 @@ async function displayFrames(session, width, height) {
           ctx.putImageData(image,0,0);
           received = 0;
           canvas.hidden = false;
+          session.retries = 0;
+          session.lastFrame=Date.now();
           session.status.hidden = true;
         }
       }
@@ -236,7 +262,7 @@ function start(button, context, url) {
   const session = {
     ...context, button, url, name:button.textContent.trim(), originalLabel:context.label?.textContent, originalLink:context.input.value, id:"inline-"+Date.now()+"-"+(++sequence),
     controller:new AbortController(), video, muted:video.muted, wasPlaying:!video.paused,
-    paused:false, mutedNative:false
+    paused:false, mutedNative:false, volume:Math.max(0,Math.min(100,Number(localStorage.getItem("owl-player-volume")??80)))
   };
   active=session;
   video.muted=true;
@@ -265,6 +291,20 @@ function start(button, context, url) {
   };
   const pause=createControl(session,bar,"暂停",button=>toggle("pause",button));
   const mute=createControl(session,bar,"静音",button=>toggle("mute",button));
+  const volumeLabel=document.createElement("label");
+  volumeLabel.style.cssText="display:flex;align-items:center;gap:6px;font-size:12px;color:white";
+  volumeLabel.textContent="音量";
+  const volume=document.createElement("input");
+  volume.type="range";volume.min="0";volume.max="100";volume.value=String(session.volume);
+  volume.setAttribute("aria-label","音量");
+  volume.style.cssText="width:90px;accent-color:white";
+  const volumeValue=document.createElement("span");volumeValue.textContent=volume.value+"%";
+  volume.oninput=()=>{
+    session.volume=Number(volume.value);volumeValue.textContent=volume.value+"%";
+    localStorage.setItem("owl-player-volume",volume.value);
+    if(session.ready) void bridge.control(session.id,"volume",session.volume).catch(error=>failure(session,error));
+  };
+  volumeLabel.append(volume,volumeValue);bar.append(volumeLabel);
   async function fullscreen() {
     try {
       if(document.fullscreenElement===overlay) await document.exitFullscreen();
@@ -289,14 +329,11 @@ function start(button, context, url) {
   const width=Math.min(1280,Math.max(320,Math.round(video.clientWidth*(window.devicePixelRatio||1))));
   session.timer=setInterval(()=>{
     if(active===session && !syncSelection(session)) finish(session,false);
+    else if(active===session && session.ready && !session.paused && Date.now()-session.lastFrame>20000)
+      failure(session,new Error("视频接收超时"));
   },250);
-  bridge.play(session.id,url,session.controller.signal,width).then(result=>{
-    if(active!==session){void bridge.stop(session.id).catch(()=>{});return;}
-    session.ready=true;
-    return displayFrames(session,result.width,result.height);
-  }).catch(error=>{
-    if(active===session&&!session.controller.signal.aborted) failure(session,error);
-  });
+  session.width=width;
+  connect(session);
 }
 
 // The upstream release itself starts WebRTC after the Play API resolves.

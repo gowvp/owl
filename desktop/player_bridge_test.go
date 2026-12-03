@@ -188,3 +188,43 @@ func TestNativePlayerFrameStream(t *testing.T) {
 	_ = resp.Body.Close()
 	b.stop("frame")
 }
+
+func TestRemoteNativePlayerScope(t *testing.T) {
+	b, err := NewRemotePlayerBridge(Layout{Assets: t.TempDir()}, "https://owl.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	for _, tc := range []struct {
+		url   string
+		valid bool
+	}{
+		{"wss://owl.example/proxy/sms/live/test.flv?token=sample", true},
+		{"https://owl.example/proxy/sms/live/test.m3u8?token=sample", true},
+		{"rtsp://owl.example:554/live/test", true},
+		{"rtmp://owl.example:1935/live/test", true},
+		{"file:///etc/passwd", false},
+		{"http://127.0.0.1/proxy/sms/live/test.flv?token=sample", false},
+		{"https://owl.example/proxy/sms/live/test.flv", false},
+	} {
+		_, err := b.validateURL(tc.url)
+		if (err == nil) != tc.valid {
+			t.Errorf("%s: %v", tc.url, err)
+		}
+	}
+	r := httptest.NewRequest("POST", b.endpoint+playerRoute, strings.NewReader(`{"action":"status","id":"remote"}`))
+	r.Header.Set("Origin", b.origin)
+	r.Header.Set("X-Owl-Desktop-Token", b.token)
+	r.RemoteAddr = "127.0.0.1:1234"
+	w := httptest.NewRecorder()
+	b.Wrap(http.NotFoundHandler()).ServeHTTP(w, r)
+	if w.Code != 200 || w.Header().Get("Access-Control-Allow-Origin") != b.origin {
+		t.Fatal(w.Code, w.Header())
+	}
+	r.Header.Set("Origin", "https://other.example")
+	w = httptest.NewRecorder()
+	b.Wrap(http.NotFoundHandler()).ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatal("unconfigured origin accepted")
+	}
+}

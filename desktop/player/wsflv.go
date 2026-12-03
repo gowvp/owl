@@ -21,9 +21,9 @@ import (
 // stream. It does not decode, remux or re-encode the video.
 func startWSFLVRelay(source string, lost <-chan struct{}) (string, func(), error) {
 	u, err := url.Parse(source)
-	if err != nil || u.Scheme != "ws" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.Fragment != "" ||
+	if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || u.Hostname() == "" || u.User != nil || u.Fragment != "" ||
 		!strings.HasPrefix(u.Path, "/proxy/sms/") || !strings.HasSuffix(u.Path, ".flv") || path.Clean(u.Path) != u.Path || u.Query().Get("token") == "" {
-		return "", nil, fmt.Errorf("invalid local WS-FLV address")
+		return "", nil, fmt.Errorf("invalid WS-FLV address")
 	}
 	lis, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

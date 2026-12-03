@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strconv"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -98,6 +99,7 @@ func FrameSize(width, height int) (int, int) {
 type Control struct {
 	Action string `json:"action"`
 	Value  bool   `json:"value"`
+	Volume int    `json:"volume"`
 }
 
 // Probe checks the actual bundled software render API. It creates no window.
@@ -323,6 +325,9 @@ func renderFrames(dir string, req Request, lost <-chan struct{}, controls <-chan
 		}
 		select {
 		case c := <-controls:
+			if c.Action == "volume" && c.Volume >= 0 && c.Volume <= 100 {
+				_ = m.cmd(handle, "set_property", "volume", strconv.Itoa(c.Volume))
+			}
 			if c.Action == "pause" || c.Action == "mute" {
 				value := "no"
 				if c.Value {

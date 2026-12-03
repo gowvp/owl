@@ -119,6 +119,9 @@ func (s *playerSession) stream(w http.ResponseWriter, r *http.Request) {
 // into that WebView, not exposed in the public Owl HTTP API or static assets.
 type PlayerBridge struct {
 	token, origin, dir string
+	endpoint           string
+	remote             bool
+	server             *http.Server
 	mediaPorts         map[string]string
 	mu                 sync.Mutex
 	active             map[string]*playerSession
@@ -192,6 +195,10 @@ func (b *PlayerBridge) JavaScript(macTitleBarHeight int) string {
 	origin, _ := json.Marshal(b.origin)
 	token, _ := json.Marshal(b.token)
 	titleBar := titleBarJavaScript(macTitleBarHeight)
+	endpoint := playerRoute
+	if b.endpoint != "" {
+		endpoint = b.endpoint + playerRoute
+	}
 	return fmt.Sprintf(`(() => {
   if (window.top !== window || location.origin !== %s || window.owlNativePlayer) return;
   const secret = %s;
@@ -208,13 +215,13 @@ func (b *PlayerBridge) JavaScript(macTitleBarHeight int) string {
       if(!res.ok||!res.body)throw new Error("无法连接原生画面");
       return res.body;
     },
-    control: (id,control,value) => call({action:"control",id,control,value}),
+    control: (id,control,value) => call(control==="volume"?{action:"control",id,control,volume:value}:{action:"control",id,control,value}),
     stop: id => call({action:"stop",id}),
     status: id => call({action:"status",id}),
   }), configurable:false});
   %s
   %s
-})();`, origin, token, playerRoute, titleBar, nativePlayerAdapter)
+})();`, origin, token, endpoint, titleBar, nativePlayerAdapter)
 }
 
 var playerID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
@@ -222,6 +229,7 @@ var playerID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 type bridgeRequest struct {
 	Action, ID, URL, Control string
 	Width                    int
+	Volume                   int
 	Value                    bool
 }
 
@@ -235,7 +243,22 @@ func (b *PlayerBridge) Wrap(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		send := func(code int, body map[string]any) { w.WriteHeader(code); _ = json.NewEncoder(w).Encode(body) }
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
-		origin, originErr := url.Parse(b.origin)
+		expected := b.origin
+		if b.endpoint != "" {
+			expected = b.endpoint
+		}
+		origin, originErr := url.Parse(expected)
+		if b.remote && r.Header.Get("Origin") == b.origin && r.Host == origin.Host {
+			w.Header().Set("Access-Control-Allow-Origin", b.origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Owl-Desktop-Token")
+			w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Private-Network", "true")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(204)
+				return
+			}
+		}
 		if err != nil || originErr != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() ||
 			r.Host != origin.Host || r.Header.Get("Origin") != b.origin || r.Method != http.MethodPost ||
 			subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Owl-Desktop-Token")), []byte(b.token)) != 1 {
@@ -274,11 +297,11 @@ func (b *PlayerBridge) Wrap(next http.Handler) http.Handler {
 				session.stream(w, r)
 				return
 			}
-			if in.Control != "pause" && in.Control != "mute" {
+			if in.Control != "pause" && in.Control != "mute" && in.Control != "volume" || in.Volume < 0 || in.Volume > 100 {
 				send(http.StatusBadRequest, map[string]any{"error": "unsupported native playback control"})
 				return
 			}
-			if err := session.control(player.Control{Action: in.Control, Value: in.Value}); err != nil {
+			if err := session.control(player.Control{Action: in.Control, Value: in.Value, Volume: in.Volume}); err != nil {
 				send(http.StatusServiceUnavailable, map[string]any{"error": "native player control unavailable"})
 				return
 			}
@@ -302,8 +325,34 @@ func (b *PlayerBridge) validateURL(raw string) (string, error) {
 		return "", fmt.Errorf("invalid playback URL")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Fragment != "" || u.Hostname() != "127.0.0.1" || u.Path == "" || path.Clean(u.Path) != u.Path {
+	if err != nil || u.User != nil || u.Fragment != "" || (u.Hostname() != "127.0.0.1" && !b.remote) || u.Path == "" || path.Clean(u.Path) != u.Path {
 		return "", fmt.Errorf("only local Owl media URLs are supported")
+	}
+	if b.remote {
+		target, _ := url.Parse(b.origin)
+		if u.Hostname() != target.Hostname() {
+			return "", fmt.Errorf("media host must match configured Owl server")
+		}
+		switch u.Scheme {
+		case "http", "https", "ws", "wss":
+			if u.Host != target.Host || !strings.HasPrefix(u.Path, "/proxy/sms/") || u.Query().Get("token") == "" {
+				break
+			}
+			if strings.HasSuffix(u.Path, ".flv") {
+				if u.Scheme == "ws" || u.Scheme == "wss" {
+					return "WS-FLV", nil
+				}
+				return "FLV", nil
+			}
+			if strings.HasSuffix(u.Path, ".m3u8") && (u.Scheme == "http" || u.Scheme == "https") {
+				return "HLS", nil
+			}
+		case "rtsp", "rtmp":
+			if len(strings.Split(strings.TrimPrefix(u.Path, "/"), "/")) == 2 {
+				return strings.ToUpper(u.Scheme), nil
+			}
+		}
+		return "", fmt.Errorf("unsupported remote media URL")
 	}
 	switch u.Scheme {
 	case "ws":
@@ -348,6 +397,9 @@ func (b *PlayerBridge) stop(id string) {
 	}
 }
 func (b *PlayerBridge) Close() {
+	if b.server != nil {
+		_ = b.server.Close()
+	}
 	b.mu.Lock()
 	b.closed = true
 	sessions := b.active
@@ -478,4 +530,26 @@ func (b *PlayerBridge) start(ctx context.Context, id string, req player.Request)
 		s.stop()
 		return errors.New("native player startup timeout")
 	}
+}
+
+// NewRemotePlayerBridge exposes only playback controls to the explicitly configured
+// server origin. Upgrade and settings capabilities are never shared with it.
+func NewRemotePlayerBridge(l Layout, origin string) (*PlayerBridge, error) {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("invalid server origin")
+	}
+	lis, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	secret := make([]byte, 32)
+	if _, err = rand.Read(secret); err != nil {
+		lis.Close()
+		return nil, err
+	}
+	b := &PlayerBridge{origin: u.Scheme + "://" + u.Host, token: hex.EncodeToString(secret), dir: filepath.Join(l.Assets, "player"), remote: true, endpoint: "http://" + lis.Addr().String(), active: make(map[string]*playerSession), lastError: make(map[string]string)}
+	b.server = &http.Server{Handler: b.Wrap(http.NotFoundHandler()), ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = b.server.Serve(lis) }()
+	return b, nil
 }

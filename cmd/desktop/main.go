@@ -388,8 +388,13 @@ func run(smoke bool) error {
 	if local != nil {
 		windowOptions.JS = local.notice.JavaScript() + "\n" + local.bridge.JavaScript(titleBarHeight)
 	} else if webURL != "" {
-		// Remote pages never receive local native-player or settings capabilities.
-		windowOptions.JS = desktop.RemoteTitleBarJavaScript(connection.Address, titleBarHeight)
+		// Only the explicitly configured origin receives playback access.
+		remotePlayer, err := desktop.NewRemotePlayerBridge(layout, connection.Address)
+		if err != nil {
+			return err
+		}
+		defer remotePlayer.Close()
+		windowOptions.JS = remotePlayer.JavaScript(titleBarHeight)
 	}
 	win := gui.Window.NewWithOptions(windowOptions)
 	var settingsWindow *application.WebviewWindow

@@ -82,7 +82,6 @@ func TestWSFLVRelay(t *testing.T) {
 
 func TestWSFLVRelayRejectsUnexpectedURLs(t *testing.T) {
 	for _, source := range []string{
-		"ws://192.0.2.1:15123/proxy/sms/live/test.live.flv?token=fixture",
 		"ws://127.0.0.1:15123/proxy/sms/live/test.live.flv",
 		"ws://127.0.0.1:15123/proxy/sms/live/../test.live.flv?token=fixture",
 		"ws://127.0.0.1:15123/other/test.flv?token=fixture",
