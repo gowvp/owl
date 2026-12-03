@@ -62,7 +62,7 @@ jobs:
       - name: Test desktop configuration, update and parent-crash cleanup
         shell: bash
         run: |
-          go test -tags desktop ./desktop/... ./internal/conf ./internal/app ./internal/bgproc -skip '^TestOptionalAIWindowsFailure$'
+          go test -tags desktop ./desktop/... ./internal/conf ./internal/app ./internal/bgproc -skip '^TestWindowsPythonNoConsole$'
           go test -tags desktop ./internal/web/api -run '^TestDesktopUpgradeAdminOnly$'
       - name: Verify real Windows background processes have no console
         if: matrix.goos == 'windows'
@@ -70,7 +70,7 @@ jobs:
         env:
           OWL_REQUIRE_WINDOWS_AI_TEST: "1"
         run: |
-          go test -tags desktop -v ./internal/bgproc ./internal/app -run 'Test(BackgroundWindowsConsole|OptionalAIWindowsFailure|HideConsolePreservesAttributes)$'
+          go test -tags desktop -v ./internal/bgproc ./internal/app -run 'Test(BackgroundWindowsConsole|WindowsPythonNoConsole|HideConsolePreservesAttributes)$'
           python -m unittest discover -s analysis -p background_process_test.py -v
       - name: Verify standalone upgrade route isolation
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
