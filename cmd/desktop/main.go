@@ -86,7 +86,7 @@ func main() {
 		}
 		return
 	}
-	smoke := len(os.Args) == 3 && os.Args[1] == "--smoke-test"
+	smoke := (len(os.Args) == 2 || len(os.Args) == 3) && os.Args[1] == "--smoke-test"
 	if err := run(smoke); err != nil {
 		// Backend shutdown may have closed the active log writer.
 		fmt.Fprintln(os.Stderr, err)
@@ -233,7 +233,10 @@ func run(smoke bool) error {
 	if err != nil {
 		return err
 	}
-	if smoke {
+	if smoke && len(os.Args) == 2 && !layout.Portable() {
+		return errors.New("macOS smoke test requires a temporary data directory")
+	}
+	if smoke && len(os.Args) == 3 {
 		layout.Data, err = filepath.Abs(os.Args[2])
 		if err != nil {
 			return err
@@ -248,7 +251,23 @@ func run(smoke bool) error {
 	}
 	writer := io.MultiWriter(startupLog, os.Stderr)
 	log.SetOutput(writer)
+	log.Printf("desktop data directory: %s", layout.Data)
 	defer func() { _ = startupLog.Sync(); _ = startupLog.Close() }()
+	// On an in-place upgrade the old process is stopped; copy legacy
+	// config/database/recordings without removing its original files.
+	if !smoke && layout.Portable() {
+		if legacy, err := desktop.LegacyDataDir(); err == nil {
+			if os.Getenv("OWL_UPDATE_READY_FILE") != "" {
+				if err := layout.ImportLegacyConfigs(legacy); err != nil {
+					return fmt.Errorf("迁移旧版数据失败：%w", err)
+				}
+			} else if _, err := os.Stat(layout.ConfigDir()); os.IsNotExist(err) {
+				if _, err := os.Stat(filepath.Join(legacy, "configs")); err == nil {
+					log.Printf("旧版数据仍保留在 %s；便携模式使用 %s，不自动覆盖新安装目录", legacy, layout.Data)
+				}
+			}
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	updater := &desktopUpdater{layout: layout, current: buildVersion}
@@ -317,11 +336,21 @@ func run(smoke bool) error {
 			}
 		})
 	}
+	if runtime.GOOS == "linux" && layout.Portable() {
+		for key, dir := range map[string]string{"XDG_DATA_HOME": filepath.Join(layout.Data, "webview", "data"), "XDG_CACHE_HOME": filepath.Join(layout.Data, "webview", "cache")} {
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return err
+			}
+			if err := os.Setenv(key, dir); err != nil {
+				return err
+			}
+		}
+	}
 	icon := embeddedIcon
 	gui := application.New(application.Options{
 		Name: "owl", Description: "GoWVP", Icon: icon,
 		Mac:          application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
-		Windows:      application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
+		Windows:      application.WindowsOptions{DisableQuitOnLastWindowClosed: true, WebviewUserDataPath: filepath.Join(layout.Data, "webview")},
 		OnShutdown:   func() { shuttingDown.Store(true); stop() },
 		PostShutdown: func() { finishShutdown() },
 	})

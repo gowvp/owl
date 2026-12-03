@@ -22,6 +22,10 @@ func NewSMSAdapter(smsCore sms.Core) recording.SMSProvider {
 
 // StartRecord 启动录制
 func (a *SMSAdapter) StartRecord(app, stream, customPath string, maxSecond int) error {
+	customPath, err := recordingPathForMedia(customPath)
+	if err != nil {
+		return err
+	}
 	ms, err := a.smsCore.GetDefaultMediaServer()
 	if err != nil {
 		return err

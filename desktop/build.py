@@ -739,9 +739,21 @@ def package(args):
             if notice_probe.read_bytes() != notices:
                 raise ValueError("embedded advisory notices do not match the package's dependencies")
             run(str(exe), "--mpv-probe", str(assets / "player"), timeout=15, env=probe_env)
-            smoke_data = tmp / "smoke-data"
+            if goos == "darwin":
+                smoke_data = tmp / "smoke-data"
+                smoke_cmd = (str(exe), "--smoke-test", str(smoke_data))
+            else:
+                # Test the actual portable default on a disposable copy, not
+                # the package that will be archived and distributed.
+                smoke_data = tmp / "portable-smoke"
+                shutil.copytree(package_dir, smoke_data)
+                smoke_exe = smoke_data / exe.relative_to(package_dir)
+                smoke_cmd = (str(smoke_exe), "--smoke-test")
             try:
-                run(str(exe), "--smoke-test", str(smoke_data), timeout=90)
+                run(*smoke_cmd, timeout=90)
+                for filename in ("config.toml", "zlm.ini", "data.db"):
+                    if not (smoke_data / "configs" / filename).is_file():
+                        raise ValueError(f"Missing generated desktop data file: {filename}")
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
                 log = smoke_data / "desktop.log"
                 if log.exists():

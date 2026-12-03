@@ -111,7 +111,7 @@ func waitAI(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func setupAIClient(ctx context.Context, callback string, debug bool, workDir string, optional bool, logPath string) {
+func setupAIClient(ctx context.Context, callback string, debug bool, workDir string, optional bool, logPath, configDir string) {
 	if workDir == "" {
 		workDir = filepath.Join(system.Getwd(), "analysis")
 	}
@@ -152,7 +152,7 @@ func setupAIClient(ctx context.Context, callback string, debug bool, workDir str
 			}
 			defer f.Close()
 			cmd.Stdout, cmd.Stderr = f, f
-			cmd.Env = append(cmd.Env, "PYTHONUNBUFFERED=1")
+			cmd.Env = append(cmd.Env, "PYTHONUNBUFFERED=1", "PYTHONDONTWRITEBYTECODE=1", "OWL_AI_CONFIG_DIR="+configDir)
 		}
 		if err := cmd.Start(); err != nil {
 			return aiAttempt{err: err}

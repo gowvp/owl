@@ -406,7 +406,10 @@ func (w WebHookAPI) onRecordMP4(c *gin.Context, in *onRecordMP4Input) (DefaultOu
 // 以命中真实存储根；匹配不到时回退 fallback
 // 返回值不含 storageDir 前缀，如 "rtp/ch092wv/2026-09-24/a.mp4"
 func relativeRecordingPath(filePath, storageDir, fallback string) string {
-	sep := string(filepath.Separator)
+	// ZLM uses slash-separated paths on Windows too, whereas filepath.Clean
+	// returns backslashes there. Normalize both before comparing.
+	filePath, storageDir = filepath.ToSlash(filePath), filepath.ToSlash(storageDir)
+	const sep = "/"
 	if strings.HasPrefix(filePath, storageDir+sep) {
 		return filePath[len(storageDir)+len(sep):]
 	}

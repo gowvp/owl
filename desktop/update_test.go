@@ -241,3 +241,46 @@ func TestWebUpdateAdapter(t *testing.T) {
 		t.Fatal("upstream html was modified")
 	}
 }
+
+func TestPortableUpdateKeepsDataDirectories(t *testing.T) {
+	for _, goos := range []string{"windows", "linux"} {
+		t.Run(goos, func(t *testing.T) {
+			root := t.TempDir()
+			target, payload, backup := filepath.Join(root, "current"), filepath.Join(root, "payload"), filepath.Join(root, "backup")
+			for _, dir := range []string{target, payload, backup} {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entries := updateEntries(goos)
+			for _, name := range entries {
+				if err := os.WriteFile(filepath.Join(target, name), []byte("old"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(payload, name), []byte("new"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			data := []string{"configs/config.toml", "configs/zlm.ini", "configs/data.db", "configs/recordings/example.mp4", "media/example.mp4", "logs/zlm.log", "webview/preferences", "desktop.log", "update.log"}
+			for _, name := range data {
+				path := filepath.Join(target, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("user data"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tx := updateTransaction{payload: payload, target: target, backup: backup}
+			if err := tx.swap(entries, 0); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range data {
+				got, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(name)))
+				if err != nil || string(got) != "user data" {
+					t.Fatalf("update changed %s: %v", name, err)
+				}
+			}
+		})
+	}
+}

@@ -12,7 +12,7 @@ import logging.handlers
 import os
 import sys
 
-LOG_DIR = "../configs/logs"
+LOG_DIR = os.path.join(os.environ.get("OWL_AI_CONFIG_DIR", "../configs"), "logs")
 LOG_FILE = "analysis.log"
 
 

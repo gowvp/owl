@@ -24,15 +24,37 @@ func DefaultLayout() (Layout, error) {
 	if err != nil {
 		return Layout{}, err
 	}
+	return resolveLayout(exe, runtime.GOOS, os.UserConfigDir)
+}
+
+func resolveLayout(exe, goos string, userConfigDir func() (string, error)) (Layout, error) {
 	assets := filepath.Dir(exe)
-	if runtime.GOOS == "darwin" && filepath.Base(assets) == "MacOS" {
+	if goos == "windows" || goos == "linux" {
+		// A portable installation must not depend on APPDATA/XDG_CONFIG_HOME
+		// or the shell's current working directory.
+		return Layout{Data: assets, Assets: assets}, nil
+	}
+	if goos == "darwin" && filepath.Base(assets) == "MacOS" {
 		assets = filepath.Join(filepath.Dir(assets), "Resources")
 	}
-	data, err := os.UserConfigDir()
+	data, err := userConfigDir()
 	if err != nil {
 		return Layout{}, err
 	}
 	return Layout{Data: filepath.Join(data, "Owl"), Assets: assets}, nil
+}
+
+func (l Layout) Portable() bool    { return filepath.Clean(l.Data) == filepath.Clean(l.Assets) }
+func (l Layout) ConfigDir() string { return filepath.Join(l.Data, "configs") }
+
+// LegacyDataDir is only used for migration from earlier desktop releases.
+// A fresh portable installation never depends on it.
+func LegacyDataDir() (string, error) {
+	data, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(data, "Owl"), nil
 }
 
 func (l Layout) MediaExecutable() string {
@@ -50,7 +72,7 @@ func (l Layout) Prepare() (*conf.Bootstrap, error) {
 	if _, err := os.Stat(l.MediaExecutable()); err != nil {
 		return nil, fmt.Errorf("missing ZLMediaKit: %w", err)
 	}
-	dir := filepath.Join(l.Data, "configs")
+	dir := l.ConfigDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -87,7 +109,7 @@ func (l Layout) Prepare() (*conf.Bootstrap, error) {
 func (l Layout) prepareMedia(bc *conf.Bootstrap) error {
 	path := filepath.Join(bc.ConfigDir, "zlm.ini")
 	if _, err := os.Stat(path); err == nil {
-		return nil
+		return l.relocateLegacyMediaRoot(path)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -100,8 +122,15 @@ func (l Layout) prepareMedia(bc *conf.Bootstrap) error {
 	if bc.Media.Secret == "" {
 		bc.Media.Secret = strings.ReplaceAll(uuid.NewString(), "-", "")
 	}
-	// Use non-privileged ports across all three desktop operating systems.
-	content := fmt.Sprintf("[api]\nsecret=%s\n[http]\nport=%d\nsslport=0\nrootPath=%s\n[rtsp]\nport=18554\nsslport=0\n[rtmp]\nport=1935\nsslport=0\n[shell]\nport=0\n[rtc]\nport=%s\ntcpPort=%s\n[rtp_proxy]\nport=10000\nport_range=%s\n[hook]\nenable=0\n", bc.Media.Secret, bc.Media.HTTPPort, filepath.ToSlash(filepath.Join(l.Data, "media")), port, port, fmt.Sprintf("%d-%d", start+1, end))
+	// ZLM resolves relative paths against its executable directory. Keeping
+	// ../media in a portable config lets the complete folder be moved.
+	root := filepath.ToSlash(filepath.Join(l.Data, "media"))
+	if l.Portable() {
+		root = "../media"
+	}
+	// Store HLS/default recordings/snapshots outside the replaceable ZLM
+	// runtime directory (and outside the signed macOS application bundle).
+	content := fmt.Sprintf("[api]\nsecret=%s\nsnapRoot=%s/snap\n[http]\nport=%d\nsslport=0\nrootPath=%s\n[rtsp]\nport=18554\nsslport=0\n[rtmp]\nport=1935\nsslport=0\n[shell]\nport=0\n[rtc]\nport=%s\ntcpPort=%s\n[rtp_proxy]\nport=10000\nport_range=%s\n[protocol]\nhls_save_path=%s\nmp4_save_path=%s\n[hook]\nenable=0\n", bc.Media.Secret, root, bc.Media.HTTPPort, root, port, port, fmt.Sprintf("%d-%d", start+1, end), root, root)
 	return os.WriteFile(path, []byte(content), 0600)
 }
 

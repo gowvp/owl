@@ -26,9 +26,10 @@ from frame_capture import FrameCapture
 import cv2
 
 # 模型文件搜索候选路径（按优先级排序）
+CONFIG_DIR = os.environ.get("OWL_AI_CONFIG_DIR", "../configs")
 MODEL_SEARCH_PATHS = [
-    ("../configs/owl.tflite", "tflite"),
-    ("../configs/owl.onnx", "onnx"),
+    (os.path.join(CONFIG_DIR, "owl.tflite"), "tflite"),
+    (os.path.join(CONFIG_DIR, "owl.onnx"), "onnx"),
     ("./owl.tflite", "tflite"),
     ("./owl.onnx", "onnx"),
 ]

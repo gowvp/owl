@@ -52,13 +52,16 @@ macOS 打开 `owl-desktop-darwin-arm64.dmg`，将 `owl.app` 拖至 Applications 
 
 ## 数据目录与运行
 
-配置及数据独立于应用包（更新程序不会覆盖原配置）：
+Windows 和 Linux 使用便携模式，配置、数据库、录像、日志及 WebView 数据均保存在可执行文件所在目录。运行目录不受启动时的当前工作目录影响。macOS 使用签名后的 `owl.app` 应用包，数据放在包外：
 
-- Windows：`%APPDATA%\Owl`
-- Linux：`${XDG_CONFIG_HOME:-$HOME/.config}/Owl`
+- Windows：`owl.exe` 同目录
+- Linux：`owl` 同目录
 - macOS：`~/Library/Application Support/Owl`
 
-首次以本机服务模式成功初始化配置时，自动在上述数据目录下创建 `configs/config.toml` 与 `configs/zlm.ini`，同目录保留 SQLite、录像等数据。它们不在解压目录或 `owl.app` 内。Windows 可在资源管理器地址栏直接输入 `%APPDATA%\Owl\configs` 查看；远程服务模式不启动本机服务，因此首次使用远程模式不生成本机服务配置。
+便携目录需要可写权限。自动升级仅替换可执行文件和 `www/`、`zlm/`、`player/`、`analysis/` 运行资源，不替换 `configs/`、`media/`、`logs/`、`webview/`。
+旧版 Windows/Linux 数据目录不会删除或移动。原地自动升级时，如果新目录尚无 `configs/`，会先安全复制旧系统用户目录中的 `configs/`（含默认数据库、录像），保留原始文件；全新解压的独立实例不自动导入旧数据。如需手动迁移，请退出旧版，将原 `%APPDATA%\Owl\configs`（Windows）或 `${XDG_CONFIG_HOME:-$HOME/.config}/Owl/configs`（Linux）复制到新程序目录，避免覆盖已有配置。
+
+首次以本机服务模式成功初始化配置时，自动在上述数据目录下创建 `configs/config.toml` 与 `configs/zlm.ini`，同目录保留 SQLite、录像等数据。Windows/Linux 在解压目录查看 `configs/`，macOS 不写入 `owl.app` 内部，避免破坏应用包签名（签名会校验包内代码和资源）及升级时丢失数据；远程服务模式不启动本机服务，因此首次使用远程模式不生成本机服务配置。
 浏览器访问本机 `http://127.0.0.1:15123/web/`，局域网其他设备访问 `http://<运行 Owl 的电脑 IP>:15123/web/`（需允许 HTTP/SIP/媒体所需端口通过系统防火墙，仍须登录 Owl）。托盘「打开网页端」使用系统默认浏览器。普通网页没有桌面原生播放器权限。
 默认 Owl HTTP 15123、SIP 15060、ZLM HTTP 18080、RTSP 18554、RTMP 1935、RTP 20000–20100。
 首次使用前端初始化界面设置账户及设备接入地址；局域网设备接入需要正确设置媒体 SDP IP 与本机防火墙。

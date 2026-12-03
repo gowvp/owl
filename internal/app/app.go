@@ -99,7 +99,7 @@ func Serve(ctx context.Context, bc *conf.Bootstrap, opts Options) error {
 		go setupZLM(ctx, bc.ConfigDir)
 	}
 	if !bc.Server.AI.Disabled {
-		go setupAIClient(ctx, fmt.Sprintf("http://127.0.0.1:%d/ai", bc.Server.HTTP.Port), bc.Debug, opts.AnalysisDir, opts.OptionalAI, filepath.Join(bc.ConfigDir, bc.Log.Dir, "ai-python.log"))
+		go setupAIClient(ctx, fmt.Sprintf("http://127.0.0.1:%d/ai", bc.Server.HTTP.Port), bc.Debug, opts.AnalysisDir, opts.OptionalAI, filepath.Join(bc.ConfigDir, bc.Log.Dir, "ai-python.log"), bc.ConfigDir)
 	}
 
 	handler, cleanUp, err := wireApp(bc, log)
