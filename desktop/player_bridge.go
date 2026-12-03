@@ -37,9 +37,14 @@ const playerRoute = "/__owl_desktop/player"
 const maxPlayers = 8
 
 type playerSession struct {
-	pipe io.WriteCloser
-	cmd  *exec.Cmd
-	done chan struct{}
+	pipe      io.WriteCloser
+	cmd       *exec.Cmd
+	done      chan struct{}
+	controlMu sync.Mutex
+	frameMu   sync.Mutex
+	latest    []byte
+	seq       uint64
+	notify    chan struct{}
 }
 
 func (s *playerSession) stop() {
@@ -49,6 +54,64 @@ func (s *playerSession) stop() {
 	case <-time.After(4 * time.Second):
 		_ = s.cmd.Process.Kill()
 		<-s.done
+	}
+}
+
+func (s *playerSession) control(c player.Control) error {
+	s.controlMu.Lock()
+	defer s.controlMu.Unlock()
+	return json.NewEncoder(s.pipe).Encode(c)
+}
+
+func (s *playerSession) publish(frame []byte) {
+	s.frameMu.Lock()
+	s.latest = append(s.latest[:0], frame...)
+	s.seq++
+	close(s.notify)
+	s.notify = make(chan struct{})
+	s.frameMu.Unlock()
+}
+
+// Stream only the most recent frame: slow WebViews may drop frames, but never
+// accumulate an unbounded queue or block the native decoder.
+func (s *playerSession) stream(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+	if err := rc.Flush(); err != nil {
+		return
+	}
+	var seq uint64
+	var frame []byte
+	for {
+		s.frameMu.Lock()
+		n := s.seq
+		notify := s.notify
+		if n != seq {
+			frame = append(frame[:0], s.latest...)
+			seq = n
+		}
+		s.frameMu.Unlock()
+		if len(frame) > 0 {
+			_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if _, err := w.Write(frame); err != nil {
+				return
+			}
+			if err := rc.Flush(); err != nil {
+				return
+			}
+			frame = frame[:0]
+			_ = rc.SetWriteDeadline(time.Time{})
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-s.done:
+			return
+		case <-notify:
+		}
 	}
 }
 
@@ -128,13 +191,20 @@ func (b *PlayerBridge) JavaScript(macTitleBarHeight int) string {
 	return fmt.Sprintf(`(() => {
   if (window.top !== window || location.origin !== %s || window.owlNativePlayer) return;
   const secret = %s;
+  const request = (body, signal) => fetch("%s", {method:"POST", headers:{"Content-Type":"application/json","X-Owl-Desktop-Token":secret}, body:JSON.stringify(body), signal});
   const call = async (body, signal) => {
-    const res = await fetch("%s", {method:"POST", headers:{"Content-Type":"application/json","X-Owl-Desktop-Token":secret}, body:JSON.stringify(body), signal});
+    const res = await request(body, signal);
     if (!res.ok) {const result = await res.json().catch(()=>({})); throw new Error(result.error || "Native player unavailable");}
     return res.json();
   };
   Object.defineProperty(window,"owlNativePlayer",{value:Object.freeze({
-    play: (id,url,signal) => call({action:"play",id,url},signal),
+    play: (id,url,signal,width) => call({action:"play",id,url,width},signal),
+    frames: async (id,signal) => {
+      const res=await request({action:"frames",id},signal);
+      if(!res.ok||!res.body)throw new Error("无法连接原生画面");
+      return res.body;
+    },
+    control: (id,control,value) => call({action:"control",id,control,value}),
     stop: id => call({action:"stop",id}),
     status: id => call({action:"status",id}),
   }), configurable:false});
@@ -145,7 +215,11 @@ func (b *PlayerBridge) JavaScript(macTitleBarHeight int) string {
 
 var playerID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
-type bridgeRequest struct{ Action, ID, URL string }
+type bridgeRequest struct {
+	Action, ID, URL, Control string
+	Width                    int
+	Value                    bool
+}
 
 func (b *PlayerBridge) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -178,8 +252,30 @@ func (b *PlayerBridge) Wrap(next http.Handler) http.Handler {
 				send(http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
-			if err := b.start(r.Context(), in.ID, player.Request{URL: in.URL, Protocol: protocol}); err != nil {
+			width, height := player.FrameSize(in.Width, 0)
+			if err := b.start(r.Context(), in.ID, player.Request{URL: in.URL, Protocol: protocol, Width: width, Height: height}); err != nil {
 				send(http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+				return
+			}
+			send(http.StatusOK, map[string]any{"playing": true, "width": width, "height": height})
+		case "frames", "control":
+			b.mu.Lock()
+			session := b.active[in.ID]
+			b.mu.Unlock()
+			if session == nil {
+				send(http.StatusNotFound, map[string]any{"error": "native player is not running"})
+				return
+			}
+			if in.Action == "frames" {
+				session.stream(w, r)
+				return
+			}
+			if in.Control != "pause" && in.Control != "mute" {
+				send(http.StatusBadRequest, map[string]any{"error": "unsupported native playback control"})
+				return
+			}
+			if err := session.control(player.Control{Action: in.Control, Value: in.Value}); err != nil {
+				send(http.StatusServiceUnavailable, map[string]any{"error": "native player control unavailable"})
 				return
 			}
 			send(http.StatusOK, map[string]any{"playing": true})
@@ -207,8 +303,13 @@ func (b *PlayerBridge) validateURL(raw string) (string, error) {
 	}
 	switch u.Scheme {
 	case "http":
-		if "http://"+u.Host == b.origin && strings.HasPrefix(u.Path, "/proxy/sms/") && strings.HasSuffix(u.Path, ".flv") && u.Query().Get("token") != "" {
-			return "FLV", nil
+		if "http://"+u.Host == b.origin && strings.HasPrefix(u.Path, "/proxy/sms/") && u.Query().Get("token") != "" {
+			switch {
+			case strings.HasSuffix(u.Path, ".flv"):
+				return "FLV", nil
+			case strings.HasSuffix(u.Path, ".m3u8"):
+				return "HLS", nil
+			}
 		}
 	case "rtsp", "rtmp":
 		p, e := strconv.Atoi(b.mediaPorts[u.Scheme])
@@ -251,6 +352,7 @@ func (b *PlayerBridge) Close() {
 	wg.Wait()
 }
 func (b *PlayerBridge) start(ctx context.Context, id string, req player.Request) error {
+	req.Width, req.Height = player.FrameSize(req.Width, req.Height)
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -264,7 +366,7 @@ func (b *PlayerBridge) start(ctx context.Context, id string, req player.Request)
 	}
 	if b.active[id] == nil && len(b.active) >= maxPlayers {
 		b.mu.Unlock()
-		return errors.New("native player window limit reached")
+		return errors.New("native player limit reached")
 	}
 	previous := b.active[id]
 	delete(b.lastError, id)
@@ -287,7 +389,7 @@ func (b *PlayerBridge) start(ctx context.Context, id string, req player.Request)
 		b.mu.Unlock()
 		return fmt.Errorf("start native player: %w", err)
 	}
-	s := &playerSession{pipe: pipe, cmd: cmd, done: make(chan struct{})}
+	s := &playerSession{pipe: pipe, cmd: cmd, done: make(chan struct{}), notify: make(chan struct{})}
 	b.active[id] = s
 	b.mu.Unlock()
 	if previous != nil {
@@ -304,11 +406,28 @@ func (b *PlayerBridge) start(ctx context.Context, id string, req player.Request)
 		} else {
 			response.Error = "native player exited before initialization"
 		}
+		if response.Ready && (response.Width != req.Width || response.Height != req.Height) {
+			response = player.Response{Error: "invalid native frame dimensions"}
+		}
 		ready <- response
 		var final player.Response
 		if response.Ready {
-			if line, err := reader.ReadBytes('\n'); err == nil {
-				_ = json.Unmarshal(line, &final)
+			frame := make([]byte, req.Width*req.Height*4)
+			for {
+				ok, err := player.ReadFrame(reader, frame)
+				if err != nil {
+					if !errors.Is(err, io.EOF) {
+						final.Error = "native frame stream interrupted"
+					}
+					break
+				}
+				if !ok {
+					if line, err := reader.ReadBytes('\n'); err == nil {
+						_ = json.Unmarshal(line, &final)
+					}
+					break
+				}
+				s.publish(frame)
 			}
 		}
 		_, _ = io.Copy(io.Discard, reader)
@@ -326,7 +445,10 @@ func (b *PlayerBridge) start(ctx context.Context, id string, req player.Request)
 		}
 		b.mu.Unlock()
 	}()
-	if err = json.NewEncoder(pipe).Encode(req); err != nil {
+	s.controlMu.Lock()
+	err = json.NewEncoder(pipe).Encode(req)
+	s.controlMu.Unlock()
+	if err != nil {
 		s.stop()
 		return errors.New("native player pipe closed")
 	}
@@ -343,7 +465,7 @@ func (b *PlayerBridge) start(ctx context.Context, id string, req player.Request)
 	case <-ctx.Done():
 		s.stop()
 		return ctx.Err()
-	case <-time.After(12 * time.Second):
+	case <-time.After(25 * time.Second):
 		s.stop()
 		return errors.New("native player startup timeout")
 	}

@@ -2,8 +2,8 @@ package player
 
 import (
 	"bufio"
+	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,40 +18,15 @@ import (
 type Request struct {
 	URL      string `json:"url"`
 	Protocol string `json:"protocol"`
+	Width    int    `json:"width,omitempty"`
+	Height   int    `json:"height,omitempty"`
 }
 
 type Response struct {
-	Ready bool   `json:"ready"`
-	Error string `json:"error,omitempty"`
-}
-
-type sdlAPI struct {
-	init              func(uint32) int32
-	quit              func()
-	getError          func() string
-	glSetAttribute    func(int32, int32) int32
-	createWindow      func(string, int32, int32, int32, int32, uint32) uintptr
-	destroyWindow     func(uintptr)
-	glCreateContext   func(uintptr) uintptr
-	glDeleteContext   func(uintptr)
-	glMakeCurrent     func(uintptr, uintptr) int32
-	glGetProcAddress  func(uintptr) uintptr
-	glGetDrawableSize func(uintptr, *int32, *int32)
-	glSetSwapInterval func(int32) int32
-	glSwapWindow      func(uintptr)
-	pollEvent         func(unsafe.Pointer) int32
-	setWindowTitle    func(uintptr, string)
-	setFullscreen     func(uintptr, uint32) int32
-}
-
-func (s *sdlAPI) load(l library) error {
-	return l.bindAll(map[string]any{
-		"SDL_Init": &s.init, "SDL_Quit": &s.quit, "SDL_GetError": &s.getError, "SDL_GL_SetAttribute": &s.glSetAttribute,
-		"SDL_CreateWindow": &s.createWindow, "SDL_DestroyWindow": &s.destroyWindow, "SDL_GL_CreateContext": &s.glCreateContext,
-		"SDL_GL_DeleteContext": &s.glDeleteContext, "SDL_GL_MakeCurrent": &s.glMakeCurrent, "SDL_GL_GetProcAddress": &s.glGetProcAddress,
-		"SDL_GL_GetDrawableSize": &s.glGetDrawableSize, "SDL_GL_SetSwapInterval": &s.glSetSwapInterval, "SDL_GL_SwapWindow": &s.glSwapWindow,
-		"SDL_PollEvent": &s.pollEvent, "SDL_SetWindowTitle": &s.setWindowTitle, "SDL_SetWindowFullscreen": &s.setFullscreen,
-	})
+	Ready  bool   `json:"ready"`
+	Error  string `json:"error,omitempty"`
+	Width  int    `json:"width,omitempty"`
+	Height int    `json:"height,omitempty"`
 }
 
 type mpvAPI struct {
@@ -80,8 +55,6 @@ type renderParam struct {
 	_    int32
 	Data unsafe.Pointer
 }
-type glInit struct{ GetProcAddress, Context uintptr }
-type glFBO struct{ FBO, W, H, InternalFormat int32 }
 
 func (m *mpvAPI) load(l library) error {
 	return l.bindAll(map[string]any{
@@ -111,102 +84,24 @@ func (m *mpvAPI) cmd(h uintptr, args ...string) error {
 	return m.check(code, "mpv command")
 }
 
-// Probe checks the exact runtime libraries/symbols without opening a window.
+// FrameSize normalizes the requested surface to a bounded, 16:9 RGB buffer.
+// A multiple of 16 pixels gives libmpv a 64-byte aligned stride.
+func FrameSize(width, height int) (int, int) {
+	if width <= 0 {
+		width = 960
+	}
+	width = max(320, min(1280, width))
+	width = width / 16 * 16
+	return width, width * 9 / 16
+}
+
+type Control struct {
+	Action string `json:"action"`
+	Value  bool   `json:"value"`
+}
+
+// Probe checks the actual bundled software render API. It creates no window.
 func Probe(dir string) error {
-	ml, err := openLibrary(dir, true)
-	if err != nil {
-		return err
-	}
-	defer ml.close()
-	sl, err := openLibrary(dir, false)
-	if err != nil {
-		return err
-	}
-	defer sl.close()
-	var m mpvAPI
-	var s sdlAPI
-	return errors.Join(m.load(ml), s.load(sl))
-}
-
-// RunChild is used only by Owl's private player subprocess. The stream URL is
-// read from an inherited pipe (not a shell or command-line argument). EOF means
-// the parent disappeared, including forced termination.
-func RunChild(dir string, parent io.Reader, out io.Writer) error {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	reader := bufio.NewReader(parent)
-	line, err := reader.ReadBytes('\n')
-	if err != nil {
-		return err
-	}
-	var req Request
-	if err := json.Unmarshal(line, &req); err != nil {
-		return err
-	}
-	if req.URL == "" {
-		return fmt.Errorf("empty playback request")
-	}
-	lost := make(chan struct{})
-	finished := make(chan struct{})
-	defer close(finished)
-	go func() {
-		_, _ = io.Copy(io.Discard, reader)
-		close(lost)
-		// A stuck native library must not keep video windows alive after Owl exits.
-		select {
-		case <-finished:
-		case <-time.After(3 * time.Second):
-			os.Exit(0)
-		}
-	}()
-	err = renderWindow(dir, req, lost, func() error {
-		return json.NewEncoder(out).Encode(Response{Ready: true})
-	})
-	if err != nil {
-		_ = json.NewEncoder(out).Encode(Response{Error: err.Error()})
-	}
-	return err
-}
-
-func renderWindow(dir string, req Request, lost <-chan struct{}, onReady func() error) error {
-	// Initialize the system graphics driver before loading mpv's portable
-	// dependency set. Mesa/NVIDIA drivers must use their host GL/C++ ABI.
-	sl, err := openLibrary(dir, false)
-	if err != nil {
-		return err
-	}
-	defer sl.close()
-	var s sdlAPI
-	if err = s.load(sl); err != nil {
-		return err
-	}
-	if s.init(0x20) != 0 {
-		return fmt.Errorf("SDL video: %s", s.getError())
-	}
-	defer s.quit()
-	// SDL_GL_CONTEXT_PROFILE_CORE, OpenGL 3.2 is supported by Cocoa, X11/Wayland and Windows.
-	_ = s.glSetAttribute(17, 3)
-	_ = s.glSetAttribute(18, 2)
-	_ = s.glSetAttribute(21, 1)
-	_ = s.glSetAttribute(5, 1)
-	if runtime.GOOS == "darwin" {
-		_ = s.glSetAttribute(20, 2)
-	}
-	title := "Owl · " + req.Protocol + " · libmpv"
-	window := s.createWindow(title+" — connecting", 0x2fff0000, 0x2fff0000, 960, 540, 0x2|0x20|0x2000)
-	if window == 0 {
-		return fmt.Errorf("SDL window: %s", s.getError())
-	}
-	defer s.destroyWindow(window)
-	gl := s.glCreateContext(window)
-	if gl == 0 {
-		return fmt.Errorf("OpenGL context: %s", s.getError())
-	}
-	defer s.glDeleteContext(gl)
-	if s.glMakeCurrent(window, gl) != 0 {
-		return fmt.Errorf("OpenGL current: %s", s.getError())
-	}
-	_ = s.glSetSwapInterval(1)
 	ml, err := openLibrary(dir, true)
 	if err != nil {
 		return err
@@ -221,15 +116,155 @@ func renderWindow(dir string, req Request, lost <-chan struct{}, onReady func() 
 		return fmt.Errorf("mpv_create failed")
 	}
 	defer m.terminateDestroy(handle)
-	// No external configuration/scripts. Copy-back hardware decode works with
-	// SDL's GL context on the supported platforms, with software fallback.
+	if err = m.check(m.setOption(handle, "vo", "libmpv"), "mpv video output"); err != nil {
+		return err
+	}
+	if err = m.check(m.setOption(handle, "ao", "null"), "mpv probe audio"); err != nil {
+		return err
+	}
+	if err = m.check(m.initialize(handle), "mpv initialize"); err != nil {
+		return err
+	}
+	render, err := softwareContext(&m, handle)
+	if err != nil {
+		return err
+	}
+	m.renderFree(render)
+	// Keep checking the bundled SDL library for compatibility with existing packages.
+	sl, err := openLibrary(dir, false)
+	if err != nil {
+		return err
+	}
+	sl.close()
+	return nil
+}
+
+func softwareContext(m *mpvAPI, handle uintptr) (uintptr, error) {
+	api := []byte("sw\x00")
+	params := []renderParam{{Type: 1, Data: unsafe.Pointer(&api[0])}, {}}
+	var render uintptr
+	err := m.check(m.renderCreate(&render, handle, &params[0]), "mpv in-memory renderer")
+	runtime.KeepAlive(api)
+	return render, err
+}
+
+// After the initial JSON readiness message the child sends fixed-size RGBA
+// frames prefixed by a big-endian uint32 length. Zero marks a terminal JSON
+// response. The parent drains the pipe and retains only the latest frame.
+func WriteFrame(out io.Writer, frame []byte) error {
+	var header [4]byte
+	binary.BigEndian.PutUint32(header[:], uint32(len(frame)))
+	if _, err := out.Write(header[:]); err != nil {
+		return err
+	}
+	if len(frame) > 0 {
+		_, err := out.Write(frame)
+		return err
+	}
+	return nil
+}
+
+func ReadFrame(in io.Reader, frame []byte) (bool, error) {
+	var header [4]byte
+	if _, err := io.ReadFull(in, header[:]); err != nil {
+		return false, err
+	}
+	length := binary.BigEndian.Uint32(header[:])
+	if length == 0 {
+		return false, nil
+	}
+	if uint32(len(frame)) != length {
+		return false, fmt.Errorf("invalid native frame size %d", length)
+	}
+	_, err := io.ReadFull(in, frame)
+	return err == nil, err
+}
+
+// RunChild decodes and renders into memory using libmpv. It never creates an
+// SDL/OS window. Audio remains on the native audio device. Closing the parent
+// pipe stops playback, even if the parent is killed.
+func RunChild(dir string, parent io.Reader, out io.Writer) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	reader := bufio.NewReader(parent)
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	var req Request
+	if err = json.Unmarshal(line, &req); err != nil {
+		return err
+	}
+	if req.URL == "" {
+		return fmt.Errorf("empty playback request")
+	}
+	req.Width, req.Height = FrameSize(req.Width, req.Height)
+	lost, finished := make(chan struct{}), make(chan struct{})
+	defer close(finished)
+	controls := make(chan Control, 8)
+	go func() {
+		decoder := json.NewDecoder(reader)
+		for {
+			var c Control
+			if decoder.Decode(&c) != nil {
+				break
+			}
+			select {
+			case controls <- c:
+			case <-finished:
+				return
+			}
+		}
+		close(lost)
+		select {
+		case <-finished:
+		case <-time.After(3 * time.Second):
+			os.Exit(0)
+		}
+	}()
+	ready := false
+	err = renderFrames(dir, req, lost, controls, func() error {
+		if err := json.NewEncoder(out).Encode(Response{Ready: true, Width: req.Width, Height: req.Height}); err != nil {
+			return err
+		}
+		ready = true
+		return nil
+	}, func(frame []byte) error { return WriteFrame(out, frame) })
+	if ready {
+		_ = WriteFrame(out, nil)
+	}
+	final := Response{}
+	if err != nil {
+		final.Error = err.Error()
+	}
+	_ = json.NewEncoder(out).Encode(final)
+	return err
+}
+
+func renderFrames(dir string, req Request, lost <-chan struct{}, controls <-chan Control, onReady func() error, onFrame func([]byte) error) error {
+	ml, err := openLibrary(dir, true)
+	if err != nil {
+		return err
+	}
+	defer ml.close()
+	var m mpvAPI
+	if err = m.load(ml); err != nil {
+		return err
+	}
+	handle := m.create()
+	if handle == 0 {
+		return fmt.Errorf("mpv_create failed")
+	}
+	defer m.terminateDestroy(handle)
+	cache, readahead := "no", "0.2"
+	if req.Protocol == "HLS" {
+		cache, readahead = "yes", "1"
+	}
 	for _, opt := range [][2]string{
 		{"config", "no"}, {"load-scripts", "no"}, {"ytdl", "no"}, {"terminal", "no"}, {"vo", "libmpv"}, {"hwdec", "auto-copy"},
-		{"cache", "no"}, {"demuxer-readahead-secs", "0.2"}, {"network-timeout", "10"}, {"rtsp-transport", "tcp"}, {"idle", "yes"},
+		{"cache", cache}, {"demuxer-readahead-secs", readahead}, {"network-timeout", "10"}, {"rtsp-transport", "tcp"}, {"idle", "yes"},
 	} {
 		code := m.setOption(handle, opt[0], opt[1])
-		// LGPL builds without Lua omit these options entirely. Do not
-		// ignore errors for other options or for invalid option values.
 		if code == -5 && (opt[0] == "load-scripts" || opt[0] == "ytdl") {
 			continue
 		}
@@ -237,10 +272,6 @@ func renderWindow(dir string, req Request, lost <-chan struct{}, onReady func() 
 			return err
 		}
 	}
-	// The portable Linux build includes PulseAudio and ALSA clients. Its
-	// PipeWire client needs host-matched modules/configuration; use the
-	// PulseAudio compatibility socket (including PipeWire-Pulse) instead.
-	// If neither audio server/device is available, video still plays.
 	if runtime.GOOS == "linux" {
 		if err = m.check(m.setOption(handle, "ao", "pulse,alsa,null"), "mpv audio output"); err != nil {
 			return err
@@ -249,12 +280,8 @@ func renderWindow(dir string, req Request, lost <-chan struct{}, onReady func() 
 	if err = m.check(m.initialize(handle), "mpv initialize"); err != nil {
 		return err
 	}
-	var render uintptr
-	api := []byte("opengl\x00")
-	proc := purego.NewCallback(func(_ uintptr, name uintptr) uintptr { return s.glGetProcAddress(name) })
-	init := glInit{GetProcAddress: proc}
-	params := []renderParam{{Type: 1, Data: unsafe.Pointer(&api[0])}, {Type: 2, Data: unsafe.Pointer(&init)}, {}}
-	if err = m.check(m.renderCreate(&render, handle, &params[0]), "mpv OpenGL renderer"); err != nil {
+	render, err := softwareContext(&m, handle)
+	if err != nil {
 		return err
 	}
 	defer m.renderFree(render)
@@ -266,40 +293,34 @@ func renderWindow(dir string, req Request, lost <-chan struct{}, onReady func() 
 	if err = m.cmd(handle, "loadfile", req.URL, "replace"); err != nil {
 		return err
 	}
-	var oldW, oldH int32
-	fullscreen := false
+
+	// Align the RGB0 buffer and stride for libmpv's SIMD scaler. RGB0's spare
+	// byte is undefined, so make it opaque before exposing it to Canvas.
+	size := [2]int32{int32(req.Width), int32(req.Height)}
+	stride := uintptr(req.Width * 4)
+	backing := make([]byte, int(stride)*req.Height+63)
+	offset := int((64 - uintptr(unsafe.Pointer(&backing[0]))%64) % 64)
+	frame := backing[offset : offset+int(stride)*req.Height]
+	format := []byte("rgb0\x00")
+	params := []renderParam{{Type: 17, Data: unsafe.Pointer(&size[0])}, {Type: 18, Data: unsafe.Pointer(&format[0])}, {Type: 19, Data: unsafe.Pointer(&stride)}, {Type: 20, Data: unsafe.Pointer(&frame[0])}, {}}
 	started := false
+	var lastFrame time.Time
 	for {
 		select {
 		case <-lost:
 			return nil
 		default:
 		}
-		// SDL_Event is 56 bytes on our 64-bit targets; allocate aligned space.
-		var event [16]uint64
-		for s.pollEvent(unsafe.Pointer(&event[0])) != 0 {
-			kind := uint32(event[0])
-			if kind == 0x100 || (kind == 0x200 && byte(event[1]>>32) == 14) {
-				return nil
-			}
-			if kind == 0x300 {
-				key := int32(event[2] >> 32)
-				switch key {
-				case 27:
-					return nil // Escape
-				case 32:
-					_ = m.cmd(handle, "cycle", "pause")
-				case 'm':
-					_ = m.cmd(handle, "cycle", "mute")
-				case 'f':
-					fullscreen = !fullscreen
-					var flag uint32
-					if fullscreen {
-						flag = 0x1001
-					}
-					_ = s.setFullscreen(window, flag)
+		select {
+		case c := <-controls:
+			if c.Action == "pause" || c.Action == "mute" {
+				value := "no"
+				if c.Value {
+					value = "yes"
 				}
+				_ = m.cmd(handle, "set_property", c.Action, value)
 			}
+		default:
 		}
 		for {
 			ev := m.waitEvent(handle, 0)
@@ -316,18 +337,17 @@ func renderWindow(dir string, req Request, lost <-chan struct{}, onReady func() 
 						return err
 					}
 				}
-				s.setWindowTitle(window, title)
 			case 7:
 				if ev.Data != nil {
 					e := (*endFileEvent)(ev.Data)
 					if e.Reason == 4 {
 						return m.check(e.Error, "media playback failed")
 					}
-					if e.Reason == 0 && started {
+					if e.Reason == 0 {
+						if !started {
+							return fmt.Errorf("media stream ended before playback")
+						}
 						return nil
-					}
-					if e.Reason == 0 && !started {
-						return fmt.Errorf("media stream ended before playback")
 					}
 					if e.Reason == 5 {
 						return fmt.Errorf("unexpected playlist redirect")
@@ -335,24 +355,28 @@ func renderWindow(dir string, req Request, lost <-chan struct{}, onReady func() 
 				}
 			}
 		}
-		var w, h int32
-		s.glGetDrawableSize(window, &w, &h)
-		changed := dirty.Swap(false)
-		redraw := false
-		if changed {
-			redraw = m.renderUpdate(render)&1 != 0
-		}
-		if w > 0 && h > 0 && (redraw || w != oldW || h != oldH) {
-			fbo := glFBO{W: w, H: h}
-			flip := int32(1)
-			renderParams := []renderParam{{Type: 3, Data: unsafe.Pointer(&fbo)}, {Type: 4, Data: unsafe.Pointer(&flip)}, {}}
-			if err = m.check(m.render(render, &renderParams[0]), "render frame"); err != nil {
-				return err
+		if started && dirty.Swap(false) && m.renderUpdate(render)&1 != 0 {
+			if time.Since(lastFrame) < time.Second/30 {
+				skip := int32(1)
+				skipParams := []renderParam{{Type: 13, Data: unsafe.Pointer(&skip)}, {}}
+				if err = m.check(m.render(render, &skipParams[0]), "skip frame"); err != nil {
+					return err
+				}
+			} else {
+				if err = m.check(m.render(render, &params[0]), "render inline frame"); err != nil {
+					return err
+				}
+				for i := 3; i < len(frame); i += 4 {
+					frame[i] = 255
+				}
+				if err = onFrame(frame); err != nil {
+					return err
+				}
+				lastFrame = time.Now()
 			}
-			s.glSwapWindow(window)
-			m.renderReportSwap(render)
-			oldW, oldH = w, h
 		}
-		time.Sleep(8 * time.Millisecond)
+		runtime.KeepAlive(backing)
+		runtime.KeepAlive(format)
+		time.Sleep(4 * time.Millisecond)
 	}
 }

@@ -29,8 +29,11 @@ func TestMain(m *testing.M) {
 		if json.Unmarshal(line, &request) != nil || request.URL == "" {
 			os.Exit(2)
 		}
-		_ = json.NewEncoder(os.Stdout).Encode(player.Response{Ready: true})
+		_ = json.NewEncoder(os.Stdout).Encode(player.Response{Ready: true, Width: request.Width, Height: request.Height})
+		_ = player.WriteFrame(os.Stdout, make([]byte, request.Width*request.Height*4))
 		_, _ = io.Copy(io.Discard, reader)
+		_ = player.WriteFrame(os.Stdout, nil)
+		_ = json.NewEncoder(os.Stdout).Encode(player.Response{})
 		os.Exit(0)
 	}
 

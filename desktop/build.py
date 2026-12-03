@@ -10,12 +10,14 @@ import os
 from pathlib import Path
 import platform
 import re
+import queue
 import shutil
 import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -657,6 +659,60 @@ def create_macos_dmg(package_dir, dest, tmp):
         run("hdiutil", "detach", str(mount))
 
 
+def probe_inline_player(exe, player_dir, tmp, env):
+    """Verify the bundled libmpv emits actual RGBA pixels, without opening a window."""
+    fixture = tmp / "frame-probe.ppm"
+    fixture.write_bytes(b"P6\n64 36\n255\n" + (b"\xff\x20\x20" * 32 + b"\x20\xff\x20" * 32) * 36)
+    result = queue.Queue(maxsize=1)
+    with (tmp / "frame-probe.log").open("wb") as log:
+        proc = subprocess.Popen([str(exe), "--mpv-player", str(player_dir)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env)
+
+        def read_frame():
+            try:
+                ready = json.loads(proc.stdout.readline())
+                if not ready.get("ready") or (ready.get("width"), ready.get("height")) != (320, 180):
+                    raise ValueError(f"inline player did not initialize: {ready}")
+                header = proc.stdout.read(4)
+                if len(header) != 4 or struct.unpack(">I", header)[0] != 320 * 180 * 4:
+                    raise ValueError("invalid inline player frame header")
+                frame = proc.stdout.read(320 * 180 * 4)
+                if len(frame) != 320 * 180 * 4:
+                    raise ValueError("incomplete inline player frame")
+                # Two distinct colored halves, not an empty/black frame.
+                left = frame[4 * (90 * 320 + 80):4 * (90 * 320 + 80) + 4]
+                right = frame[4 * (90 * 320 + 240):4 * (90 * 320 + 240) + 4]
+                if not (left[0] > 200 and left[1] < 80 and right[1] > 200 and right[0] < 80 and left[3] == right[3] == 255):
+                    raise ValueError(f"unexpected rendered pixels: {left!r}, {right!r}")
+                result.put(None)
+            except Exception as err:
+                result.put(err)
+                return
+            # Keep draining while the parent closes the control pipe.
+            while proc.stdout.read(65536):
+                pass
+
+        worker = threading.Thread(target=read_frame, daemon=True)
+        try:
+            proc.stdin.write((json.dumps({"url": str(fixture), "protocol": "FLV", "width": 320}) + "\n").encode())
+            proc.stdin.flush()
+            worker.start()
+            error = result.get(timeout=12)
+            if error is not None:
+                raise error
+            print("Verified embedded native playback: 320x180 RGBA pixels, no external window")
+        finally:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            if worker.is_alive():
+                worker.join(timeout=2)
+            proc.stdout.close()
+
+
 def package(args):
     target = args.goos, args.goarch
     if target not in TARGETS:
@@ -739,6 +795,7 @@ def package(args):
             if notice_probe.read_bytes() != notices:
                 raise ValueError("embedded advisory notices do not match the package's dependencies")
             run(str(exe), "--mpv-probe", str(assets / "player"), timeout=15, env=probe_env)
+            probe_inline_player(exe, assets / "player", tmp, probe_env)
             if goos == "darwin":
                 smoke_data = tmp / "smoke-data"
                 smoke_cmd = (str(exe), "--smoke-test", str(smoke_data))

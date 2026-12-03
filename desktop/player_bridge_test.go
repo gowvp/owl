@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"github.com/gowvp/owl/desktop/player"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,6 +28,8 @@ func TestNativePlayerURL(t *testing.T) {
 	b := bridgeFixture(t)
 	for _, c := range []struct{ url, protocol string }{
 		{"http://127.0.0.1:15123/proxy/sms/live/test.live.flv?token=sample", "FLV"},
+		{"http://127.0.0.1:15123/proxy/sms/live/test/hls.fmp4.m3u8?token=sample", "HLS"},
+		{"http://127.0.0.1:15123/proxy/sms/live/test/hls.fmp4.m3u8", ""},
 		{"rtsp://127.0.0.1:18554/live/test", "RTSP"},
 		{"rtmp://127.0.0.1:1935/live/test", "RTMP"},
 		{"http://127.0.0.1:15123/proxy/sms/live/test.live.flv", ""},
@@ -145,4 +148,38 @@ func TestMacTitleBarInjection(t *testing.T) {
 	if strings.Index(mac, "location.origin !==") >= strings.Index(mac, "titleBarStyle.id") {
 		t.Fatal("title bar styling must be behind the trusted WebView origin guard")
 	}
+}
+
+func TestNativePlayerFrameStream(t *testing.T) {
+	t.Setenv("OWL_TEST_NATIVE_PLAYER", "1")
+	b := bridgeFixture(t)
+	server := httptest.NewServer(b.Wrap(http.NotFoundHandler()))
+	defer server.Close()
+	b.origin = server.URL
+	if err := b.start(context.Background(), "frame", player.Request{URL: server.URL + "/proxy/sms/live/test.live.flv?token=sample", Protocol: "FLV", Width: 320}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", server.URL+playerRoute, strings.NewReader(`{"action":"frames","id":"frame"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", b.origin)
+	req.Header.Set("X-Owl-Desktop-Token", b.token)
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/octet-stream" {
+		t.Fatal(resp.StatusCode, resp.Header)
+	}
+	frame := make([]byte, 320*180*4)
+	if _, err := io.ReadFull(resp.Body, frame); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	_ = resp.Body.Close()
+	b.stop("frame")
 }

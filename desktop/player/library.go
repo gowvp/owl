@@ -1,5 +1,5 @@
-// Package player renders video with libmpv in a native SDL/OpenGL window.
-// The renderer runs in a separate process so Cocoa/SDL owns its main thread.
+// Package player decodes media with bundled libmpv and renders into memory.
+// The renderer runs in a separate process to isolate native media libraries.
 package player
 
 import (

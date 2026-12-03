@@ -1,7 +1,7 @@
 // Runs inside the trusted desktop WebView only. Keep www.zip untouched:
 // observe the public play API, then augment its existing protocol buttons.
 const bridge = window.owlNativePlayer;
-const protocols = new Map([["FLV", "flv"], ["RTSP", "rtsp"], ["RTMP", "rtmp"]]);
+const protocols = new Map([["FLV", "flv"], ["HLS", "hls"], ["RTSP", "rtsp"], ["RTMP", "rtmp"]]);
 const streams = new Map();
 const addresses = ["webrtc", "flv", "ws-flv", "hls", "rtsp", "rtmp"];
 const pending = new WeakMap();
@@ -73,72 +73,213 @@ function protocolGroup(button) {
   if (!["WebRTC", "FLV", "RTSP", "RTMP"].every(name => names.has(name))) return null;
   const input = group.parentElement?.querySelector("input[readonly]");
   const dialog = group.closest('[role="dialog"]');
-  return input && dialog ? {input, dialog} : null;
+  return input && dialog ? {input, dialog, group} : null;
 }
+
+// Keep the upstream layout: only native protocol buttons and the existing
+// video's rectangular region are adapted. The original www.zip is unchanged.
+const nativeStyle = document.createElement("style");
+nativeStyle.textContent = `
+button[data-owl-native-protocol] > svg { display: none !important; }
+[data-owl-native-active-group] button:not([data-owl-native-selected]) { background:#f5f5f7 !important; color:#6e6e73 !important; border-color:rgba(0,0,0,.06) !important; box-shadow:none !important; }
+button[data-owl-native-selected] { background:#1d1d1f !important; color:#fff !important; border-color:#1d1d1f !important; }
+.owl-inline-player { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:#000; color:white; z-index:20; overflow:hidden; border-radius:inherit; }
+.owl-inline-player canvas[hidden], .owl-inline-status[hidden] { display:none !important; }
+.owl-inline-player canvas { display:block; width:100%; height:100%; object-fit:contain; }
+.owl-inline-status { position:absolute; left:8px; right:8px; text-align:center; padding:12px; font-size:14px; white-space:pre-wrap; }
+.owl-inline-controls { position:absolute; bottom:0; left:0; right:0; display:flex; justify-content:center; gap:8px; padding:16px 8px 8px; background:linear-gradient(transparent,#000b); opacity:0; transition:opacity .18s; }
+.owl-inline-player:hover .owl-inline-controls, .owl-inline-player:focus-within .owl-inline-controls { opacity:1; }
+.owl-inline-controls button { border:0; border-radius:5px; background:#ffffff25; color:#fff; font:inherit; font-size:12px; padding:6px 10px; cursor:pointer; }
+.owl-inline-controls button:hover { background:#ffffff45; }
+.owl-inline-player:fullscreen { width:100vw; height:100vh; border-radius:0; }
+`;
+(document.head || document.documentElement).appendChild(nativeStyle);
+
+function decorateButtons() {
+  for (const button of document.querySelectorAll('[role="dialog"] button')) {
+    const name = button.textContent.trim();
+    if (!protocols.has(name)) continue;
+    const ctx = protocolGroup(button);
+    if (!ctx) continue;
+    button.dataset.owlNativeProtocol = name;
+    button.title = "点击播放 " + name;
+  }
+}
+
+new MutationObserver(decorateButtons).observe(document.documentElement, {subtree:true, childList:true});
+decorateButtons();
+// Suppress the upstream copy tooltip; the button now plays, not copies.
+document.addEventListener("mouseover", event => {
+  const button = event.target instanceof Element ? event.target.closest("button[data-owl-native-protocol]") : null;
+  if (button) event.stopImmediatePropagation();
+}, true);
 
 function stillCurrent(session) {
   return session.dialog.isConnected && session.dialog.dataset.state !== "closed" &&
-    session.input.isConnected && session.input.value === session.link;
+    session.input.isConnected && session.overlay.isConnected &&
+    (session.input.value === session.originalLink || session.input.value === session.url);
 }
 
 function finish(session, resume = true) {
   if (active === session) active = null;
   clearInterval(session.timer);
   session.controller.abort();
-  session.overlay?.remove();
+  if (document.fullscreenElement === session.overlay) document.exitFullscreen().catch(() => {});
+  session.overlay.remove();
+  if (session.input.isConnected && session.input.value === session.url) session.input.value = session.originalLink;
+  session.button.removeAttribute("aria-pressed");
+  delete session.button.dataset.owlNativeSelected;
+  delete session.group.dataset.owlNativeActiveGroup;
   if (session.video?.isConnected) {
     session.video.muted = session.muted;
-    if (resume && stillCurrent(session) && (session.wasPlaying || session.video.srcObject))
-      session.video.play().catch(() => {});
+    if (resume && session.dialog.isConnected && session.input.value === session.originalLink &&
+        (session.wasPlaying || session.video.srcObject)) session.video.play().catch(() => {});
   }
-  session.button.removeAttribute("aria-pressed");
   void bridge.stop(session.id).catch(() => {});
 }
 
-function start(button, context, url) {
-  if (active) finish(active);
-  const video = context.dialog.querySelector("video");
-  const session = {
-    ...context, button, link: context.input.value, id: "release-" + Date.now() + "-" + (++sequence),
-    controller: new AbortController(), video, muted: video?.muted, wasPlaying: video && !video.paused
-  };
-  active = session;
-  button.setAttribute("aria-pressed", "true");
-  if (video) {
-    video.muted = true;
-    video.pause();
-    const overlay = document.createElement("div");
-    overlay.className = "absolute inset-0 flex items-center justify-center bg-black rounded-lg z-10";
-    overlay.style.color = "white";
-    overlay.setAttribute("role", "status");
-    overlay.textContent = "正在打开原生播放器…";
-    video.parentElement.append(overlay);
-    session.overlay = overlay;
-  }
-  session.timer = setInterval(async () => {
-    if (active !== session) return;
-    if (!stillCurrent(session)) { finish(session, false); return; }
-    if (session.video && !session.video.paused) session.video.pause();
-    if (!session.ready || session.checking) return;
-    session.checking = true;
-    try {
-      const result = await bridge.status(session.id);
-      if (active === session && !result.playing) {
-        finish(session);
-        if (result.error) window.alert(result.error);
+function syncSelection(session) {
+  if (!stillCurrent(session)) return false;
+  if (session.input.value === session.originalLink) session.input.value = session.url;
+  session.group.dataset.owlNativeActiveGroup = "";
+  session.button.dataset.owlNativeSelected = "";
+  session.button.setAttribute("aria-pressed", "true");
+  if (!session.video.paused) session.video.pause();
+  session.video.muted = true;
+  return true;
+}
+
+function failure(session, error) {
+  if (active !== session) return;
+  session.ready = false;
+  session.controller.abort();
+  void bridge.stop(session.id).catch(() => {});
+  session.status.textContent = "原生播放失败：" + (error?.message ?? error) + "\n请重新选择协议播放";
+  session.status.hidden = false;
+  session.canvas.hidden = true;
+}
+
+async function displayFrames(session, width, height) {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 320 || width > 1280 ||
+      height !== width * 9 / 16) throw new Error("无效的原生视频尺寸");
+  const canvas = session.canvas;
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d", {alpha:false});
+  if (!ctx) throw new Error("无法创建视频画布");
+  const image = ctx.createImageData(width, height);
+  const frame = image.data;
+  const stream = await bridge.frames(session.id, session.controller.signal);
+  const reader = stream.getReader();
+  let received = 0;
+  try {
+    for (;;) {
+      const {done,value} = await reader.read();
+      if (done) break;
+      if (active !== session || session.controller.signal.aborted) return;
+      let offset = 0;
+      while (offset < value.length) {
+        const size = Math.min(frame.length - received, value.length - offset);
+        frame.set(value.subarray(offset, offset + size), received);
+        received += size;
+        offset += size;
+        if (received === frame.length) {
+          ctx.putImageData(image,0,0);
+          received = 0;
+          canvas.hidden = false;
+          session.status.hidden = true;
+        }
       }
-    } catch (_) {
-      if (active === session) finish(session);
-    } finally { session.checking = false; }
-  }, 500);
-  bridge.play(session.id, url, session.controller.signal).then(() => {
-    if (active !== session) { void bridge.stop(session.id).catch(() => {}); return; }
-    session.ready = true;
-    if (session.overlay) session.overlay.textContent = "正在原生 libmpv 窗口播放 · 关闭窗口返回网页播放器";
-  }).catch(error => {
-    if (active !== session) return;
-    finish(session);
-    window.alert("原生播放器启动失败：" + (error?.message ?? error));
+    }
+    if (active === session && !session.controller.signal.aborted) {
+      const result = await bridge.status(session.id).catch(() => ({}));
+      throw new Error(result.error || "视频流已结束");
+    }
+  } finally {
+    reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function createControl(session, bar, text, handler) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = text;
+  button.addEventListener("click", event => {
+    event.stopPropagation();
+    void handler(button);
+  });
+  bar.append(button);
+  return button;
+}
+
+function start(button, context, url) {
+  if (active) finish(active, false);
+  const video = context.dialog.querySelector("video");
+  if (!video?.parentElement) return;
+  const session = {
+    ...context, button, url, originalLink:context.input.value, id:"inline-"+Date.now()+"-"+(++sequence),
+    controller:new AbortController(), video, muted:video.muted, wasPlaying:!video.paused,
+    paused:false, mutedNative:false
+  };
+  active=session;
+  video.muted=true;
+  video.pause();
+  const overlay=document.createElement("div");
+  overlay.className="owl-inline-player";
+  overlay.tabIndex=0;
+  overlay.setAttribute("aria-label","原生视频播放器");
+  const canvas=document.createElement("canvas");
+  canvas.hidden=true;
+  const status=document.createElement("div");
+  status.className="owl-inline-status";
+  status.setAttribute("role","status");
+  status.textContent="正在连接原生播放器…";
+  const bar=document.createElement("div");
+  bar.className="owl-inline-controls";
+  Object.assign(session,{overlay,canvas,status});
+  const toggle=async (key,button) => {
+    if(!session.ready) return;
+    const next=key==="pause"?!session.paused:!session.mutedNative;
+    try {
+      await bridge.control(session.id,key,next);
+      if(key==="pause"){session.paused=next;button.textContent=next?"继续":"暂停";}
+      else{session.mutedNative=next;button.textContent=next?"取消静音":"静音";}
+    } catch(error){failure(session,error);}
+  };
+  const pause=createControl(session,bar,"暂停",button=>toggle("pause",button));
+  const mute=createControl(session,bar,"静音",button=>toggle("mute",button));
+  async function fullscreen() {
+    try {
+      if(document.fullscreenElement===overlay) await document.exitFullscreen();
+      else await overlay.requestFullscreen();
+    } catch(_) {}
+  }
+  createControl(session,bar,"全屏",fullscreen);
+  createControl(session,bar,"返回",()=>finish(session));
+  overlay.addEventListener("keydown",event=>{
+    if (event.key === " " || event.key.toLowerCase() === "m" || event.key.toLowerCase() === "f" || event.key === "Escape") {
+      event.preventDefault();event.stopPropagation();
+      if(event.key===" ") void toggle("pause",pause);
+      else if(event.key.toLowerCase()==="m")void toggle("mute",mute);
+      else if(event.key.toLowerCase()==="f")void fullscreen();
+      else finish(session);
+    }
+  });
+  overlay.addEventListener("dblclick",()=>void fullscreen());
+  overlay.append(canvas,status,bar);
+  video.parentElement.append(overlay);
+  syncSelection(session);
+  const width=Math.min(1280,Math.max(320,Math.round(video.clientWidth*(window.devicePixelRatio||1))));
+  session.timer=setInterval(()=>{
+    if(active===session && !syncSelection(session)) finish(session,false);
+  },250);
+  bridge.play(session.id,url,session.controller.signal,width).then(result=>{
+    if(active!==session){void bridge.stop(session.id).catch(()=>{});return;}
+    session.ready=true;
+    return displayFrames(session,result.width,result.height);
+  }).catch(error=>{
+    if(active===session&&!session.controller.signal.aborted) failure(session,error);
   });
 }
 
@@ -146,17 +287,34 @@ document.addEventListener("click", event => {
   const button = event.target instanceof Element ? event.target.closest("button") : null;
   if (!button || button.disabled) return;
   const name = button.textContent.trim();
-  if (name !== "WebRTC" && !protocols.has(name)) return;
+  if (active && active.input.parentElement?.contains(button) && name === "" && button.querySelector("svg")) {
+    // The explicit link-copy control remains a copy control; protocol buttons
+    // do not copy. Keep the selected native stream address in the clipboard.
+    event.preventDefault();event.stopImmediatePropagation();
+    void navigator.clipboard?.writeText(active.url).catch(()=>{});
+    return;
+  }
+  if (name !== "WebRTC" && name !== "WS-FLV" && !protocols.has(name)) return;
   const context = protocolGroup(button);
   if (!context) return;
-  if (name === "WebRTC") {
+  if (!protocols.has(name)) {
     if (active?.dialog === context.dialog) finish(active, false);
-    return; // retain the upstream WebRTC player
+    return;
   }
   const url = streams.get(context.input.value)?.[protocols.get(name)];
-  if (!url) return; // unrecognized future frontend: retain upstream behavior
   event.preventDefault();
   event.stopImmediatePropagation();
+  const video = context.dialog.querySelector("video");
+  if (!url || !video?.parentElement) {
+    if (video?.parentElement) {
+      const notice=document.createElement("div");
+      notice.className="owl-inline-player";
+      notice.textContent="没有可用的 "+name+" 播放地址";
+      video.parentElement.append(notice);
+      setTimeout(()=>notice.remove(),2500);
+    }
+    return;
+  }
   start(button, context, url);
 }, true);
-window.addEventListener("pagehide", () => { if (active) finish(active, false); });
+window.addEventListener("pagehide", () => { if(active) finish(active,false); });
