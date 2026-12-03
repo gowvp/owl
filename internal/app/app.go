@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gowvp/owl/internal/bgproc"
 	"github.com/gowvp/owl/internal/conf"
 	"github.com/ixugo/goddd/pkg/logger"
 	"github.com/ixugo/goddd/pkg/server"
@@ -38,6 +38,7 @@ type Options struct {
 	WorkDir       string
 	AnalysisDir   string
 	ExternalMedia bool
+	OptionalAI    bool // Desktop AI is best-effort; stop repeated startup failures.
 	Listener      net.Listener
 	Ready         func()
 	WrapHandler   func(http.Handler) http.Handler
@@ -98,7 +99,7 @@ func Serve(ctx context.Context, bc *conf.Bootstrap, opts Options) error {
 		go setupZLM(ctx, bc.ConfigDir)
 	}
 	if !bc.Server.AI.Disabled {
-		go setupAIClient(ctx, fmt.Sprintf("http://127.0.0.1:%d/ai", bc.Server.HTTP.Port), bc.Debug, opts.AnalysisDir)
+		go setupAIClient(ctx, fmt.Sprintf("http://127.0.0.1:%d/ai", bc.Server.HTTP.Port), bc.Debug, opts.AnalysisDir, opts.OptionalAI, filepath.Join(bc.ConfigDir, bc.Log.Dir, "ai-python.log"))
 	}
 
 	handler, cleanUp, err := wireApp(bc, log)
@@ -209,7 +210,7 @@ func setupZLM(ctx context.Context, dir string) {
 			return
 		default:
 			slog.Info("MediaServer 启动中...")
-			cmd := exec.CommandContext(ctx, "./MediaServer", "-s", "default.pem", "-c", configPath)
+			cmd := bgproc.CommandContext(ctx, "./MediaServer", "-s", "default.pem", "-c", configPath)
 			cmd.Dir = workDir
 			cmd.Stdout = os.Stdout
 			cmd.Stderr = os.Stderr
@@ -220,69 +221,6 @@ func setupZLM(ctx context.Context, dir string) {
 				slog.Error("zlm 运行失败", "err", err)
 			} else {
 				slog.Info("MediaServer 退出，将重新启动")
-			}
-
-			// 等待后重启（不管是正常退出还是异常退出）
-			time.Sleep(2 * time.Second)
-		}
-	}
-}
-
-func findPythonPath() string {
-	candidates := []string{
-		"/opt/homebrew/Caskroom/miniconda/base/bin/python", // macOS Homebrew Miniconda
-		"/opt/homebrew/anaconda3/bin/python",               // macOS Homebrew Anaconda
-		"/usr/local/anaconda3/bin/python",                  // Linux Anaconda
-		"/usr/local/miniconda3/bin/python",                 // Linux Miniconda
-		"/root/miniconda3/bin/python",                      // Linux root Miniconda
-	}
-
-	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	return "python3"
-}
-
-func setupAIClient(ctx context.Context, callback string, debug bool, workDir string) {
-	if workDir == "" {
-		workDir = filepath.Join(system.Getwd(), "analysis")
-	}
-	if _, err := os.Stat(filepath.Join(workDir, "main.py")); err != nil && os.IsNotExist(err) {
-		slog.Info("main.py 文件不存在，跳过启动 ai", "path", filepath.Join(workDir, "main.py"))
-		return
-	}
-
-	pythonPath := findPythonPath()
-	slog.Info("使用 Python 路径", "path", pythonPath)
-
-	args := []string{"main.py"}
-	if callback != "" {
-		args = append(args, "--callback-url", callback)
-	}
-	if debug {
-		args = append(args, "--log-level", "DEBUG")
-	}
-
-	for range 100 {
-		select {
-		case <-ctx.Done():
-			slog.Info("收到退出信号，停止重启 ai")
-			return
-		default:
-			slog.Info("ai 启动中...")
-			cmd := exec.CommandContext(ctx, pythonPath, args...)
-			cmd.Dir = workDir
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-			cmd.Env = os.Environ()
-
-			// 启动命令 - 正常情况下会阻塞在这里
-			if err := cmd.Run(); err != nil {
-				slog.Error("ai 运行失败", "err", err)
-			} else {
-				slog.Info("ai 退出，将重新启动")
 			}
 
 			// 等待后重启（不管是正常退出还是异常退出）

@@ -12,6 +12,12 @@ import numpy as np
 slog = logging.getLogger("Capture")
 
 
+def _background_process_kwargs():
+    # Python was launched without a console by the desktop host. Windows
+    # console executables otherwise allocate a new console for each invocation.
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
 class LogPipe(threading.Thread):
     def __init__(self, log_name: str):
         super().__init__(daemon=True)
@@ -133,7 +139,9 @@ class FrameCapture:
         try:
             # 执行一个外部命令（比如系统命令、shell 脚本、其他可执行程序），并直接返回该命令在标准输出（stdout）中打印的内容。
             output = (
-                subprocess.check_output(ffprobe_cmd, timeout=15).decode("utf-8").strip()
+                subprocess.check_output(
+                    ffprobe_cmd, timeout=15, **_background_process_kwargs()
+                ).decode("utf-8").strip()
             )
             parts = output.split(",")
             if len(parts) >= 2:
@@ -199,6 +207,7 @@ class FrameCapture:
                     stdout=subprocess.PIPE,
                     stderr=log_pipe.fileno(),
                     bufsize=10**7,
+                    **_background_process_kwargs(),
                 )
             except Exception as e:
                 slog.error(f"启动 ffmpeg 进程失败: {e}")

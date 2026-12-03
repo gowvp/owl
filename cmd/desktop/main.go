@@ -22,6 +22,7 @@ import (
 	"github.com/gowvp/owl/desktop"
 	"github.com/gowvp/owl/desktop/player"
 	"github.com/gowvp/owl/internal/app"
+	"github.com/gowvp/owl/internal/bgproc"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -115,7 +116,7 @@ func prepareConnectionRestart() error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(exe, "--restart-connection")
+	cmd := bgproc.Command(exe, "--restart-connection")
 	cmd.Dir = filepath.Dir(exe)
 	pipe, err := cmd.StdinPipe()
 	if err != nil {
@@ -210,7 +211,7 @@ func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpda
 	go func() {
 		defer close(serverDone)
 		serverDone <- app.Serve(ctx, bc, app.Options{
-			WorkDir: layout.Data, AnalysisDir: filepath.Join(layout.Assets, "analysis"), ExternalMedia: true, Listener: lis,
+			WorkDir: layout.Data, AnalysisDir: filepath.Join(layout.Assets, "analysis"), ExternalMedia: true, OptionalAI: true, Listener: lis,
 			WrapHandler: func(h http.Handler) http.Handler { return desktop.WebUpdateHandler(layout.Assets, bridge.Wrap(h)) },
 			Ready:       func() { close(ready) },
 		})

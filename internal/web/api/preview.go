@@ -19,6 +19,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/gowvp/owl/internal/bgproc"
 	"github.com/gowvp/owl/internal/conf"
 	"github.com/gowvp/owl/internal/core/ipc"
 	"github.com/gowvp/owl/internal/core/sms"
@@ -93,7 +94,7 @@ func newPreviewManager(config conf.Media) *previewManager {
 		limit = 3
 	}
 	m := &previewManager{jobs: make(map[string]*previewJob), ctx: ctx, cancel: cancel,
-		config: config, idle: time.Duration(idle) * time.Second, limit: limit, command: exec.CommandContext}
+		config: config, idle: time.Duration(idle) * time.Second, limit: limit, command: bgproc.CommandContext}
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()

@@ -6,11 +6,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gowvp/owl/internal/bgproc"
 	"github.com/gowvp/owl/internal/core/recording"
 )
 
@@ -94,7 +94,7 @@ func (a RecordingAPI) createVideoOnlyFile(originalPath string) (string, error) {
 	// -an: 移除音频
 	// -c:v copy: 视频流直接复制，不转码
 	// -movflags +faststart: 将 moov 放在文件开头，支持边下载边播放
-	cmd := exec.Command("ffmpeg",
+	cmd := bgproc.Command("ffmpeg",
 		"-y",               // 覆盖输出文件
 		"-i", originalPath, // 输入文件
 		"-an",          // 移除音频

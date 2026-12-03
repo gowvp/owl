@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gowvp/owl/internal/bgproc"
 	"github.com/ixugo/goddd/pkg/queue"
 )
 
@@ -125,7 +126,7 @@ func (fc *FrameCapture) Start() error {
 	}
 
 	args := fc.buildFFmpegArgs()
-	fc.cmd = exec.CommandContext(fc.ctx, "ffmpeg", args...)
+	fc.cmd = bgproc.CommandContext(fc.ctx, "ffmpeg", args...)
 	stdout, err := fc.cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("failed to get stdout pipe: %w", err)

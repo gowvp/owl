@@ -2,11 +2,12 @@ package desktop
 
 import (
 	"os/exec"
-	"syscall"
+
+	"github.com/gowvp/owl/internal/bgproc"
 )
 
 func hideConsole(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	bgproc.HideConsole(cmd)
 }
 
 func configureMediaProcess(cmd *exec.Cmd) { hideConsole(cmd) }
