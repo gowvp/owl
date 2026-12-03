@@ -33,22 +33,21 @@ func TestOptionalPythonLookup(t *testing.T) {
 }
 
 func TestOptionalAIRetryPolicy(t *testing.T) {
-	failed := aiAttempt{started: true, elapsed: time.Second, err: errors.New("missing dependency")}
+	failed := aiAttempt{started: true, err: errors.New("missing dependency")}
 	for _, tc := range []struct {
 		name     string
 		attempts []aiAttempt
-		optional bool
 		want     int
 		delays   []time.Duration
 	}{
-		{"could not launch", []aiAttempt{{err: errors.New("missing interpreter")}}, true, 1, nil},
-		{"rapid failures", []aiAttempt{failed, failed, failed}, true, 3, []time.Duration{2 * time.Second, 4 * time.Second}},
-		{"normal worker can restart", []aiAttempt{failed, failed, {started: true, elapsed: time.Minute}, failed, failed, failed}, true, 6, []time.Duration{2 * time.Second, 4 * time.Second, 2 * time.Second, 2 * time.Second, 4 * time.Second}},
+		{"could not launch", []aiAttempt{{err: errors.New("missing interpreter")}}, 1, nil},
+		{"six attempts", []aiAttempt{failed, failed, failed, failed, failed, failed}, 6, []time.Duration{10 * time.Second, 10 * time.Second, 10 * time.Second, 10 * time.Second, 10 * time.Second}},
+		{"clean exits also count", []aiAttempt{{started: true}, {started: true}, {started: true}, {started: true}, {started: true}, {started: true}}, 6, []time.Duration{10 * time.Second, 10 * time.Second, 10 * time.Second, 10 * time.Second, 10 * time.Second}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			var delays []time.Duration
-			superviseAI(context.Background(), tc.optional, func() aiAttempt {
+			superviseAI(context.Background(), true, func() aiAttempt {
 				if calls >= len(tc.attempts) {
 					t.Fatal("unexpected extra restart")
 				}
@@ -67,9 +66,14 @@ func TestOptionalAIRetryPolicy(t *testing.T) {
 	if calls != 1 {
 		t.Fatal(calls)
 	}
-	// Previous standalone retry count remains unchanged.
+	// The previous standalone retry policy stays unchanged.
 	calls = 0
-	superviseAI(context.Background(), false, func() aiAttempt { calls++; return failed }, func(context.Context, time.Duration) bool { return true })
+	superviseAI(context.Background(), false, func() aiAttempt { calls++; return failed }, func(_ context.Context, d time.Duration) bool {
+		if d != 2*time.Second {
+			t.Fatal("standalone retry interval changed", d)
+		}
+		return true
+	})
 	if calls != 100 {
 		t.Fatal(calls)
 	}

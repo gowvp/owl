@@ -54,20 +54,27 @@ func findOptionalPython(goos string, lookPath func(string) (string, error)) stri
 
 type aiAttempt struct {
 	started bool
-	elapsed time.Duration
 	err     error
 }
 
-// The standalone server retains the old retry policy. Desktop installations
-// tolerate missing dependencies: a failure to launch should never be retried,
-// and three successive exits before 15 seconds stop the optional AI worker.
+const (
+	desktopAIMaxAttempts = 6
+	desktopAIRetryDelay  = 10 * time.Second
+)
+
+// The standalone server retains the original retry policy. Desktop AI
+// is optional: at most six launches per run, separated by 10 seconds.
+// Missing interpreters or failures to create a process stop immediately.
 func superviseAI(ctx context.Context, optional bool, run func() aiAttempt, wait func(context.Context, time.Duration) bool) {
-	rapidFailures := 0
-	for range 100 {
+	maxAttempts, delay := 100, 2*time.Second
+	if optional {
+		maxAttempts, delay = desktopAIMaxAttempts, desktopAIRetryDelay
+	}
+	for i := 1; i <= maxAttempts; i++ {
 		if ctx.Err() != nil {
 			return
 		}
-		slog.Info("ai 启动中...")
+		slog.Info("ai 启动中...", "attempt", i, "max_attempts", maxAttempts)
 		attempt := run()
 		if ctx.Err() != nil {
 			return
@@ -77,21 +84,14 @@ func superviseAI(ctx context.Context, optional bool, run func() aiAttempt, wait 
 		} else {
 			slog.Info("ai 进程退出")
 		}
-		delay := 2 * time.Second
 		if optional {
 			if !attempt.started {
 				slog.Warn("AI 进程无法启动，已停止本次桌面 AI 服务；Owl 继续运行")
 				return
 			}
-			if attempt.elapsed < 15*time.Second {
-				rapidFailures++
-				if rapidFailures >= 3 {
-					slog.Warn("AI 连续启动失败，停止自动重试；Owl 继续运行，请检查 ai-python.log", "attempts", rapidFailures)
-					return
-				}
-				delay *= time.Duration(1 << (rapidFailures - 1))
-			} else {
-				rapidFailures = 0
+			if i == maxAttempts {
+				slog.Warn("AI 已达到启动次数上限，停止自动重试；Owl 继续运行，请检查 ai-python.log", "attempts", i)
+				return
 			}
 		}
 		if !wait(ctx, delay) {
@@ -154,11 +154,10 @@ func setupAIClient(ctx context.Context, callback string, debug bool, workDir str
 			cmd.Stdout, cmd.Stderr = f, f
 			cmd.Env = append(cmd.Env, "PYTHONUNBUFFERED=1")
 		}
-		start := time.Now()
 		if err := cmd.Start(); err != nil {
 			return aiAttempt{err: err}
 		}
 		err := cmd.Wait()
-		return aiAttempt{started: true, elapsed: time.Since(start), err: err}
+		return aiAttempt{started: true, err: err}
 	}, waitAI)
 }

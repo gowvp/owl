@@ -71,7 +71,7 @@ ZLM 自身退出时主进程仍在的情况下会重启（例如 Owl 修改 RTC 
 不要独立运行打包内的 MediaServer。
 
 Python AI 源码随包分发，不强制安装模型或 Python 依赖；未安装 Python、依赖缺失或 AI 服务启动失败
-不会阻止 Owl 主服务启动。桌面模式找不到真实 Python 时直接跳过，启动命令失败不重试，连续三次快速退出后停止重试。Windows 后台 Python、ZLM、FFmpeg/FFprobe 子进程不创建控制台窗口；Python 启动异常和导入错误写入 `configs/logs/ai-python.log`（保留最近一次运行）。可在 `config.toml` 中设置 `[Server.AI] Disabled = true` 禁用。
+不会阻止 Owl 主服务启动。桌面模式找不到真实 Python 时直接跳过，启动命令失败不重试，每次退出后等待 10 秒，最多启动 6 次（包括首次），达到上限后停止重试。Windows 后台 Python、ZLM、FFmpeg/FFprobe 子进程不创建控制台窗口；Python 启动异常和导入错误写入 `configs/logs/ai-python.log`（保留最近一次运行）。可在 `config.toml` 中设置 `[Server.AI] Disabled = true` 禁用。
 需要 FFmpeg 的按需 H.265 转码预览和录像功能，请将 FFmpeg 安装到 PATH（可在配置中指定 PreviewFFmpeg）。
 
 

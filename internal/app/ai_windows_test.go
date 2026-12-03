@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +23,9 @@ func TestOptionalAIWindowsFailure(t *testing.T) {
 	}
 	dir := t.TempDir()
 	script := `import ctypes
+import time
 with open("attempts.txt", "a", encoding="utf-8") as f:
-    f.write(str(ctypes.windll.kernel32.GetConsoleWindow()) + "\n")
+    f.write(f"{time.monotonic_ns()} {ctypes.windll.kernel32.GetConsoleWindow()}\n")
 print("fixture AI started, console-cp=", ctypes.windll.kernel32.GetConsoleCP(), flush=True)
 raise ModuleNotFoundError("fixture: missing AI dependency")
 `
@@ -31,7 +33,7 @@ raise ModuleNotFoundError("fixture: missing AI dependency")
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(dir, "logs", "ai-python.log")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	setupAIClient(ctx, "", false, dir, true, logPath)
 	if ctx.Err() != nil {
@@ -41,12 +43,33 @@ raise ModuleNotFoundError("fixture: missing AI dependency")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(strings.ReplaceAll(string(attempts), "\r\n", "\n")) != "0\n0\n0" {
-		t.Fatalf("expected three attempts without a console, got %q", attempts)
+	// A real Python process records each start using Windows' monotonic clock.
+	lines := strings.Split(strings.TrimSpace(string(attempts)), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("expected six attempts, got %d: %q", len(lines), attempts)
+	}
+	var previous int64
+	for i, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || fields[1] != "0" {
+			t.Fatalf("attempt %d created a console window: %q", i+1, line)
+		}
+		stamp, err := strconv.ParseInt(fields[0], 10, 64)
+		if err != nil {
+			t.Fatalf("invalid monotonic timestamp: %v", err)
+		}
+		if i > 0 {
+			interval := time.Duration(stamp - previous)
+			if interval < 10*time.Second {
+				t.Fatalf("attempts %d and %d only %v apart", i, i+1, interval)
+			}
+			t.Logf("Windows Python retries %d -> %d: %v", i, i+1, interval)
+		}
+		previous = stamp
 	}
 	output, err := os.ReadFile(logPath)
 	if err != nil || !strings.Contains(string(output), "ModuleNotFoundError: fixture: missing AI dependency") {
 		t.Fatalf("missing Python diagnosis: %v: %s", err, output)
 	}
-	t.Log("Real Windows Python: 3 startup failures, no console HWND; traceback retained in ai-python.log")
+	t.Log("Real Windows Python: 6 startup failures, retry intervals >=10s, no console HWND; traceback retained in ai-python.log")
 }
