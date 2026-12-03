@@ -2,6 +2,8 @@
 import struct
 import os
 import hashlib
+import json
+import plistlib
 import zipfile
 import unittest
 from types import SimpleNamespace
@@ -138,6 +140,62 @@ class PlayerBundleTests(unittest.TestCase):
                 with patch.object(build, "run", side_effect=fetch):
                     build.copy_licenses(dest, {"commit": "deadbeef"})
             self.assertEqual(len(list(dest.iterdir())), 5)
+
+    def test_distribution_docs_moved_into_manifest(self):
+        files = {"README.md": "readme", "LICENSE": "root notice",
+                 "analysis/REAME.md": "typo readme",
+                 "player/licenses/SDL2/LICENSE": "SDL notice",
+                 "player/licenses/libmpv/manifest.txt": "build manifest",
+                 "www/assets/LICENSE.txt": "web notice",
+                 "www/index.html": "<html></html>",
+                 "zlm/MediaServer": "runtime"}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "package"
+            package.mkdir()
+            for name, data in files.items():
+                path = package / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(data, encoding="utf-8")
+
+            def notices(dest, source):
+                dest.mkdir()
+                (dest / "upstream.txt").write_text("upstream notice", encoding="utf-8")
+
+            with patch.object(build, "copy_licenses", side_effect=notices):
+                build.write_sources_manifest(package, package, root, {}, {}, {})
+            names = {p.relative_to(package).as_posix() for p in package.rglob("*") if p.is_file()}
+            self.assertEqual(names, {"sources.json", "www/index.html", "zlm/MediaServer"})
+            data = json.loads((package / "sources.json").read_text(encoding="utf-8"))
+            bundled = data["third_party_notices"]["bundled"]
+            self.assertEqual(bundled["LICENSE"], "root notice")
+            self.assertEqual(bundled["player/licenses/SDL2/LICENSE"], "SDL notice")
+            self.assertEqual(bundled["player/licenses/libmpv/manifest.txt"], "build manifest")
+            self.assertEqual(bundled["www/assets/LICENSE.txt"], "web notice")
+            self.assertEqual(data["third_party_notices"]["upstream"]["upstream.txt"], "upstream notice")
+            self.assertTrue(data["third_party_notices"]["owl"])
+
+    def test_create_macos_icon(self):
+        from PIL import Image
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            www = root / "www"
+            logo = www / "assets" / "imgs"
+            logo.mkdir(parents=True)
+            # Exercise fallback favicon and high-resolution upstream artwork.
+            Image.new("RGBA", (64, 64), "red").save(www / "favicon.ico")
+            Image.new("RGBA", (256, 256), "blue").save(logo / "logo.avif")
+            build.create_icons(www, root, "darwin")
+            with Image.open(root / "icon.png") as png:
+                self.assertEqual(png.size, (64, 64))
+            with Image.open(root / "owl.icns") as icns:
+                self.assertEqual(icns.format, "ICNS")
+                self.assertEqual(icns.size, (1024, 1024))
+                self.assertGreater(icns.convert("RGB").getpixel((512, 512))[2], 240)
+            with (build.ROOT / "desktop" / "Info.plist").open("rb") as f:
+                plist = plistlib.load(f)
+            self.assertEqual(plist["CFBundleName"], "owl")
+            self.assertEqual(plist["CFBundleIconFile"], "owl.icns")
 
 
 if __name__ == "__main__":

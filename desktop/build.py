@@ -514,11 +514,102 @@ def git(*args, default="dev"):
         return default
 
 
+def create_icons(www, assets, goos):
+    from PIL import Image, ImageOps
+
+    with Image.open(www / "favicon.ico") as ico:
+        ico.convert("RGBA").save(assets / "icon.png", format="PNG")
+    if goos == "darwin":
+        # The upstream owl logo is higher resolution than favicon.ico.
+        logo = www / "assets" / "imgs" / "logo.avif"
+        with Image.open(logo if logo.is_file() else www / "favicon.ico") as original:
+            artwork = ImageOps.contain(original.convert("RGBA"), (1024, 1024),
+                                       Image.Resampling.LANCZOS)
+            canvas = Image.new("RGBA", (1024, 1024))
+            canvas.alpha_composite(artwork, ((1024 - artwork.width) // 2,
+                                             (1024 - artwork.height) // 2))
+            canvas.save(assets / "owl.icns", format="ICNS")
+
+
+def is_package_doc(path):
+    return path.name.casefold().split(".", 1)[0] in ("readme", "reame", "license", "licenses")
+
+
+def assert_clean_package(package_dir):
+    for path in package_dir.rglob("*"):
+        if is_package_doc(path):
+            raise ValueError(f"Unexpected documentation in package: {path}")
+
+
+def strip_package_docs(package_dir):
+    """Keep the distribution clean, collecting required notices before removal."""
+    notices = {}
+    for path in sorted(package_dir.rglob("*"), key=lambda p: len(p.parts)):
+        if not path.exists():
+            continue
+        kind = path.name.casefold().split(".", 1)[0]
+        if not is_package_doc(path):
+            continue
+        if kind in ("license", "licenses"):
+            files = (p for p in path.rglob("*") if p.is_file()) if path.is_dir() else (path,)
+            for item in files:
+                notices[item.relative_to(package_dir).as_posix()] = item.read_text(
+                    encoding="utf-8", errors="replace")
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    return notices
+
+
+def write_sources_manifest(assets, package_dir, tmp, web_source, zlm_source, player_source):
+    # Keep the license texts (including the original project license and
+    # prebuilt runtime notices) in the existing manifest, not separate files.
+    license_stage = tmp / "notices"
+    copy_licenses(license_stage, zlm_source)
+    notices = {
+        "owl": (ROOT / "LICENSE").read_text(encoding="utf-8"),
+        "upstream": {p.name: p.read_text(encoding="utf-8") for p in sorted(license_stage.iterdir())},
+        "bundled": strip_package_docs(package_dir),
+    }
+    (assets / "sources.json").write_text(json.dumps({
+        "web": web_source, "zlm": zlm_source, "native_player": player_source,
+        "third_party_notices": notices,
+    }, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def create_macos_dmg(package_dir, dest, tmp):
+    """Create a standard drag-to-Applications disk image using native macOS."""
+    (package_dir / "Applications").symlink_to("/Applications", target_is_directory=True)
+    run("hdiutil", "create", "-ov", "-volname", "owl", "-fs", "HFS+",
+        "-srcfolder", str(package_dir), "-format", "UDZO",
+        "-imagekey", "zlib-level=9", str(dest))
+    run("hdiutil", "verify", str(dest))
+    mount = tmp / "dmg-mount"
+    mount.mkdir()
+    run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", str(mount), str(dest))
+    try:
+        app = mount / "owl.app"
+        if not (app / "Contents/MacOS/Owl").is_file():
+            raise ValueError("DMG missing owl.app executable")
+        if not (app / "Contents/Resources/owl.icns").is_file():
+            raise ValueError("DMG missing the macOS application icon")
+        shortcut = mount / "Applications"
+        if not shortcut.is_symlink() or os.readlink(shortcut) != "/Applications":
+            raise ValueError("DMG missing Applications shortcut")
+        assert_clean_package(app)
+        run("codesign", "--verify", "--deep", "--strict", str(app))
+    finally:
+        run("hdiutil", "detach", str(mount))
+
+
 def package(args):
     target = args.goos, args.goarch
     if target not in TARGETS:
         raise ValueError(f"unsupported {target}")
     goos, arch = target
+    if goos == "darwin" and platform.system() != "Darwin":
+        raise ValueError("macOS DMG packaging requires a macOS build host (hdiutil); use the macOS release runner")
     output = ROOT / "build" / "desktop"
     output.mkdir(parents=True, exist_ok=True)
     name = f"owl-desktop-{goos}-{arch}"
@@ -529,16 +620,14 @@ def package(args):
         package_dir.mkdir()
         assets = binary_dir = package_dir
         if goos == "darwin":
-            contents = package_dir / "Owl.app" / "Contents"
+            contents = package_dir / "owl.app" / "Contents"
             assets, binary_dir = contents / "Resources", contents / "MacOS"
             assets.mkdir(parents=True)
             binary_dir.mkdir()
             shutil.copy2(ROOT / "desktop" / "Info.plist", contents / "Info.plist")
         web_source = download_web_frontend(args, tmp, assets)
         www = assets / "www"
-        from PIL import Image
-        with Image.open(www / "favicon.ico") as ico:
-            ico.save(assets / "icon.png", format="PNG")
+        create_icons(www, assets, goos)
         player_source = copy_player_runtime(args, tmp, assets, goos, arch)
 
         archive = tmp / "zlm.archive"
@@ -563,10 +652,8 @@ def package(args):
             zlm_source["msvc_runtime"] = runtime_source
         shutil.copytree(ROOT / "analysis", assets / "analysis",
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pt", "*.onnx", ".venv", "*.log"))
-        (assets / "sources.json").write_text(json.dumps({"web": web_source, "zlm": zlm_source, "native_player": player_source}, indent=2), encoding="utf-8")
-        shutil.copy2(ROOT / "LICENSE", package_dir / "LICENSE")
-        copy_licenses(package_dir / "licenses", zlm_source)
-        shutil.copy2(ROOT / "desktop" / "README.md", package_dir / "README.md")
+        write_sources_manifest(assets, package_dir, tmp, web_source, zlm_source, player_source)
+        assert_clean_package(package_dir)
 
         exe = binary_dir / ("Owl.exe" if goos == "windows" else "Owl")
         env = os.environ | {"GOOS": goos, "GOARCH": arch, "CGO_ENABLED": "0"}
@@ -586,8 +673,8 @@ def package(args):
             ldflags += ["-H", "windowsgui"]
         run("go", "build", "-trimpath", "-tags", ",".join(tags), "-ldflags", " ".join(ldflags),
             "-o", str(exe), "./cmd/desktop", env=env, cwd=ROOT)
-        if goos == "darwin" and target == host_target():
-            run("codesign", "--force", "--deep", "--sign", "-", str(package_dir / "Owl.app"))
+        if goos == "darwin":
+            run("codesign", "--force", "--deep", "--sign", "-", str(package_dir / "owl.app"))
         if args.smoke_test:
             if target != host_target():
                 raise ValueError("--smoke-test requires a native target")
@@ -610,8 +697,11 @@ def package(args):
                 for path in package_dir.rglob("*"):
                     if path.is_file():
                         z.write(path, path.relative_to(tmp))
+        elif goos == "darwin":
+            dest = output / (name + ".dmg")
+            create_macos_dmg(package_dir, dest, tmp)
         else:
-            # Preserve executable permissions for both Linux and macOS.
+            # Preserve executable permissions on Linux.
             dest = output / (name + ".tar.gz")
             with tarfile.open(dest, "w:gz") as t:
                 t.add(package_dir, arcname=name)
