@@ -48,7 +48,7 @@ macOS 打开 `owl-desktop-darwin-arm64.dmg`，将 `owl.app` 拖至 Applications 
 
 所有自动下载都校验 GitHub 提供的 SHA256，打包会检查 ZLM 二进制架构和第三方静态依赖（仅允许系统基础库及微软 VC 运行库）；不会打包 ZLM 的第三方动态库，也绝不编译 ZLM 源码。Windows 官方 ZLM 的 VC14 C++ 运行库由构建机 Visual Studio 的 x64 Redistributable CRT 目录提取所需 DLL 并随包分发，用户无需安装 VC 运行库；其他构建机可通过 `OWL_MSVC_REDIST_DIR` 指定官方 x64 CRT 目录。原生构建会执行 `MediaServer -v`
 确认依赖可加载；发布 CI 还会启动临时 Owl 与 ZLM 实例检查 `/health`、`/web/`，并验证父进程强制退出后的子进程清理。构建日志记录实际下载来源。必要的授权声明嵌入可执行文件，执行 `owl --notices` 查看，或 `owl.exe --notices notices.txt` 导出；发行包不再单独包含 README、LICENSE、licenses 目录或 sources.json。Windows 图标嵌入 PE 资源，托盘图标嵌入可执行文件，不另设 icon.png。不会提交 ZLM 二进制。发布工作流自动构建四种架构，
-可在 Actions 手动触发构建，选择 `macos` 仅重建 macOS，或选择 `windows-macos` 仅重建这两个平台，填写已有 Release 标签可补齐失败的发行包（不修改 Git 标签）；可选仓库 secret `ZLM_ARTIFACT_TOKEN` 用于直接取得官方二进制。
+可在 Actions 手动触发构建，选择 `macos` 仅重建 macOS，选择 `windows` 仅重建 Windows，或选择 `windows-macos` 仅重建这两个平台，填写已有 Release 标签可补齐失败的发行包（不修改 Git 标签）；可选仓库 secret `ZLM_ARTIFACT_TOKEN` 用于直接取得官方二进制。
 
 ## 数据目录与运行
 

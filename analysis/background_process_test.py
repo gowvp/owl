@@ -25,8 +25,9 @@ class BackgroundProcessTest(unittest.TestCase):
                 timeout=10,
                 **_background_process_kwargs(),
             )
-            self.assertEqual(output.strip(), b"0 0")
-            print("Python background child: console-cp=0 console-window=0")
+            code_page, window = output.strip().split()
+            self.assertEqual(window, b"0")
+            print(f"Python background child: console-cp={code_page.decode()} console-window=0")
         else:
             self.assertEqual(_background_process_kwargs(), {})
 

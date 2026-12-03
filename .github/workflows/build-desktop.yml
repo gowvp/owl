@@ -8,6 +8,7 @@ on:
         type: choice
         options:
           - all
+          - windows
           - windows-macos
           - macos
         default: all
@@ -29,6 +30,8 @@ jobs:
         include: >-
           ${{ fromJSON(inputs.targets == 'macos' &&
           '[{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]' ||
+          inputs.targets == 'windows' &&
+          '[{"runner":"windows-2022","goos":"windows","goarch":"amd64"}]' ||
           inputs.targets == 'windows-macos' &&
           '[{"runner":"windows-2022","goos":"windows","goarch":"amd64"},{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]' ||
           '[{"runner":"windows-2022","goos":"windows","goarch":"amd64"},{"runner":"ubuntu-24.04","goos":"linux","goarch":"amd64"},{"runner":"ubuntu-24.04-arm","goos":"linux","goarch":"arm64"},{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]') }}
@@ -57,11 +60,13 @@ jobs:
         if: matrix.goos == 'linux'
         run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
       - name: Test desktop configuration, update and parent-crash cleanup
+        shell: bash
         run: |
           go test -tags desktop ./desktop/... ./internal/conf ./internal/app ./internal/bgproc
           go test -tags desktop ./internal/web/api -run '^TestDesktopUpgradeAdminOnly$'
       - name: Verify real Windows background processes have no console
         if: matrix.goos == 'windows'
+        shell: bash
         env:
           OWL_REQUIRE_WINDOWS_AI_TEST: "1"
         run: |

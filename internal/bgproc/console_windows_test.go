@@ -31,7 +31,9 @@ func TestBackgroundWindowsConsole(t *testing.T) {
 		window, _, _ := kernel.NewProc("GetConsoleWindow").Call()
 		cp, _, _ := kernel.NewProc("GetConsoleCP").Call()
 		fmt.Printf("console-window=%d console-cp=%d\n", window, cp)
-		if window != 0 || cp != 0 {
+		// CREATE_NO_WINDOW can still provide a console code page without
+		// allocating a console HWND. The visible-window regression is about HWND.
+		if window != 0 {
 			os.Exit(3)
 		}
 		os.Exit(0)
@@ -41,7 +43,7 @@ func TestBackgroundWindowsConsole(t *testing.T) {
 	cmd := CommandContext(ctx, os.Args[0], "-test.run=^TestBackgroundWindowsConsole$")
 	cmd.Env = append(os.Environ(), "OWL_TEST_CONSOLE_CHILD=1")
 	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "console-window=0 console-cp=0") {
+	if err != nil || !strings.Contains(string(out), "console-window=0 console-cp=") {
 		t.Fatalf("background child had a console: %v: %s", err, out)
 	}
 	t.Logf("Real Windows subprocess: %s", out)

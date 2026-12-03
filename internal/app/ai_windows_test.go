@@ -12,7 +12,7 @@ import (
 
 // The Windows Actions runner has a real Python interpreter. Simulate the
 // common dependency-import failure in a disposable analysis directory and
-// verify each invocation runs without an attached console.
+// verify each invocation runs without a console window.
 func TestOptionalAIWindowsFailure(t *testing.T) {
 	if findOptionalPython("windows", exec.LookPath) == "" {
 		if os.Getenv("OWL_REQUIRE_WINDOWS_AI_TEST") == "1" {
@@ -23,8 +23,8 @@ func TestOptionalAIWindowsFailure(t *testing.T) {
 	dir := t.TempDir()
 	script := `import ctypes
 with open("attempts.txt", "a", encoding="utf-8") as f:
-    f.write(str(ctypes.windll.kernel32.GetConsoleCP()) + "," + str(ctypes.windll.kernel32.GetConsoleWindow()) + "\n")
-print("fixture AI started", flush=True)
+    f.write(str(ctypes.windll.kernel32.GetConsoleWindow()) + "\n")
+print("fixture AI started, console-cp=", ctypes.windll.kernel32.GetConsoleCP(), flush=True)
 raise ModuleNotFoundError("fixture: missing AI dependency")
 `
 	if err := os.WriteFile(filepath.Join(dir, "main.py"), []byte(script), 0600); err != nil {
@@ -41,12 +41,12 @@ raise ModuleNotFoundError("fixture: missing AI dependency")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(strings.ReplaceAll(string(attempts), "\r\n", "\n")) != "0,0\n0,0\n0,0" {
+	if strings.TrimSpace(strings.ReplaceAll(string(attempts), "\r\n", "\n")) != "0\n0\n0" {
 		t.Fatalf("expected three attempts without a console, got %q", attempts)
 	}
 	output, err := os.ReadFile(logPath)
 	if err != nil || !strings.Contains(string(output), "ModuleNotFoundError: fixture: missing AI dependency") {
 		t.Fatalf("missing Python diagnosis: %v: %s", err, output)
 	}
-	t.Log("Real Windows Python: 3 startup failures, no attached console; traceback retained in ai-python.log")
+	t.Log("Real Windows Python: 3 startup failures, no console HWND; traceback retained in ai-python.log")
 }
