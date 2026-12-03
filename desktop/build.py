@@ -693,6 +693,7 @@ def probe_inline_player(exe, player_dir, tmp, env):
                 pass
 
         worker = threading.Thread(target=read_frame, daemon=True)
+        passed = False
         try:
             proc.stdin.write((json.dumps({"url": str(fixture), "protocol": "FLV", "width": 320}) + "\n").encode())
             proc.stdin.flush()
@@ -700,9 +701,13 @@ def probe_inline_player(exe, player_dir, tmp, env):
             error = result.get(timeout=12)
             if error is not None:
                 raise error
+            passed = True
             print("Verified embedded native playback: 320x180 RGBA pixels, no external window")
         finally:
-            proc.stdin.close()
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -711,6 +716,10 @@ def probe_inline_player(exe, player_dir, tmp, env):
             if worker.is_alive():
                 worker.join(timeout=2)
             proc.stdout.close()
+            if not passed:
+                log.flush()
+                print(f"Inline player exit code: {proc.returncode}", file=sys.stderr)
+                print((tmp / "frame-probe.log").read_text(encoding="utf-8", errors="replace"), file=sys.stderr)
 
 
 def package(args):

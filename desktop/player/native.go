@@ -286,7 +286,9 @@ func renderFrames(dir string, req Request, lost <-chan struct{}, controls <-chan
 	}
 	defer m.renderFree(render)
 	var dirty atomic.Bool
-	callback := purego.NewCallback(func(_ uintptr) { dirty.Store(true) })
+	// The Windows callback trampoline requires one uintptr-sized return
+	// value even for a C void callback. The C caller ignores that register.
+	callback := purego.NewCallback(func(_ uintptr) uintptr { dirty.Store(true); return 0 })
 	m.renderSetUpdateCallback(render, callback, 0)
 	defer m.renderSetUpdateCallback(render, 0, 0)
 	defer func() { _ = m.cmd(handle, "stop") }()
