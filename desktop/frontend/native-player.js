@@ -1,7 +1,7 @@
 // Runs inside the trusted desktop WebView only. Keep www.zip untouched:
 // observe the public play API, then augment its existing protocol buttons.
 const bridge = window.owlNativePlayer;
-const protocols = new Map([["WS-FLV", "ws-flv"], ["FLV", "flv"], ["HLS", "hls"], ["RTSP", "rtsp"], ["RTMP", "rtmp"]]);
+const protocols = new Map([["WS-FLV", "ws-flv"], ["FLV", "flv"], ["RTSP", "rtsp"], ["RTMP", "rtmp"]]);
 const streams = new Map();
 const addresses = ["webrtc", "flv", "ws-flv", "hls", "rtsp", "rtmp"];
 const pending = new WeakMap();
@@ -99,6 +99,7 @@ button[data-owl-native-selected] { background:#1d1d1f !important; color:#fff !im
 .owl-inline-player:hover .owl-inline-controls, .owl-inline-player:focus-within .owl-inline-controls { opacity:1; }
 .owl-inline-controls button { border:0; border-radius:5px; background:#ffffff25; color:#fff; font:inherit; font-size:12px; padding:6px 10px; cursor:pointer; }
 .owl-inline-controls button:hover { background:#ffffff45; }
+.owl-inline-player.owl-inline-expanded { position:fixed; inset:0; width:100vw; height:100vh; z-index:2147483646; border-radius:0; }
 .owl-inline-player:fullscreen { width:100vw; height:100vh; border-radius:0; }
 `;
 
@@ -276,21 +277,15 @@ function start(button, context, url) {
   const status=document.createElement("div");
   status.className="owl-inline-status";
   status.setAttribute("role","status");
-  status.textContent="正在连接原生播放器…";
+  status.textContent="加载中";
   const bar=document.createElement("div");
   bar.className="owl-inline-controls";
+  bar.setAttribute("data-vaul-no-drag","");
+  // The surrounding drawer handles pointer gestures. Keep player controls
+  // out of that handler so clicks and range dragging reach their own targets.
+  for(const type of ["pointerdown","pointerup","touchstart","touchend","dblclick"])
+    bar.addEventListener(type,event=>event.stopPropagation());
   Object.assign(session,{overlay,canvas,status});
-  const toggle=async (key,button) => {
-    if(!session.ready) return;
-    const next=key==="pause"?!session.paused:!session.mutedNative;
-    try {
-      await bridge.control(session.id,key,next);
-      if(key==="pause"){session.paused=next;button.textContent=next?"继续":"暂停";}
-      else{session.mutedNative=next;button.textContent=next?"取消静音":"静音";}
-    } catch(error){failure(session,error);}
-  };
-  const pause=createControl(session,bar,"暂停",button=>toggle("pause",button));
-  const mute=createControl(session,bar,"静音",button=>toggle("mute",button));
   const volumeLabel=document.createElement("label");
   volumeLabel.style.cssText="display:flex;align-items:center;gap:6px;font-size:12px;color:white";
   volumeLabel.textContent="音量";
@@ -305,21 +300,36 @@ function start(button, context, url) {
     if(session.ready) void bridge.control(session.id,"volume",session.volume).catch(error=>failure(session,error));
   };
   volumeLabel.append(volume,volumeValue);bar.append(volumeLabel);
+  const fullButton=createControl(session,bar,"全屏",fullscreen);
   async function fullscreen() {
+    if(document.fullscreenElement===overlay) {
+      await document.exitFullscreen();
+      fullButton.textContent="全屏";
+      return;
+    }
+    if(overlay.classList.contains("owl-inline-expanded")) {
+      overlay.classList.remove("owl-inline-expanded");
+      fullButton.textContent="全屏";
+      return;
+    }
     try {
-      if(document.fullscreenElement===overlay) await document.exitFullscreen();
-      else await overlay.requestFullscreen();
-    } catch(_) {}
+      if(!overlay.requestFullscreen) throw new Error("Fullscreen API unavailable");
+      await overlay.requestFullscreen();
+    } catch(_) {
+      overlay.classList.add("owl-inline-expanded");
+    }
+    fullButton.textContent="退出全屏";
   }
-  createControl(session,bar,"全屏",fullscreen);
-  createControl(session,bar,"返回",()=>finish(session));
+  overlay.addEventListener("fullscreenchange",()=>{
+    if(!document.fullscreenElement)fullButton.textContent="全屏";
+  });
   overlay.addEventListener("keydown",event=>{
-    if (event.key === " " || event.key.toLowerCase() === "m" || event.key.toLowerCase() === "f" || event.key === "Escape") {
+    if(event.target instanceof HTMLInputElement) return;
+    if(event.key.toLowerCase()==="f") {
+      event.preventDefault();event.stopPropagation();void fullscreen();
+    } else if(event.key==="Escape" && overlay.classList.contains("owl-inline-expanded")) {
       event.preventDefault();event.stopPropagation();
-      if(event.key===" ") void toggle("pause",pause);
-      else if(event.key.toLowerCase()==="m")void toggle("mute",mute);
-      else if(event.key.toLowerCase()==="f")void fullscreen();
-      else finish(session);
+      overlay.classList.remove("owl-inline-expanded");fullButton.textContent="全屏";
     }
   });
   overlay.addEventListener("dblclick",()=>void fullscreen());
@@ -356,7 +366,7 @@ function selectDefaultProtocol() {
     if (button.disabled && item["ws-flv"]) continue;
     defaultSelection.set(dialog, item);
     if (item["ws-flv"] && !button.disabled) start(button, context, item["ws-flv"]);
-    // Missing WS-FLV leaves upstream WebRTC usable; manual FLV/HLS are available.
+    // Missing WS-FLV leaves upstream WebRTC usable; manual FLV is available; HLS remains an upstream copy action.
   }
 }
 // The controlled input's value is a property, not necessarily a DOM mutation.
