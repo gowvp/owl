@@ -30,6 +30,9 @@ import (
 //go:embed frontend/native-player.js
 var nativePlayerAdapter string
 
+//go:embed frontend/ptz.js
+var nativePTZAdapter string
+
 //go:embed frontend/macos-titlebar.css
 var macTitleBarCSS string
 
@@ -221,7 +224,7 @@ func (b *PlayerBridge) JavaScript(macTitleBarHeight int) string {
   }), configurable:false});
   %s
   %s
-})();`, origin, token, endpoint, titleBar, nativePlayerAdapter)
+})();`, origin, token, endpoint, titleBar, nativePlayerAdapter+"\n"+nativePTZAdapter)
 }
 
 var playerID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)

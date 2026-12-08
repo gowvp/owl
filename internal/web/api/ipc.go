@@ -174,9 +174,11 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.POST("/:id/ai/enable", web.WrapH(api.enableAI))        // 启用 AI 检测
 		group.POST("/:id/ai/disable", web.WrapH(api.disableAI))      // 禁用 AI 检测
 		group.POST("/:id/record_mode", web.WrapH(api.setRecordMode)) // 设置录像模式
-		group.POST("/:id/ptz/control", web.WrapH(api.ptzControl))    // 云台控制（所有协议）
-		group.POST("/:id/stop", web.WrapH(api.stopPlay))             // 停止播放（所有协议）
-		group.GET("/:id/media_info", web.WrapH(api.getMediaInfo))    // 获取流详细信息（音视频编码等）
+		group.POST("/:id/ptz/advanced", web.WrapH(api.extendedPTZ))
+		group.GET("/:id/ptz/presets", web.WrapH(api.queryPresets))
+		group.POST("/:id/ptz/control", web.WrapH(api.ptzControl)) // 云台控制（所有协议）
+		group.POST("/:id/stop", web.WrapH(api.stopPlay))          // 停止播放（所有协议）
+		group.GET("/:id/media_info", web.WrapH(api.getMediaInfo)) // 获取流详细信息（音视频编码等）
 	}
 }
 

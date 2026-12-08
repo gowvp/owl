@@ -22,16 +22,17 @@ function isPlayRequest(method, url) {
   } catch (_) { return false; }
 }
 
-function remember(payload) {
+function remember(payload, requestURL) {
+  const channel = new URL(requestURL,location.href).pathname.match(/channels\/([^/]+)\/play/)[1];
   // Axios returns the response body's items directly; tolerate a wrapped body.
   const items = payload?.items ?? payload?.data?.items;
   if (!Array.isArray(items)) return;
   for (const row of items) {
     if (!row || typeof row !== "object") continue;
-    const item = {};
+    const item = {_channel:decodeURIComponent(channel)};
     for (const key of addresses)
       if (typeof row[key] === "string" && row[key]) item[key] = row[key];
-    for (const url of Object.values(item)) streams.set(url, item);
+    for (const key of addresses) if(item[key]) streams.set(item[key], item);
   }
   // Match the current visible play link rather than the last response (which
   // could be a different channel arriving out of order).
@@ -48,7 +49,7 @@ XMLHttpRequest.prototype.open = function(method, url, ...args) {
     this.addEventListener("load", () => {
       if (pending.get(this) !== marker || this.status < 200 || this.status >= 300) return;
       try {
-        remember(this.responseType === "json" ? this.response : JSON.parse(this.responseText));
+        remember(this.responseType === "json" ? this.response : JSON.parse(this.responseText), url);
       } catch (_) {}
     }, {once: true});
   }
@@ -60,7 +61,7 @@ window.fetch = function(input, init) {
   const promise = originalFetch.call(this, input, init);
   if (isPlayRequest(init?.method ?? input?.method ?? "GET", input?.url ?? input)) {
     return promise.then(response => {
-      if (response.ok) response.clone().json().then(remember).catch(() => {});
+      if (response.ok) response.clone().json().then(data=>remember(data,input?.url ?? input)).catch(() => {});
       return response;
     });
   }
