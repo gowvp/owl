@@ -1,0 +1,148 @@
+package gbs
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/gowvp/owl/internal/core/ipc"
+	"github.com/gowvp/owl/internal/core/sms"
+	"github.com/gowvp/owl/pkg/zlm"
+)
+
+// 下载任务状态
+const (
+	DownloadStateStreaming = "streaming" // INVITE 已建立，录制进行中
+	DownloadStateCompleted = "completed" // 设备 BYE 结束，ZLM 归档文件
+	DownloadStateStopped   = "stopped"   // 平台主动停止
+	DownloadStateFailed    = "failed"    // INVITE 或启动录制失败
+)
+
+// DownloadTask 设备录像下载任务（内存态，进程重启即清空）
+type DownloadTask struct {
+	DeviceID  string `json:"device_id"`
+	ChannelID string `json:"channel_id"`
+	StartTime int64  `json:"start_time"` // 录像起始时间，Unix 秒
+	EndTime   int64  `json:"end_time"`   // 录像结束时间，Unix 秒
+	State     string `json:"state"`
+	// FileDir ZLM 侧预期归档目录（相对录制目录），具体文件名由 ZLM 生成
+	FileDir   string `json:"file_dir"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+// DownloadInput 下载请求参数
+type DownloadInput struct {
+	Channel    *ipc.Channel
+	SMS        *sms.MediaServer
+	StreamMode int8
+	StartTime  int64 // 录像起始时间，Unix 秒
+	EndTime    int64 // 录像结束时间，Unix 秒
+}
+
+func downloadTaskKey(deviceID, channelID string) string {
+	return deviceID + ":" + channelID
+}
+
+// Download 发起设备录像下载：
+// 复用实时播放链路建立流（T=2 → SDP s=Download，SSRC 类型 1=历史流），
+// INVITE 成功后对 ZLM 启动 mp4 录制；设备尽速推文件，BYE 结束后
+// handleBYE 标记任务 completed，ZLM 随即归档文件到录制目录。
+// 停止复用 StopPlay（同一 streams key，BYE 逻辑通用）。
+func (g *GB28181API) Download(in *DownloadInput) error {
+	if in.EndTime <= in.StartTime {
+		return ErrRecordRangeInvalid
+	}
+	key := downloadTaskKey(in.Channel.DeviceID, in.Channel.ChannelID)
+
+	// 清理旧任务（若有）：新下载会先停掉旧流，旧任务标记为 stopped
+	g.markDownloadTask(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateStopped)
+
+	// 复用播放流程建立流（T=2 → SDP s=Download）
+	if err := g.Play(&PlayInput{
+		Channel:    in.Channel,
+		SMS:        in.SMS,
+		StreamMode: in.StreamMode,
+		T:          2,
+		StartTime:  in.StartTime,
+		EndTime:    in.EndTime,
+	}); err != nil {
+		g.downloads.Store(key, &DownloadTask{
+			DeviceID:  in.Channel.DeviceID,
+			ChannelID: in.Channel.ChannelID,
+			StartTime: in.StartTime,
+			EndTime:   in.EndTime,
+			State:     DownloadStateFailed,
+			CreatedAt: time.Now().Unix(),
+			UpdatedAt: time.Now().Unix(),
+		})
+		return err
+	}
+
+	// 启动下载流录制；失败则停掉已建立的流并标记 failed
+	if _, err := g.sms.StartRecord(in.SMS, zlm.StartRecordRequest{
+		Type:       1, // mp4
+		App:        "rtp",
+		Stream:     in.Channel.ID,
+		CustomPath: "download",
+	}); err != nil {
+		slog.Warn("download: 启动录制失败，停止流", "err", err)
+		_ = g.StopPlay(context.TODO(), &StopPlayInput{Channel: in.Channel})
+		g.downloads.Store(key, &DownloadTask{
+			DeviceID:  in.Channel.DeviceID,
+			ChannelID: in.Channel.ChannelID,
+			StartTime: in.StartTime,
+			EndTime:   in.EndTime,
+			State:     DownloadStateFailed,
+			CreatedAt: time.Now().Unix(),
+			UpdatedAt: time.Now().Unix(),
+		})
+		return err
+	}
+
+	now := time.Now().Unix()
+	g.downloads.Store(key, &DownloadTask{
+		DeviceID:  in.Channel.DeviceID,
+		ChannelID: in.Channel.ChannelID,
+		StartTime: in.StartTime,
+		EndTime:   in.EndTime,
+		State:     DownloadStateStreaming,
+		FileDir:   "download",
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	slog.Info("download: 下载任务已启动",
+		"device_id", in.Channel.DeviceID, "channel_id", in.Channel.ChannelID,
+		"start", in.StartTime, "end", in.EndTime)
+	return nil
+}
+
+// markDownloadTask 标记下载任务的终止状态。
+// completed/failed 为终态，不被后续停止覆盖；copy-on-write 避免并发读写竞争。
+func (g *GB28181API) markDownloadTask(deviceID, channelID, state string) {
+	key := downloadTaskKey(deviceID, channelID)
+	v, ok := g.downloads.Load(key)
+	if !ok {
+		return
+	}
+	task := v.(*DownloadTask)
+	if task.State == DownloadStateCompleted || task.State == DownloadStateFailed {
+		return
+	}
+	if task.State == state {
+		return
+	}
+	next := *task
+	next.State = state
+	next.UpdatedAt = time.Now().Unix()
+	g.downloads.Store(key, &next)
+}
+
+// DownloadTask 返回通道的下载任务，不存在时返回 nil
+func (g *GB28181API) DownloadTask(deviceID, channelID string) *DownloadTask {
+	v, ok := g.downloads.Load(downloadTaskKey(deviceID, channelID))
+	if !ok {
+		return nil
+	}
+	return v.(*DownloadTask)
+}

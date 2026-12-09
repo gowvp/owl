@@ -22,10 +22,10 @@ type PlayInput struct {
 	Channel    *ipc.Channel
 	SMS        *sms.MediaServer
 	StreamMode int8
-	// T: 0=实时播放（默认）, 1=录像回放；T=1 时 StartTime/EndTime 生效
+	// T: 0=实时播放（默认）, 1=录像回放, 2=录像下载；T>=1 时 StartTime/EndTime 生效
 	T         int
-	StartTime int64 // 回放起始时间，Unix 秒
-	EndTime   int64 // 回放结束时间，Unix 秒
+	StartTime int64 // 回放/下载起始时间，Unix 秒
+	EndTime   int64 // 回放/下载结束时间，Unix 秒
 }
 
 type StopPlayInput struct {
@@ -69,12 +69,14 @@ func (g *GB28181API) StopPlay(ctx context.Context, in *StopPlayInput) error {
 
 	defer func() {
 		g.svr.gb.core.UpdatePlaying(ctx, in.Channel.DeviceID, in.Channel.ChannelID, false)
+		// 主动停止下载流：标记任务 stopped（completed/failed 为终态，不会被覆盖）
+		g.markDownloadTask(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateStopped)
 	}()
 	return g.stopPlay(ch, in)
 }
 
 func (g *GB28181API) Play(in *PlayInput) error {
-	if in.T == 1 && in.EndTime <= in.StartTime {
+	if in.T >= 1 && in.EndTime <= in.StartTime {
 		return ErrRecordRangeInvalid
 	}
 	log := slog.With("deviceID", in.Channel.DeviceID, "channelID", in.Channel.ChannelID, "type", in.T)
@@ -106,8 +108,12 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	stream, _ := g.streams.LoadOrStore(key, &Streams{})
 
 	// 提前分配 SSRC，用于 ZLM 端口绑定防串流
-	// SSRC 首位为流类型：0=实时，1=历史回放/下载（GB28181）
-	ssrc := g.getSSRC(in.T)
+	// SSRC 首位为流类型：0=实时，1=历史（回放/下载同属历史流，GB28181）
+	ssrcType := 0
+	if in.T >= 1 {
+		ssrcType = 1
+	}
+	ssrc := g.getSSRC(ssrcType)
 	ssrcVal, _ := strconv.ParseUint(ssrc, 10, 64)
 	stream.ssrc = ssrc
 	stream.T = in.T
@@ -272,16 +278,17 @@ func buildPlaySDP(deviceID, channelID, ip string, port int, streamMode int8, ssr
 	return body
 }
 
-// buildPlaybackSDP 构造录像回放的 SDP 报文体（GB/T 28181-2011 10.2.4）。
+// buildHistorySDP 构造录像回放/下载的 SDP 报文体（GB/T 28181-2011 10.2.4）。
+// sessionName: "Playback"（回放）或 "Download"（文件下载）。
 //
 // 与实时 buildPlaySDP 的差异：
-//  1. 会话名 s=Playback
+//  1. 会话名 s=Playback / s=Download
 //  2. t= 行给出回放时段，取值为 Unix 秒——GB28181 对 RFC4566 的偏离
 //     （RFC4566 的 t= 为 NTP 秒，即 1900 纪元；gosdp 的 Timing 按 NTP 输出），
 //     因此 Timing 置空、由 insertTimingLine 手工插入正确的 t= 行
 //  3. 不附加实时的 f= 字段：回放控制字段格式厂商各异，缺省最兼容；
 //     倍速/暂停控制后续通过停止+按新时段重新 INVITE 实现
-func buildPlaybackSDP(deviceID, channelID, ip string, port int, streamMode int8, ssrc string, start, end int64) []byte {
+func buildHistorySDP(deviceID, channelID, ip string, port int, streamMode int8, ssrc string, start, end int64, sessionName string) []byte {
 	protocol := "TCP/RTP/AVP"
 	if streamMode == 0 {
 		protocol = "RTP/AVP"
@@ -318,7 +325,7 @@ func buildPlaybackSDP(deviceID, channelID, ip string, port int, streamMode int8,
 			AddressType: "IP4",
 			Address:     ip,
 		},
-		Name: "Playback",
+		Name: sessionName,
 		URI:  fmt.Sprintf("%s:0", channelID),
 		Connection: sdp.ConnectionData{
 			NetworkType: "IN",
@@ -373,9 +380,12 @@ func (g *GB28181API) sipPlayPush2(ch *Channel, in *PlayInput, port int, stream *
 	ssrc := stream.ssrc
 
 	var body []byte
-	if in.T == 1 {
-		body = buildPlaybackSDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc, in.StartTime, in.EndTime)
-	} else {
+	switch in.T {
+	case 1:
+		body = buildHistorySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc, in.StartTime, in.EndTime, "Playback")
+	case 2:
+		body = buildHistorySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc, in.StartTime, in.EndTime, "Download")
+	default:
 		body = buildPlaySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc)
 	}
 	slog.Debug("INVITE SDP", "ssrc", ssrc, "channelID", ch.ChannelID, "body", string(body))

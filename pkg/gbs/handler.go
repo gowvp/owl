@@ -4,7 +4,7 @@ import (
 	"github.com/gowvp/owl/pkg/gbs/sip"
 )
 
-func (g GB28181API) handlerMessage(ctx *sip.Context) {
+func (g *GB28181API) handlerMessage(ctx *sip.Context) {
 	// req := ctx.Request
 	// tx := ctx.Tx
 
@@ -34,7 +34,7 @@ func (g GB28181API) handlerMessage(ctx *sip.Context) {
 	// 	tx.Respond(sip.NewResponseFromRequest("", req, http.StatusBadRequest, http.StatusText(http.StatusBadRequest), nil))
 	// }
 
-	// func (g GB28181API) handlerMessage2(ctx *sip.Context) {
+	// func (g *GB28181API) handlerMessage2(ctx *sip.Context) {
 	// 	req := ctx.Request
 	// 	tx := ctx.Tx
 

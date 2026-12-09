@@ -11,9 +11,9 @@ func TestBuildPlaybackSDP(t *testing.T) {
 	const (
 		devID = "34020000002000000001"
 		chID  = "34020000002000020001"
-		ssrc  = "1320000001" // 首位 1 = 历史回放流（GB28181）
+		ssrc  = "1320000001" // 首位 1 = 历史流（GB28181）
 	)
-	body := string(buildPlaybackSDP(devID, chID, "192.168.1.100", 5060, 1, ssrc, 1765000000, 1765003600))
+	body := string(buildHistorySDP(devID, chID, "192.168.1.100", 5060, 1, ssrc, 1765000000, 1765003600, "Playback"))
 
 	// 1. 会话名 Playback
 	if !strings.Contains(body, "s=Playback") {
@@ -44,6 +44,72 @@ func TestBuildPlaybackSDP(t *testing.T) {
 	// 7. 收流地址与设备 ID
 	if !strings.Contains(body, "192.168.1.100") || !strings.Contains(body, devID) {
 		t.Fatalf("SDP 应包含收流 IP 与设备 ID：\n%s", body)
+	}
+}
+
+func TestBuildDownloadSDP(t *testing.T) {
+	const devID = "34020000002000000001"
+	body := string(buildHistorySDP(devID, "34020000002000020001", "192.168.1.100", 5060, 0, "1320000001", 1765000000, 1765003600, "Download"))
+
+	if !strings.Contains(body, "s=Download") {
+		t.Fatalf("SDP 应包含 s=Download：\n%s", body)
+	}
+	if !strings.Contains(body, "t=1765000000 1765003600") {
+		t.Fatalf("SDP 应包含 Unix 秒 t= 行：\n%s", body)
+	}
+	if strings.Contains(body, "f=v/////a/1/8/1") {
+		t.Fatalf("下载 SDP 不应携带实时 f= 字段：\n%s", body)
+	}
+	// UDP 模式协议
+	if !strings.Contains(body, "RTP/AVP") {
+		t.Fatalf("streamMode=0 应使用 RTP/AVP：\n%s", body)
+	}
+}
+
+func TestDownloadTaskLifecycle(t *testing.T) {
+	api := &GB28181API{}
+	const devID, chID = "dev1", "ch1"
+
+	// 无任务时返回 nil
+	if api.DownloadTask(devID, chID) != nil {
+		t.Fatal("无任务时应返回 nil")
+	}
+
+	// 非法时间范围在触达设备流程之前即被拒绝
+	if err := api.Download(&DownloadInput{
+		Channel:   &ipc.Channel{DeviceID: devID, ChannelID: chID},
+		StartTime: 100, EndTime: 50,
+	}); err != ErrRecordRangeInvalid {
+		t.Fatalf("非法时间范围应返回 ErrRecordRangeInvalid，实际: %v", err)
+	}
+
+	key := downloadTaskKey(devID, chID)
+
+	// streaming → completed（设备 BYE）
+	api.downloads.Store(key, &DownloadTask{DeviceID: devID, ChannelID: chID, State: DownloadStateStreaming})
+	api.markDownloadTask(devID, chID, DownloadStateCompleted)
+	if got := api.DownloadTask(devID, chID); got.State != DownloadStateCompleted {
+		t.Fatalf("应为 completed，实际 %s", got.State)
+	}
+
+	// completed 为终态：不被后续 stopped 覆盖
+	api.markDownloadTask(devID, chID, DownloadStateStopped)
+	if got := api.DownloadTask(devID, chID); got.State != DownloadStateCompleted {
+		t.Fatalf("completed 终态不应被 stopped 覆盖，实际 %s", got.State)
+	}
+
+	// streaming → stopped（主动停止）
+	api.downloads.Store(key, &DownloadTask{DeviceID: devID, ChannelID: chID, State: DownloadStateStreaming})
+	api.markDownloadTask(devID, chID, DownloadStateStopped)
+	if got := api.DownloadTask(devID, chID); got.State != DownloadStateStopped {
+		t.Fatalf("应为 stopped，实际 %s", got.State)
+	}
+
+	// failed 为终态：不被覆盖
+	api.downloads.Store(key, &DownloadTask{DeviceID: devID, ChannelID: chID, State: DownloadStateFailed})
+	api.markDownloadTask(devID, chID, DownloadStateCompleted)
+	if got := api.DownloadTask(devID, chID); got.State != DownloadStateFailed {
+		t.Fatalf("failed 终态不应被覆盖，实际 %s", got.State)
 	}
 }
 
