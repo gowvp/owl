@@ -80,7 +80,7 @@ func NewServer(cfg *conf.Bootstrap, store ipc.Adapter, sc sms.Core) (*Server, fu
 	msg.Handle("PresetQuery", api.handlePresetQuery)
 	msg.Handle("ConfigDownload", api.sipMessageConfigDownload)
 	msg.Handle("DeviceConfig", api.handleDeviceConfig)
-	// msg.Handle("RecordInfo", api.handlerMessage)
+	msg.Handle("RecordInfo", api.sipMessageRecordInfo)
 
 	c := Server{
 		Server:       svr,
@@ -208,6 +208,11 @@ func sipResponse(tx *sip.Transaction) (*sip.Response, error) {
 // QueryCatalog 查询 catalog
 func (s *Server) QueryCatalog(deviceID string) error {
 	return s.gb.QueryCatalog(deviceID)
+}
+
+// QueryRecordInfo 查询设备录像目录（GB28181 RecordInfo）
+func (s *Server) QueryRecordInfo(deviceID, targetID string, start, end int64, recType string) (*Records, error) {
+	return s.gb.QueryRecordInfo(deviceID, targetID, start, end, recType)
 }
 
 func (s *Server) Play(in *PlayInput) error {

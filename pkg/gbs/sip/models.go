@@ -86,6 +86,7 @@ var (
 </Query>
 `
 	// RecordInfoXML 获取录像文件列表xml样式
+	// Type 取值：time=定时录像 event=事件录像
 	RecordInfoXML = `<?xml version="1.0" encoding="GB2312"?>
 <Query>
 <CmdType>RecordInfo</CmdType>
@@ -94,7 +95,7 @@ var (
 <StartTime>%s</StartTime>
 <EndTime>%s</EndTime>
 <Secrecy>0</Secrecy>
-<Type>time</Type>
+<Type>%s</Type>
 </Query>
 `
 	// DeviceInfoXML 查询设备详情xml样式
@@ -118,8 +119,13 @@ func GetCatalogXML(id string) []byte {
 }
 
 // GetRecordInfoXML 获取录像文件列表指令
-func GetRecordInfoXML(id string, sceqNo int, start, end int64) []byte {
-	return fmt.Appendf(nil, RecordInfoXML, sceqNo, id, time.Unix(start, 0).Format("2006-01-02T15:04:05"), time.Unix(end, 0).Format("2006-01-02T15:04:05"))
+// id 为录像归属的国标编码：NVR 子通道传通道编码，直连设备传设备编码
+// recType 取值 time/event，空值默认 time
+func GetRecordInfoXML(id string, sceqNo int, start, end int64, recType string) []byte {
+	if recType == "" {
+		recType = "time"
+	}
+	return fmt.Appendf(nil, RecordInfoXML, sceqNo, id, time.Unix(start, 0).Format("2006-01-02T15:04:05"), time.Unix(end, 0).Format("2006-01-02T15:04:05"), recType)
 }
 
 // RFC3261BranchMagicCookie RFC3261BranchMagicCookie

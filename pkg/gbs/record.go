@@ -1,8 +1,8 @@
 package gbs
 
 import (
-	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -33,52 +33,129 @@ type RecordItem struct {
 	Type      string `xml:"Type" bson:"Type" json:"Type"`
 }
 
+// recordList 一次录像目录查询的聚合状态
 type recordList struct {
-	channelid string
-	resp      chan Records
-	num       int
-	data      [][]int64
-	l         *sync.Mutex
-	s, e      int64
+	resp chan Records // 容量 1，聚合完整后由 handler 非阻塞投递
+	num  int
+	data [][]int64
+	l    *sync.Mutex
+	s, e int64
 }
 
-// 当前获取目录文件设备集合
-var _recordList *sync.Map
+// recordListStore 进行中的录像目录查询集合，key 为 设备ID+SN
+var _recordList = &sync.Map{}
 
-func sipMessageRecordInfo(u Devices, body []byte) error {
+// recordQueryTimeout 等待设备返回完整录像目录的最长时间
+const recordQueryTimeout = 15 * time.Second
+
+func recordKey(deviceID string, sn int) string {
+	return fmt.Sprintf("%s%d", deviceID, sn)
+}
+
+// QueryRecordInfo 向设备查询录像目录，同步等待聚合结果
+// deviceID: 注册设备的国标编码，用于定位 SIP 连接
+// targetID: 录像归属的国标编码——NVR 子通道传通道编码，直连设备传设备编码
+// recType: time=定时录像 event=事件录像，空值默认 time
+func (g *GB28181API) QueryRecordInfo(deviceID, targetID string, start, end int64, recType string) (*Records, error) {
+	if end <= start {
+		return nil, ErrRecordRangeInvalid
+	}
+	dev, ok := g.svr.memoryStorer.Load(deviceID)
+	if !ok || !dev.IsOnline {
+		return nil, ErrDeviceOffline
+	}
+
+	sn := sip.RandInt(100000, 999999)
+	info := &recordList{
+		resp: make(chan Records, 1),
+		s:    start,
+		e:    end,
+		l:    new(sync.Mutex),
+	}
+	key := recordKey(targetID, sn)
+	_recordList.Store(key, info)
+	// 部分 NVR 响应时回填父设备 ID 而非通道 ID，注册兜底 key
+	if targetID != deviceID {
+		_recordList.Store(recordKey(deviceID, sn), info)
+	}
+	defer func() {
+		_recordList.Delete(key)
+		if targetID != deviceID {
+			_recordList.Delete(recordKey(deviceID, sn))
+		}
+	}()
+
+	_, err := g.svr.wrapRequest(dev, sip.MethodMessage, &sip.ContentTypeXML, sip.GetRecordInfoXML(targetID, sn, start, end, recType))
+	if err != nil {
+		return nil, err
+	}
+
+	select {
+	case records := <-info.resp:
+		return &records, nil
+	case <-time.After(recordQueryTimeout):
+		return nil, ErrRecordQueryTimeout
+	}
+}
+
+// aggregateRecordInfo 将一帧 RecordInfo 响应聚合进进行中的查询，收齐全部帧时返回完整结果
+func aggregateRecordInfo(msg *MessageRecordInfoResponse) (*Records, bool) {
+	v, ok := _recordList.Load(recordKey(msg.DeviceID, msg.SN))
+	if !ok {
+		return nil, false
+	}
+	info := v.(*recordList)
+	info.l.Lock()
+	defer info.l.Unlock()
+	info.num += len(msg.Item)
+	for _, item := range msg.Item {
+		s, _ := time.ParseInLocation("2006-01-02T15:04:05", item.StartTime, time.Local)
+		e, _ := time.ParseInLocation("2006-01-02T15:04:05", item.EndTime, time.Local)
+		sint, eint := s.Unix(), e.Unix()
+		if sint < info.s {
+			sint = info.s
+		}
+		if eint > info.e {
+			eint = info.e
+		}
+		info.data = append(info.data, []int64{sint, eint})
+	}
+	if msg.SumNum > 0 && info.num >= msg.SumNum {
+		records := transRecordList(info.data)
+		return &records, true
+	}
+	return nil, false
+}
+
+// sipMessageRecordInfo 处理设备上报的录像目录（RecordInfo）响应
+func (g GB28181API) sipMessageRecordInfo(ctx *sip.Context) {
 	message := &MessageRecordInfoResponse{}
+	body := ctx.Request.Body()
 	if err := sip.XMLDecode(body, message); err != nil {
-		// logrus.Errorln("Message Unmarshal xml err:", err, "body:", string(body))
-		return err
-	}
-	recordKey := fmt.Sprintf("%s%d", message.DeviceID, message.SN)
-	if list, ok := _recordList.Load(recordKey); ok {
-		info := list.(recordList)
-		info.l.Lock()
-		defer info.l.Unlock()
-		info.num += len(message.Item)
-		var sint, eint int64
-		for _, item := range message.Item {
-			s, _ := time.ParseInLocation("2006-01-02T15:04:05", item.StartTime, time.Local)
-			e, _ := time.ParseInLocation("2006-01-02T15:04:05", item.EndTime, time.Local)
-			sint = s.Unix()
-			eint = e.Unix()
-			if sint < info.s {
-				sint = info.s
+		// 部分设备 body 未声明编码且非 UTF-8，GBK 转码后重试
+		if converted, cerr := sip.GbkToUtf8(body); cerr == nil {
+			if err2 := sip.XMLDecode(converted, message); err2 != nil {
+				slog.Warn("RecordInfo xml decode err", "err", err2)
+				ctx.String(400, "xml err")
+				return
 			}
-			if eint > info.e {
-				eint = info.e
-			}
-			info.data = append(info.data, []int64{sint, eint})
+		} else {
+			slog.Warn("RecordInfo xml decode err", "err", err)
+			ctx.String(400, "xml err")
+			return
 		}
-		if info.num == message.SumNum {
-			// 获取到完整数据
-			info.resp <- transRecordList(info.data)
-		}
-		_recordList.Store(recordKey, info)
-		return nil
 	}
-	return errors.New("recordlist devices not found")
+
+	if records, complete := aggregateRecordInfo(message); complete {
+		if v, ok := _recordList.Load(recordKey(message.DeviceID, message.SN)); ok {
+			info := v.(*recordList)
+			select {
+			case info.resp <- *records:
+			default:
+			}
+		}
+	}
+	ctx.String(200, "OK")
 }
 
 // Records Records
