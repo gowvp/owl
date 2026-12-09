@@ -128,7 +128,7 @@ func aggregateRecordInfo(msg *MessageRecordInfoResponse) (*Records, bool) {
 }
 
 // sipMessageRecordInfo 处理设备上报的录像目录（RecordInfo）响应
-func (g GB28181API) sipMessageRecordInfo(ctx *sip.Context) {
+func (g *GB28181API) sipMessageRecordInfo(ctx *sip.Context) {
 	message := &MessageRecordInfoResponse{}
 	body := ctx.Request.Body()
 	if err := sip.XMLDecode(body, message); err != nil {

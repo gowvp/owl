@@ -143,6 +143,13 @@ type playbackWithIDInput struct {
 	EndTime   int64  `json:"end_time" binding:"required"`   // 回放结束时间，Unix 秒
 }
 
+// downloadWithIDInput 设备录像下载的请求参数（通道 ID + 录像时段）
+type downloadWithIDInput struct {
+	ID        string `uri:"id" binding:"required"`
+	StartTime int64  `json:"start_time" binding:"required"` // 录像起始时间，Unix 秒
+	EndTime   int64  `json:"end_time" binding:"required"`   // 录像结束时间，Unix 秒
+}
+
 func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 	// GB28181 协议特有的回调接口
 	g.Any("/gb28181/snapshot", func(c *gin.Context) {
@@ -196,6 +203,8 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.GET("/:id/media_info", web.WrapH(api.getMediaInfo)) // 获取流详细信息（音视频编码等）
 		group.POST("/:id/records", web.WrapH(api.queryRecords))   // 设备录像目录查询（GB28181 RecordInfo）
 		group.POST("/:id/playback", web.WrapH(api.playback))      // 设备录像回放（GB28181 INVITE + SDP t= 时段）
+		group.POST("/:id/download", web.WrapH(api.download))      // 设备录像下载（GB28181，ZLM 录制归档）
+		group.GET("/:id/download", web.WrapH(api.getDownload))    // 查询下载任务状态
 	}
 }
 
@@ -349,6 +358,65 @@ func (a IPCAPI) playback(c *gin.Context, in *playbackWithIDInput) (*playOutput, 
 		Stream: ch.ID,
 		Items:  []sms.StreamLiveAddr{item},
 	}, nil
+}
+
+// download 设备录像下载（GB28181）
+// 设备收到 Download INVITE 后尽速推送录像文件，ZLM 录制为 mp4 存至录制目录/download；
+// 设备 BYE 结束后任务标记 completed；停止复用 POST /channels/:id/stop；
+// 任务状态查询 GET /channels/:id/download。
+func (a IPCAPI) download(c *gin.Context, in *downloadWithIDInput) (any, error) {
+	channelID := in.ID
+	if !bz.IsGB28181(channelID) {
+		return nil, reason.ErrUsedLogic.WithMsg("下载仅支持 GB28181 通道")
+	}
+	if in.EndTime <= in.StartTime {
+		return nil, reason.ErrUsedLogic.WithMsg("录像结束时间必须大于起始时间")
+	}
+	// 防止错误的配置，无法收到流
+	if a.uc.Conf.MediaSnapshot().SDPIP == "127.0.0.1" {
+		return nil, reason.ErrUsedLogic.WithMsg("请先配置流媒体 SDP 收流地址")
+	}
+	ch, err := a.ipc.GetChannel(c.Request.Context(), channelID)
+	if err != nil {
+		return nil, err
+	}
+	dev, err := a.ipc.GetDevice(c.Request.Context(), ch.DID)
+	if err != nil {
+		return nil, err
+	}
+
+	mediaServerID := sms.DefaultMediaServerID
+	if !a.uc.SMSAPI.smsCore.IsOnline(mediaServerID) {
+		return nil, reason.ErrNotFound.WithMsg("Oops! 流媒体服务离线或IP有误")
+	}
+	svr, err := a.uc.SMSAPI.smsCore.GetMediaServer(c.Request.Context(), mediaServerID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := a.uc.SipServer.Download(&gbs.DownloadInput{
+		Channel:    ch,
+		SMS:        svr,
+		StreamMode: dev.StreamMode,
+		StartTime:  in.StartTime,
+		EndTime:    in.EndTime,
+	}); err != nil {
+		return nil, err
+	}
+	return a.uc.SipServer.DownloadTask(ch.DeviceID, ch.ChannelID), nil
+}
+
+// getDownload 查询通道的下载任务状态，无任务时返回 state=none
+func (a IPCAPI) getDownload(c *gin.Context, in *channelIDInput) (any, error) {
+	ch, err := a.ipc.GetChannel(c.Request.Context(), in.ID)
+	if err != nil {
+		return nil, err
+	}
+	task := a.uc.SipServer.DownloadTask(ch.DeviceID, ch.ChannelID)
+	if task == nil {
+		return gin.H{"state": "none"}, nil
+	}
+	return task, nil
 }
 
 func (a IPCAPI) ListChannelsForDevice(c *gin.Context, in *ipc.FindDeviceInput) (any, error) {

@@ -215,6 +215,16 @@ func (s *Server) QueryRecordInfo(deviceID, targetID string, start, end int64, re
 	return s.gb.QueryRecordInfo(deviceID, targetID, start, end, recType)
 }
 
+// Download 发起设备录像下载（GB28181）
+func (s *Server) Download(in *DownloadInput) error {
+	return s.gb.Download(in)
+}
+
+// DownloadTask 返回通道的下载任务，不存在时返回 nil
+func (s *Server) DownloadTask(deviceID, channelID string) *DownloadTask {
+	return s.gb.DownloadTask(deviceID, channelID)
+}
+
 func (s *Server) Play(in *PlayInput) error {
 	return s.gb.Play(in)
 }
