@@ -136,6 +136,13 @@ type queryRecordsWithIDInput struct {
 	Type  string `json:"type"`                     // time=定时录像 event=事件录像，默认 time
 }
 
+// playbackWithIDInput 设备录像回放的请求参数（通道 ID + 回放时段）
+type playbackWithIDInput struct {
+	ID        string `uri:"id" binding:"required"`
+	StartTime int64  `json:"start_time" binding:"required"` // 回放起始时间，Unix 秒
+	EndTime   int64  `json:"end_time" binding:"required"`   // 回放结束时间，Unix 秒
+}
+
 func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 	// GB28181 协议特有的回调接口
 	g.Any("/gb28181/snapshot", func(c *gin.Context) {
@@ -188,6 +195,7 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.POST("/:id/stop", web.WrapH(api.stopPlay))          // 停止播放（所有协议）
 		group.GET("/:id/media_info", web.WrapH(api.getMediaInfo)) // 获取流详细信息（音视频编码等）
 		group.POST("/:id/records", web.WrapH(api.queryRecords))   // 设备录像目录查询（GB28181 RecordInfo）
+		group.POST("/:id/playback", web.WrapH(api.playback))      // 设备录像回放（GB28181 INVITE + SDP t= 时段）
 	}
 }
 
@@ -262,6 +270,85 @@ func (a IPCAPI) queryRecords(c *gin.Context, in *queryRecordsWithIDInput) (any, 
 		return nil, err
 	}
 	return records, nil
+}
+
+// playback 设备录像回放（GB28181）
+// 与实时播放的懒触发不同（实时播放由 ZLM stream-not-found 钩子 → OnStreamNotFound 触发，
+// 不携带时间参数），回放必须带时段，因此这里立即发出 INVITE；
+// 停止回放复用 POST /channels/:id/stop（同一 streams key，BYE 逻辑通用）。
+func (a IPCAPI) playback(c *gin.Context, in *playbackWithIDInput) (*playOutput, error) {
+	channelID := in.ID
+	if !bz.IsGB28181(channelID) {
+		return nil, reason.ErrUsedLogic.WithMsg("回放仅支持 GB28181 通道")
+	}
+	if in.EndTime <= in.StartTime {
+		return nil, reason.ErrUsedLogic.WithMsg("回放结束时间必须大于起始时间")
+	}
+	// 防止错误的配置，无法收到流
+	if a.uc.Conf.MediaSnapshot().SDPIP == "127.0.0.1" {
+		return nil, reason.ErrUsedLogic.WithMsg("请先配置流媒体 SDP 收流地址")
+	}
+	ch, err := a.ipc.GetChannel(c.Request.Context(), channelID)
+	if err != nil {
+		return nil, err
+	}
+	dev, err := a.ipc.GetDevice(c.Request.Context(), ch.DID)
+	if err != nil {
+		return nil, err
+	}
+
+	mediaServerID := sms.DefaultMediaServerID
+	if !a.uc.SMSAPI.smsCore.IsOnline(mediaServerID) {
+		return nil, reason.ErrNotFound.WithMsg("Oops! 流媒体服务离线或IP有误")
+	}
+	svr, err := a.uc.SMSAPI.smsCore.GetMediaServer(c.Request.Context(), mediaServerID)
+	if err != nil {
+		return nil, err
+	}
+
+	// 立即发起回放 INVITE（复用实时播放流程：同 streams key、ZLM 端口与停止逻辑）
+	if err := a.uc.SipServer.Play(&gbs.PlayInput{
+		Channel:    ch,
+		SMS:        svr,
+		StreamMode: dev.StreamMode,
+		T:          1,
+		StartTime:  in.StartTime,
+		EndTime:    in.EndTime,
+	}); err != nil {
+		return nil, err
+	}
+
+	host := c.Request.Host
+	if l := strings.Split(c.Request.Host, ":"); len(l) == 2 {
+		host = l[0]
+	}
+	httpPort := a.uc.Conf.Server.HTTP.Port
+
+	// 播放规则
+	// https://github.com/zlmediakit/ZLMediaKit/wiki/%E6%92%AD%E6%94%BEurl%E8%A7%84%E5%88%99
+	prefix := c.Request.Header.Get("X-Forwarded-Prefix")
+	if prefix == "" {
+		prefix = "http://" + host + ":" + strconv.Itoa(httpPort)
+	}
+	if h := c.Request.Header.Get("X-Forwarded-Host"); h != "" {
+		host = h
+	}
+
+	playToken, err := web.NewToken(
+		map[string]any{"stream": ch.ID, "app": "rtp"},
+		a.uc.Conf.Server.HTTP.JwtSecret+"_play",
+		web.WithExpiresAt(time.Now().Add(42*time.Hour)),
+	)
+	if err != nil {
+		return nil, reason.ErrServer.WithMsg("生成播放token失败")
+	}
+
+	item := a.uc.SMSAPI.smsCore.GetStreamLiveAddr(svr, prefix, host, "rtp", ch.ID, playToken)
+	return &playOutput{
+		App:    "rtp",
+		Stream: ch.ID,
+		Items:  []sms.StreamLiveAddr{item},
+	}, nil
 }
 
 func (a IPCAPI) ListChannelsForDevice(c *gin.Context, in *ipc.FindDeviceInput) (any, error) {
