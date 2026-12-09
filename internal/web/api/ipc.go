@@ -128,6 +128,14 @@ type ptzControlWithIDInput struct {
 	ptzControlInput
 }
 
+// queryRecordsWithIDInput 设备录像目录查询的请求参数（通道 ID + 时间范围 + 录像类型）
+type queryRecordsWithIDInput struct {
+	ID    string `uri:"id" binding:"required"`
+	Start int64  `json:"start" binding:"required"` // 起始时间，Unix 秒
+	End   int64  `json:"end" binding:"required"`   // 结束时间，Unix 秒
+	Type  string `json:"type"`                     // time=定时录像 event=事件录像，默认 time
+}
+
 func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 	// GB28181 协议特有的回调接口
 	g.Any("/gb28181/snapshot", func(c *gin.Context) {
@@ -179,6 +187,7 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.POST("/:id/ptz/control", web.WrapH(api.ptzControl)) // 云台控制（所有协议）
 		group.POST("/:id/stop", web.WrapH(api.stopPlay))          // 停止播放（所有协议）
 		group.GET("/:id/media_info", web.WrapH(api.getMediaInfo)) // 获取流详细信息（音视频编码等）
+		group.POST("/:id/records", web.WrapH(api.queryRecords))   // 设备录像目录查询（GB28181 RecordInfo）
 	}
 }
 
@@ -227,6 +236,32 @@ func (a IPCAPI) queryCatalog(c *gin.Context, in *deviceIDInput) (any, error) {
 	}
 
 	return gin.H{"msg": "ok"}, nil
+}
+
+// queryRecords 查询通道的设备侧录像目录（GB28181 RecordInfo）
+func (a IPCAPI) queryRecords(c *gin.Context, in *queryRecordsWithIDInput) (any, error) {
+	ch, err := a.ipc.GetChannel(c.Request.Context(), in.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !bz.IsGB28181(ch.ID) {
+		return nil, reason.ErrUsedLogic.WithMsg("仅 GB28181 通道支持设备录像查询")
+	}
+	targetID := ch.ChannelID
+	if targetID == "" {
+		targetID = ch.DeviceID
+	}
+	if targetID == "" {
+		return nil, reason.ErrNotFound.WithMsg("通道缺少国标编码")
+	}
+	if a.uc.SipServer == nil {
+		return nil, reason.ErrUsedLogic.WithMsg("GB28181 服务未启用")
+	}
+	records, err := a.uc.SipServer.QueryRecordInfo(ch.DeviceID, targetID, in.Start, in.End, in.Type)
+	if err != nil {
+		return nil, err
+	}
+	return records, nil
 }
 
 func (a IPCAPI) ListChannelsForDevice(c *gin.Context, in *ipc.FindDeviceInput) (any, error) {

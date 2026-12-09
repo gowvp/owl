@@ -13,4 +13,7 @@ var (
 
 	ErrDeviceOffline  = errors.New("device offline")
 	ErrChannelOffline = errors.New("channel offline")
+
+	ErrRecordQueryTimeout = errors.New("record query timeout")
+	ErrRecordRangeInvalid = errors.New("record query time range invalid")
 )
