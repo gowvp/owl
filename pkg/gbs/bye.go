@@ -56,22 +56,28 @@ func (g *GB28181API) handleBYE(ctx *sip.Context) {
 		return
 	}
 
-	deviceID, channelID := parts[1], parts[2]
+	deviceID, streamID := parts[1], parts[2]
+	// streamID 可能带类型后缀（_playback/_download），还原为真实通道 ID
+	channelID := trimStreamIDSuffix(streamID)
 
 	// 下载流被设备结束：标记任务 completed（ZLM 随后归档录制文件）
 	if foundStream != nil && foundStream.T == 2 {
 		g.markDownloadTask(deviceID, channelID, DownloadStateCompleted)
 	}
-	ctx.Log.Warn("设备主动 BYE，终止推流", "device_id", deviceID, "channel_id", channelID, "call_id", callIDStr)
-	g.svr.gb.core.UpdatePlaying(context.TODO(), deviceID, channelID, false)
-	wsnotify.IPCWarn("设备主动终止推流(BYE)", deviceID, channelID)
+	ctx.Log.Warn("设备主动 BYE，终止推流", "device_id", deviceID, "channel_id", channelID, "stream_id", streamID, "call_id", callIDStr)
+	// 只有实时流才清除通道"播放中"标记
+	if foundStream == nil || foundStream.T == 0 {
+		g.svr.gb.core.UpdatePlaying(context.TODO(), deviceID, channelID, false)
+		wsnotify.IPCWarn("设备主动终止推流(BYE)", deviceID, channelID)
+	}
 
 	svr, err := g.svr.mediaService.GetMediaServer(context.Background(), sms.DefaultMediaServerID)
 	if err != nil {
 		slog.Warn("BYE closeRTP: 获取流媒体服务器失败", "err", err)
 		return
 	}
-	if _, err := g.sms.CloseRTPServer(svr, zlm.CloseRTPServerRequest{StreamID: channelID}); err != nil {
-		slog.Warn("BYE closeRTP: 关闭失败", "stream_id", channelID, "err", err)
+	// 关闭对应 streamID 的 RTP 服务器（实时预览即通道 ID，历史流带后缀）
+	if _, err := g.sms.CloseRTPServer(svr, zlm.CloseRTPServerRequest{StreamID: streamID}); err != nil {
+		slog.Warn("BYE closeRTP: 关闭失败", "stream_id", streamID, "err", err)
 	}
 }

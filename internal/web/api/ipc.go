@@ -347,8 +347,12 @@ func (a IPCAPI) playback(c *gin.Context, in *playbackWithIDInput) (*playOutput, 
 		host = h
 	}
 
+	// 回放使用独立的 ZLM 流（ch.ID + "_playback"），与实时预览隔离，
+	// 避免两者抢占同一个 RTP 服务器导致 "This stream already exists"
+	playbackStream := gbs.PlayStreamID(ch.ID, 1)
+
 	playToken, err := web.NewToken(
-		map[string]any{"stream": ch.ID, "app": "rtp"},
+		map[string]any{"stream": playbackStream, "app": "rtp"},
 		a.uc.Conf.Server.HTTP.JwtSecret+"_play",
 		web.WithExpiresAt(time.Now().Add(42*time.Hour)),
 	)
@@ -356,10 +360,10 @@ func (a IPCAPI) playback(c *gin.Context, in *playbackWithIDInput) (*playOutput, 
 		return nil, reason.ErrServer.WithMsg("生成播放token失败")
 	}
 
-	item := a.uc.SMSAPI.smsCore.GetStreamLiveAddr(svr, prefix, host, "rtp", ch.ID, playToken)
+	item := a.uc.SMSAPI.smsCore.GetStreamLiveAddr(svr, prefix, host, "rtp", playbackStream, playToken)
 	return &playOutput{
 		App:    "rtp",
-		Stream: ch.ID,
+		Stream: playbackStream,
 		Items:  []sms.StreamLiveAddr{item},
 	}, nil
 }

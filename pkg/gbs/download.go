@@ -85,7 +85,8 @@ func (g *GB28181API) Download(in *DownloadInput) error {
 	// 直接 startRecord 会被拒绝（can not find the stream）。这里带重试等待流建立。
 	if err := g.startRecordWithRetry(in); err != nil {
 		slog.Warn("download: 启动录制失败，停止流", "err", err)
-		_ = g.StopPlay(context.TODO(), &StopPlayInput{Channel: in.Channel})
+		downloadT := 2
+		_ = g.StopPlay(context.TODO(), &StopPlayInput{Channel: in.Channel, T: &downloadT})
 		g.downloads.Store(key, &DownloadTask{
 			DeviceID:  in.Channel.DeviceID,
 			ChannelID: in.Channel.ChannelID,
@@ -148,8 +149,11 @@ func (g *GB28181API) DownloadTask(deviceID, channelID string) *DownloadTask {
 // startRecordAttempts 启动录制的重试次数与间隔。
 // INVITE 200 OK 后设备才开始推 RTP，ZLM 需先收到首包才注册流，
 // 因此 startRecord 必须重试而非一次性调用。
+//
+// 重试窗口取 20 秒：设备（尤其与实时预览/AI 拉流并发时）推流首包可能明显延迟，
+// 12×500ms=6s 在并发场景下会过早放弃。
 const (
-	startRecordAttempts = 12
+	startRecordAttempts = 40
 	startRecordInterval = 500 * time.Millisecond
 )
 
@@ -178,7 +182,7 @@ func (g *GB28181API) startRecordWithRetry(in *DownloadInput) error {
 		Type:       1,                  // mp4
 		Vhost:      "__defaultVhost__", // ZLM 要求必填，空值会被 300 参数缺失拒绝
 		App:        "rtp",
-		Stream:     in.Channel.ID,
+		Stream:     PlayStreamID(in.Channel.ID, 2),
 		CustomPath: g.downloadRecordPath(),
 	}
 	var lastErr error
