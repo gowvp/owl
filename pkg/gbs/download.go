@@ -26,7 +26,7 @@ type DownloadTask struct {
 	StartTime int64  `json:"start_time"` // 录像起始时间，Unix 秒
 	EndTime   int64  `json:"end_time"`   // 录像结束时间，Unix 秒
 	State     string `json:"state"`
-	// FileDir ZLM 侧预期归档目录（相对录制目录），具体文件名由 ZLM 生成
+	// FileDir 归档子目录名（位于 Recording.StorageDir 下）
 	FileDir   string `json:"file_dir"`
 	CreatedAt int64  `json:"created_at"`
 	UpdatedAt int64  `json:"updated_at"`
@@ -105,7 +105,7 @@ func (g *GB28181API) Download(in *DownloadInput) error {
 		StartTime: in.StartTime,
 		EndTime:   in.EndTime,
 		State:     DownloadStateStreaming,
-		FileDir:   "download",
+		FileDir:   downloadSubDir,
 		CreatedAt: now,
 		UpdatedAt: now,
 	})
@@ -153,6 +153,24 @@ const (
 	startRecordInterval = 500 * time.Millisecond
 )
 
+// downloadSubDir 下载录像在录制根目录下的子目录名。
+// 使用 owl 统一的 Recording.StorageDir 作根，保证文件落在挂载卷内
+// （容器部署时 StorageDir 指向挂载目录，容器重建不会丢文件）。
+const downloadSubDir = "device-download"
+
+// downloadRecordPath 返回下载录像的存储根路径（相对 ZLM 工作目录或绝对路径）。
+// ZLM 会把 customized_path 作为目录前缀，在其下生成 {app}/{stream}/{date}/xxx.mp4。
+func (g *GB28181API) downloadRecordPath() string {
+	base := ""
+	if g.cfg != nil {
+		base = g.cfg.Server.Recording.StorageDir
+	}
+	if base == "" {
+		base = "./configs/recordings"
+	}
+	return base + "/" + downloadSubDir
+}
+
 // startRecordWithRetry 等待 ZLM 流建立后启动 mp4 录制。
 // 仅对"流不存在"重试，其他错误（参数非法等）立即返回，避免无意义等待。
 func (g *GB28181API) startRecordWithRetry(in *DownloadInput) error {
@@ -161,12 +179,12 @@ func (g *GB28181API) startRecordWithRetry(in *DownloadInput) error {
 		Vhost:      "__defaultVhost__", // ZLM 要求必填，空值会被 300 参数缺失拒绝
 		App:        "rtp",
 		Stream:     in.Channel.ID,
-		CustomPath: "download",
+		CustomPath: g.downloadRecordPath(),
 	}
 	var lastErr error
 	for i := range startRecordAttempts {
 		if _, err := g.sms.StartRecord(in.SMS, req); err == nil {
-			slog.Info("download: 录制已启动", "stream", in.Channel.ID, "attempt", i+1)
+			slog.Info("download: 录制已启动", "stream", in.Channel.ID, "attempt", i+1, "path", req.CustomPath)
 			return nil
 		} else {
 			lastErr = err

@@ -3,9 +3,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -198,13 +200,15 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.POST("/:id/record_mode", web.WrapH(api.setRecordMode)) // 设置录像模式
 		group.POST("/:id/ptz/advanced", web.WrapH(api.extendedPTZ))
 		group.GET("/:id/ptz/presets", web.WrapH(api.queryPresets))
-		group.POST("/:id/ptz/control", web.WrapH(api.ptzControl)) // 云台控制（所有协议）
-		group.POST("/:id/stop", web.WrapH(api.stopPlay))          // 停止播放（所有协议）
-		group.GET("/:id/media_info", web.WrapH(api.getMediaInfo)) // 获取流详细信息（音视频编码等）
-		group.POST("/:id/records", web.WrapH(api.queryRecords))   // 设备录像目录查询（GB28181 RecordInfo）
-		group.POST("/:id/playback", web.WrapH(api.playback))      // 设备录像回放（GB28181 INVITE + SDP t= 时段）
-		group.POST("/:id/download", web.WrapH(api.download))      // 设备录像下载（GB28181，ZLM 录制归档）
-		group.GET("/:id/download", web.WrapH(api.getDownload))    // 查询下载任务状态
+		group.POST("/:id/ptz/control", web.WrapH(api.ptzControl))          // 云台控制（所有协议）
+		group.POST("/:id/stop", web.WrapH(api.stopPlay))                   // 停止播放（所有协议）
+		group.GET("/:id/media_info", web.WrapH(api.getMediaInfo))          // 获取流详细信息（音视频编码等）
+		group.POST("/:id/records", web.WrapH(api.queryRecords))            // 设备录像目录查询（GB28181 RecordInfo）
+		group.POST("/:id/playback", web.WrapH(api.playback))               // 设备录像回放（GB28181 INVITE + SDP t= 时段）
+		group.POST("/:id/download", web.WrapH(api.download))               // 设备录像下载（GB28181，ZLM 录制归档）
+		group.GET("/:id/download", web.WrapH(api.getDownload))             // 查询下载任务状态
+		group.GET("/:id/download/files", web.WrapH(api.listDownloadFiles)) // 列出已归档的下载文件
+		group.GET("/:id/download/files/:name", api.serveDownloadFile)      // 下载归档文件（支持 Range）
 	}
 }
 
@@ -417,6 +421,37 @@ func (a IPCAPI) getDownload(c *gin.Context, in *channelIDInput) (any, error) {
 		return gin.H{"state": "none"}, nil
 	}
 	return task, nil
+}
+
+// listDownloadFiles 列出通道已归档的下载文件
+func (a IPCAPI) listDownloadFiles(c *gin.Context, in *channelIDInput) (any, error) {
+	ch, err := a.ipc.GetChannel(c.Request.Context(), in.ID)
+	if err != nil {
+		return nil, err
+	}
+	files, err := a.uc.SipServer.ListDownloadFiles(ch.ID)
+	if err != nil {
+		return nil, err
+	}
+	return gin.H{"items": files, "total": len(files)}, nil
+}
+
+// serveDownloadFile 下载归档的录像文件。
+// 使用 gin 的 File 走 http.ServeFile，原生支持 Range（浏览器可边下边播）。
+func (a IPCAPI) serveDownloadFile(c *gin.Context) {
+	channelID := c.Param("id")
+	name := c.Param("name")
+	abs, err := a.uc.SipServer.ResolveDownloadFile(channelID, name)
+	if err != nil {
+		if errors.Is(err, gbs.ErrDownloadFileInvalid) {
+			c.JSON(http.StatusBadRequest, gin.H{"msg": "文件名非法"})
+			return
+		}
+		c.JSON(http.StatusNotFound, gin.H{"msg": "文件不存在"})
+		return
+	}
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+	c.File(abs)
 }
 
 func (a IPCAPI) ListChannelsForDevice(c *gin.Context, in *ipc.FindDeviceInput) (any, error) {
