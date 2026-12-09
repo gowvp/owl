@@ -30,31 +30,95 @@ type PlayInput struct {
 
 type StopPlayInput struct {
 	Channel *ipc.Channel
+	// T 指定要停止的流类型：0=实时 1=回放 2=下载。
+	// 留空（默认零值）时会停止该通道的所有类型流，便于"一键停止"与清理。
+	T *int
 }
 
-// stopPlay 不加锁的
+// stopPlay 不加锁的停止播放。
+// 同一通道可能同时存在实时预览流与历史流（回放/下载），key 带类型后缀，
+// 因此这里按需停止单个类型，或一次性停止全部。
 func (g *GB28181API) stopPlay(ch *Channel, in *StopPlayInput) error {
-	key := "play:" + in.Channel.DeviceID + ":" + in.Channel.ChannelID
-	stream, ok := g.streams.LoadAndDelete(key)
-	if !ok {
-		// 流已被其他调用者移除（重复 stop、logout 并发等），属于正常情况
-		slog.Debug("stopPlay: 流不存在，跳过", "device_id", in.Channel.DeviceID, "channel_id", in.Channel.ChannelID)
-		return nil
+	prefix := "play:" + in.Channel.DeviceID + ":"
+	stopped := 0
+	var firstErr error
+
+	// 收集并删除匹配的流，避免在 Range 中直接 Delete 引发并发问题
+	type entry struct {
+		key    string
+		stream *Streams
+	}
+	var targets []entry
+	g.streams.Range(func(key string, stream *Streams) bool {
+		if !strings.HasPrefix(key, prefix) {
+			return true
+		}
+		if in.T == nil {
+			// 停止全部：实时 + 历史
+			targets = append(targets, entry{key, stream})
+			return true
+		}
+		// 只停止指定类型
+		channelID := strings.TrimPrefix(key, prefix)
+		if channelID == PlayStreamID(in.Channel.ID, *in.T) {
+			targets = append(targets, entry{key, stream})
+		}
+		return true
+	})
+
+	for _, t := range targets {
+		g.streams.Delete(t.key)
+		stopped++
+		if t.stream.Resp == nil {
+			// INVITE 尚未收到 200 OK，跳过 BYE
+			slog.Debug("stopPlay: Resp 为空，跳过 BYE", "key", t.key)
+			continue
+		}
+		req := sip.NewRequestFromResponse(sip.MethodBYE, t.stream.Resp)
+		req.SetDestination(ch.Source())
+		req.SetConnection(ch.Conn())
+		// 忽略响应，此处必须尽快返回
+		if _, err := g.svr.Request(req); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 
-	if stream.Resp == nil {
-		// INVITE 尚未收到 200 OK 响应就被 stop，说明 INVITE 超时或设备拒绝后流未正常建立
-		slog.Debug("stopPlay: Resp 为空，INVITE 可能未完成，跳过 BYE", "device_id", in.Channel.DeviceID, "channel_id", in.Channel.ChannelID)
-		return nil
+	if stopped == 0 {
+		slog.Debug("stopPlay: 流不存在，跳过",
+			"device_id", in.Channel.DeviceID, "channel_id", in.Channel.ChannelID)
 	}
+	return firstErr
+}
 
-	req := sip.NewRequestFromResponse(sip.MethodBYE, stream.Resp)
-	req.SetDestination(ch.Source())
-	req.SetConnection(ch.Conn())
+// PlayStreamID 返回不同类型播放流在 ZLM 中的 StreamID。
+// 实时预览保持通道 ID 不变（前端与 AI 分析依赖该约定）；
+// 回放/下载追加类型后缀，与实时预览隔离，避免抢占同一 RTP 服务器。
+func PlayStreamID(channelID string, t int) string {
+	switch t {
+	case 1:
+		return channelID + playbackStreamSuffix
+	case 2:
+		return channelID + downloadStreamSuffix
+	default:
+		return channelID
+	}
+}
 
-	// 忽略响应，此处必须尽快返回
-	_, err := g.svr.Request(req)
-	return err
+// 历史流类型后缀
+const (
+	playbackStreamSuffix = "_playback"
+	downloadStreamSuffix = "_download"
+)
+
+// trimStreamIDSuffix 从 ZLM StreamID 还原真实通道 ID（仅剥离一层类型后缀）。
+func trimStreamIDSuffix(streamID string) string {
+	if s, ok := strings.CutSuffix(streamID, playbackStreamSuffix); ok {
+		return s
+	}
+	if s, ok := strings.CutSuffix(streamID, downloadStreamSuffix); ok {
+		return s
+	}
+	return streamID
 }
 
 // StopPlay 加锁的停止播放
@@ -68,9 +132,14 @@ func (g *GB28181API) StopPlay(ctx context.Context, in *StopPlayInput) error {
 	defer ch.device.playMutex.Unlock()
 
 	defer func() {
-		g.svr.gb.core.UpdatePlaying(ctx, in.Channel.DeviceID, in.Channel.ChannelID, false)
-		// 主动停止下载流：标记任务 stopped（completed/failed 为终态，不会被覆盖）
-		g.markDownloadTask(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateStopped)
+		// 只有停掉实时流时才清除通道的"播放中"标记
+		if in.T == nil || *in.T == 0 {
+			g.svr.gb.core.UpdatePlaying(ctx, in.Channel.DeviceID, in.Channel.ChannelID, false)
+		}
+		// 停掉下载流时标记任务 stopped（completed/failed 为终态，不会被覆盖）
+		if in.T == nil || *in.T == 2 {
+			g.markDownloadTask(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateStopped)
+		}
 	}()
 	return g.stopPlay(ch, in)
 }
@@ -96,9 +165,13 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	}
 
 	// 播放中
-	key := "play:" + in.Channel.DeviceID + ":" + in.Channel.ChannelID
+	// 流 key 与 ZLM StreamID 都按类型区分：实时预览（T=0）用通道 ID 保持与既有前端/
+	// AI 分析兼容；回放（T=1）/下载（T=2）加类型后缀，避免与实时预览抢占同一个
+	// ZLM RTP 服务器（否则后发起者会收到 "This stream already exists"）。
+	streamID := PlayStreamID(in.Channel.ID, in.T)
+	key := "play:" + in.Channel.DeviceID + ":" + streamID
 	if _, ok := g.streams.LoadOrStore(key, &Streams{}); ok {
-		log.Debug("PLAY 已存在流，先停止再播放")
+		log.Debug("PLAY 已存在流，先停止再播放", "stream_id", streamID)
 		if err := g.stopPlay(ch, &StopPlayInput{
 			Channel: in.Channel,
 		}); err != nil {
@@ -122,17 +195,17 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	// 开启RTP服务器等待接收视频流，传入 ssrc 让 ZLM 校验，防止其他设备往该端口推流
 	resp, err := g.sms.OpenRTPServer(in.SMS, zlm.OpenRTPServerRequest{
 		TCPMode:  in.StreamMode,
-		StreamID: in.Channel.ID,
+		StreamID: streamID,
 		SSRC:     ssrcVal,
 	})
 	if err != nil {
 		log.Debug("1.1. 开启RTP服务器失败", "err", err)
 		// 如果是因为流已存在，先关闭再重新打开
 		if strings.Contains(err.Error(), "already exists") || strings.Contains(err.Error(), "-300") {
-			log.Info("RTP服务器已存在，尝试关闭后重新打开", "stream_id", in.Channel.ID)
+			log.Info("RTP服务器已存在，尝试关闭后重新打开", "stream_id", streamID)
 			// 关闭旧的 RTP 服务器
 			_, closeErr := g.sms.CloseRTPServer(in.SMS, zlm.CloseRTPServerRequest{
-				StreamID: in.Channel.ID,
+				StreamID: streamID,
 			})
 			if closeErr != nil {
 				log.Warn("关闭旧的RTP服务器失败", "err", closeErr)
@@ -144,7 +217,7 @@ func (g *GB28181API) Play(in *PlayInput) error {
 			// 重新打开 RTP 服务器
 			resp, err = g.sms.OpenRTPServer(in.SMS, zlm.OpenRTPServerRequest{
 				TCPMode:  in.StreamMode,
-				StreamID: in.Channel.ID,
+				StreamID: streamID,
 				SSRC:     ssrcVal,
 			})
 			if err != nil {
@@ -163,11 +236,16 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	if err := g.sipPlayPush2(ch, in, resp.Port, stream); err != nil {
 		log.Debug("2.1. 发送SDP请求失败", "err", err)
 		wsnotify.IPCWarn("INVITE失败: "+err.Error(), in.Channel.DeviceID, in.Channel.ChannelID)
-		g.svr.gb.core.UpdatePlaying(context.TODO(), in.Channel.DeviceID, in.Channel.ChannelID, false)
+		if in.T == 0 {
+			g.svr.gb.core.UpdatePlaying(context.TODO(), in.Channel.DeviceID, in.Channel.ChannelID, false)
+		}
 		return err
 	}
 
-	g.svr.gb.core.UpdatePlaying(context.TODO(), in.Channel.DeviceID, in.Channel.ChannelID, true)
+	// 仅实时预览将通道标记为"播放中"；回放/下载是独立历史流，不改变实时状态
+	if in.T == 0 {
+		g.svr.gb.core.UpdatePlaying(context.TODO(), in.Channel.DeviceID, in.Channel.ChannelID, true)
+	}
 
 	return nil
 }
