@@ -3,6 +3,7 @@ package gbs
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/gowvp/owl/internal/core/ipc"
@@ -79,13 +80,10 @@ func (g *GB28181API) Download(in *DownloadInput) error {
 		return err
 	}
 
-	// 启动下载流录制；失败则停掉已建立的流并标记 failed
-	if _, err := g.sms.StartRecord(in.SMS, zlm.StartRecordRequest{
-		Type:       1, // mp4
-		App:        "rtp",
-		Stream:     in.Channel.ID,
-		CustomPath: "download",
-	}); err != nil {
+	// 启动下载流录制。
+	// INVITE 刚返回 200 OK 时设备尚未开始推送 RTP，ZLM 侧流还不存在，
+	// 直接 startRecord 会被拒绝（can not find the stream）。这里带重试等待流建立。
+	if err := g.startRecordWithRetry(in); err != nil {
 		slog.Warn("download: 启动录制失败，停止流", "err", err)
 		_ = g.StopPlay(context.TODO(), &StopPlayInput{Channel: in.Channel})
 		g.downloads.Store(key, &DownloadTask{
@@ -145,4 +143,39 @@ func (g *GB28181API) DownloadTask(deviceID, channelID string) *DownloadTask {
 		return nil
 	}
 	return v.(*DownloadTask)
+}
+
+// startRecordAttempts 启动录制的重试次数与间隔。
+// INVITE 200 OK 后设备才开始推 RTP，ZLM 需先收到首包才注册流，
+// 因此 startRecord 必须重试而非一次性调用。
+const (
+	startRecordAttempts = 12
+	startRecordInterval = 500 * time.Millisecond
+)
+
+// startRecordWithRetry 等待 ZLM 流建立后启动 mp4 录制。
+// 仅对"流不存在"重试，其他错误（参数非法等）立即返回，避免无意义等待。
+func (g *GB28181API) startRecordWithRetry(in *DownloadInput) error {
+	req := zlm.StartRecordRequest{
+		Type:       1,                  // mp4
+		Vhost:      "__defaultVhost__", // ZLM 要求必填，空值会被 300 参数缺失拒绝
+		App:        "rtp",
+		Stream:     in.Channel.ID,
+		CustomPath: "download",
+	}
+	var lastErr error
+	for i := range startRecordAttempts {
+		if _, err := g.sms.StartRecord(in.SMS, req); err == nil {
+			slog.Info("download: 录制已启动", "stream", in.Channel.ID, "attempt", i+1)
+			return nil
+		} else {
+			lastErr = err
+			// 仅"流不存在"值得重试；其余错误立即失败
+			if !strings.Contains(err.Error(), "can not find the stream") {
+				return err
+			}
+		}
+		time.Sleep(startRecordInterval)
+	}
+	return lastErr
 }
