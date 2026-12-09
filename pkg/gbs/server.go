@@ -225,6 +225,21 @@ func (s *Server) DownloadTask(deviceID, channelID string) *DownloadTask {
 	return s.gb.DownloadTask(deviceID, channelID)
 }
 
+// ListDownloadFiles 列出通道的下载归档文件
+func (s *Server) ListDownloadFiles(stream string) ([]DownloadFile, error) {
+	return s.gb.ListDownloadFiles(stream)
+}
+
+// ResolveDownloadFile 校验并返回下载文件绝对路径
+func (s *Server) ResolveDownloadFile(stream, name string) (string, error) {
+	return s.gb.ResolveDownloadFile(stream, name)
+}
+
+// DownloadRoot 返回下载归档根目录
+func (s *Server) DownloadRoot() (string, error) {
+	return s.gb.downloadRoot()
+}
+
 func (s *Server) Play(in *PlayInput) error {
 	return s.gb.Play(in)
 }
