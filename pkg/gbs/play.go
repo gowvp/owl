@@ -1,6 +1,7 @@
 package gbs
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -21,6 +22,10 @@ type PlayInput struct {
 	Channel    *ipc.Channel
 	SMS        *sms.MediaServer
 	StreamMode int8
+	// T: 0=实时播放（默认）, 1=录像回放；T=1 时 StartTime/EndTime 生效
+	T         int
+	StartTime int64 // 回放起始时间，Unix 秒
+	EndTime   int64 // 回放结束时间，Unix 秒
 }
 
 type StopPlayInput struct {
@@ -69,7 +74,10 @@ func (g *GB28181API) StopPlay(ctx context.Context, in *StopPlayInput) error {
 }
 
 func (g *GB28181API) Play(in *PlayInput) error {
-	log := slog.With("deviceID", in.Channel.DeviceID, "channelID", in.Channel.ChannelID)
+	if in.T == 1 && in.EndTime <= in.StartTime {
+		return ErrRecordRangeInvalid
+	}
+	log := slog.With("deviceID", in.Channel.DeviceID, "channelID", in.Channel.ChannelID, "type", in.T)
 	log.Info("开始播放流程")
 	ch, ok := g.svr.memoryStorer.GetChannel(in.Channel.DeviceID, in.Channel.ChannelID)
 	if !ok {
@@ -98,9 +106,11 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	stream, _ := g.streams.LoadOrStore(key, &Streams{})
 
 	// 提前分配 SSRC，用于 ZLM 端口绑定防串流
-	ssrc := g.getSSRC(0)
+	// SSRC 首位为流类型：0=实时，1=历史回放/下载（GB28181）
+	ssrc := g.getSSRC(in.T)
 	ssrcVal, _ := strconv.ParseUint(ssrc, 10, 64)
 	stream.ssrc = ssrc
+	stream.T = in.T
 
 	log.Debug("1. 开启RTP服务器等待接收视频流", "ssrc", ssrc)
 	// 开启RTP服务器等待接收视频流，传入 ssrc 让 ZLM 校验，防止其他设备往该端口推流
@@ -262,6 +272,81 @@ func buildPlaySDP(deviceID, channelID, ip string, port int, streamMode int8, ssr
 	return body
 }
 
+// buildPlaybackSDP 构造录像回放的 SDP 报文体（GB/T 28181-2011 10.2.4）。
+//
+// 与实时 buildPlaySDP 的差异：
+//  1. 会话名 s=Playback
+//  2. t= 行给出回放时段，取值为 Unix 秒——GB28181 对 RFC4566 的偏离
+//     （RFC4566 的 t= 为 NTP 秒，即 1900 纪元；gosdp 的 Timing 按 NTP 输出），
+//     因此 Timing 置空、由 insertTimingLine 手工插入正确的 t= 行
+//  3. 不附加实时的 f= 字段：回放控制字段格式厂商各异，缺省最兼容；
+//     倍速/暂停控制后续通过停止+按新时段重新 INVITE 实现
+func buildPlaybackSDP(deviceID, channelID, ip string, port int, streamMode int8, ssrc string, start, end int64) []byte {
+	protocol := "TCP/RTP/AVP"
+	if streamMode == 0 {
+		protocol = "RTP/AVP"
+	}
+
+	video := sdp.Media{
+		Description: sdp.MediaDescription{
+			Type:     "video",
+			Port:     port,
+			Formats:  []string{"96", "97", "98", "99"},
+			Protocol: protocol,
+		},
+	}
+	video.AddAttribute("recvonly")
+
+	switch streamMode {
+	case 1:
+		video.AddAttribute("setup", "passive")
+		video.AddAttribute("connection", "new")
+	case 2:
+		video.AddAttribute("setup", "active")
+		video.AddAttribute("connection", "new")
+	}
+	video.AddAttribute("rtpmap", "96", "PS/90000")
+	video.AddAttribute("rtpmap", "97", "MPEG4/90000")
+	video.AddAttribute("rtpmap", "98", "H264/90000")
+	video.AddAttribute("rtpmap", "99", "H265/90000")
+
+	msg := &sdp.Message{
+		Version: 0,
+		Origin: sdp.Origin{
+			Username:    deviceID,
+			NetworkType: "IN",
+			AddressType: "IP4",
+			Address:     ip,
+		},
+		Name: "Playback",
+		URI:  fmt.Sprintf("%s:0", channelID),
+		Connection: sdp.ConnectionData{
+			NetworkType: "IN",
+			AddressType: "IP4",
+			IP:          net.ParseIP(ip),
+		},
+		Timing: []sdp.Timing{}, // 编码期不输出 t= 行，下方手工插入 Unix 秒格式
+		Medias: []sdp.Media{video},
+		SSRC:   ssrc,
+	}
+
+	body := msg.Append(nil).AppendTo(nil)
+	return insertTimingLine(body, start, end)
+}
+
+// insertTimingLine 在 SDP 首个 m= 行之前插入 GB28181 格式的 t= 行（Unix 秒）。
+// gosdp 以 LF 分行，此处保持一致。
+func insertTimingLine(body []byte, start, end int64) []byte {
+	tLine := []byte(fmt.Sprintf("t=%d %d\n", start, end))
+	if idx := bytes.Index(body, []byte("m=")); idx > 0 {
+		out := make([]byte, 0, len(body)+len(tLine))
+		out = append(out, body[:idx]...)
+		out = append(out, tLine...)
+		return append(out, body[idx:]...)
+	}
+	return append(body, tLine...)
+}
+
 // sipPlayPush2 向摄像机发送 INVITE 请求拉取实时流。
 //
 // 为何不复用 wrapRequest 而独立构造：
@@ -287,7 +372,12 @@ func (g *GB28181API) sipPlayPush2(ch *Channel, in *PlayInput, port int, stream *
 	// SSRC 已在 Play 中提前分配并绑定到 ZLM 端口，此处直接使用
 	ssrc := stream.ssrc
 
-	body := buildPlaySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc)
+	var body []byte
+	if in.T == 1 {
+		body = buildPlaybackSDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc, in.StartTime, in.EndTime)
+	} else {
+		body = buildPlaySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc)
+	}
 	slog.Debug("INVITE SDP", "ssrc", ssrc, "channelID", ch.ChannelID, "body", string(body))
 
 	dev := ch.device
