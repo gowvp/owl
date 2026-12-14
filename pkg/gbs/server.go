@@ -39,6 +39,17 @@ type Server struct {
 	addressMu     sync.Mutex
 	addressConfig conf.SIP
 	fromAddress   *sip.Address
+
+	// watchdogCancel 取消下载看门狗 goroutine，随 Server.Close 一并释放
+	watchdogCancel context.CancelFunc
+}
+
+// Close 关闭 SIP 服务并停掉下载看门狗。
+func (s *Server) Close() {
+	if s.watchdogCancel != nil {
+		s.watchdogCancel()
+	}
+	s.Server.Close()
 }
 
 // resolveHost 将 host 统一为 IP：域名做 DNS 解析，IP 直接返回
@@ -91,6 +102,11 @@ func NewServer(cfg *conf.Bootstrap, store ipc.Adapter, sc sms.Core) (*Server, fu
 	api.svr = &c
 	// A committed configuration refreshes identity without restarting listeners.
 	svr.SetFromProvider(func() *sip.Address { return c.addressFor(api.sipConfig()) })
+
+	// 下载任务看门狗：周期清理卡在 starting/streaming 的下载任务，随 Close 取消。
+	wdCtx, wdCancel := context.WithCancel(context.Background())
+	c.watchdogCancel = wdCancel
+	go api.startDownloadWatchdog(wdCtx)
 
 	go svr.ListenUDPServer(fmt.Sprintf(":%d", cfg.Sip.Port))
 	go svr.ListenTCPServer(fmt.Sprintf(":%d", cfg.Sip.Port))

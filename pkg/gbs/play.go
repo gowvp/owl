@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,23 @@ import (
 	"github.com/gowvp/owl/pkg/gbs/sip"
 	"github.com/gowvp/owl/pkg/zlm"
 	sdp "github.com/panjjo/gosdp"
+)
+
+const (
+	// playInviteTimeout 单次 INVITE 交互（发送 + UDP 重传 + 等响应）的总预算。
+	// 超时即判定本次 INVITE 失败，而不是死等 SIP 事务 20s idle timeout。
+	playInviteTimeout = 10 * time.Second
+	// sipRetransmitInterval UDP 传输下 INVITE 无响应时的重传间隔。
+	// GB28181 多走 UDP，单个 INVITE 包丢失是「偶发播放失败」的主因，重传可恢复。
+	sipRetransmitInterval = 1 * time.Second
+)
+
+const (
+	// openRTPServerRetryAttempts openRtpServer 因 "stream already exists" 冲突时的重试次数。
+	// ZLM 释放旧流需要时间，单次固定 sleep 重试不可靠，改为多次带间隔重试。
+	openRTPServerRetryAttempts = 4
+	// openRTPServerRetryDelay 每次冲突重试前的等待，给 ZLM 留出清理时间。
+	openRTPServerRetryDelay = 300 * time.Millisecond
 )
 
 type PlayInput struct {
@@ -121,6 +139,17 @@ func trimStreamIDSuffix(streamID string) string {
 	return streamID
 }
 
+// IsHistoricalStream 判断 ZLM StreamID 是否为 GB28181 历史流（录像回放/录像下载）。
+//
+// 这类流由 pkg/gbs 自行建立、录制与销毁（下载流落在 Recording.StorageDir/device-download，
+// 回放流仅供拉流观看）。owl 平台侧的「本地录像」自动录制渠道（ZLM on_stream_changed 钩子）
+// 必须跳过它们：否则会把设备下载/回放流误录进本地录像列表（两渠道混淆），还会与 gbs 的
+// 下载录制争抢同一路流的 ZLM 录制，导致下载落错目录或录制失败。
+func IsHistoricalStream(streamID string) bool {
+	return strings.HasSuffix(streamID, playbackStreamSuffix) ||
+		strings.HasSuffix(streamID, downloadStreamSuffix)
+}
+
 // StopPlay 加锁的停止播放
 func (g *GB28181API) StopPlay(ctx context.Context, in *StopPlayInput) error {
 	ch, ok := g.svr.memoryStorer.GetChannel(in.Channel.DeviceID, in.Channel.ChannelID)
@@ -190,46 +219,20 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	ssrcVal, _ := strconv.ParseUint(ssrc, 10, 64)
 	stream.ssrc = ssrc
 	stream.T = in.T
+	// 记录国标设备/通道编码：streams key 里的 streamID 用的是 ipc 通道 ID（带类型后缀），
+	// 无法反推出国标通道编码。下载任务以 国标DeviceID:国标ChannelID 为 key，handleBYE
+	// 必须靠这里保存的编码才能把任务正确标记为 completed（否则会永远卡在 streaming）。
+	stream.DeviceID = in.Channel.DeviceID
+	stream.ChannelID = in.Channel.ChannelID
 
 	log.Debug("1. 开启RTP服务器等待接收视频流", "ssrc", ssrc)
-	// 开启RTP服务器等待接收视频流，传入 ssrc 让 ZLM 校验，防止其他设备往该端口推流
-	resp, err := g.sms.OpenRTPServer(in.SMS, zlm.OpenRTPServerRequest{
-		TCPMode:  in.StreamMode,
-		StreamID: streamID,
-		SSRC:     ssrcVal,
-	})
+	// 开启RTP服务器等待接收视频流，传入 ssrc 让 ZLM 校验，防止其他设备往该端口推流。
+	// 遇 "stream already exists" 冲突时带退避重试（ZLM 释放旧流需要时间）。
+	resp, err := g.openRTPServerWithRetry(in, streamID, ssrcVal)
 	if err != nil {
 		log.Debug("1.1. 开启RTP服务器失败", "err", err)
-		// 如果是因为流已存在，先关闭再重新打开
-		if strings.Contains(err.Error(), "already exists") || strings.Contains(err.Error(), "-300") {
-			log.Info("RTP服务器已存在，尝试关闭后重新打开", "stream_id", streamID)
-			// 关闭旧的 RTP 服务器
-			_, closeErr := g.sms.CloseRTPServer(in.SMS, zlm.CloseRTPServerRequest{
-				StreamID: streamID,
-			})
-			if closeErr != nil {
-				log.Warn("关闭旧的RTP服务器失败", "err", closeErr)
-			} else {
-				log.Info("已关闭旧的RTP服务器，等待清理")
-				// 等待一小段时间让 ZLM 清理资源
-				time.Sleep(500 * time.Millisecond)
-			}
-			// 重新打开 RTP 服务器
-			resp, err = g.sms.OpenRTPServer(in.SMS, zlm.OpenRTPServerRequest{
-				TCPMode:  in.StreamMode,
-				StreamID: streamID,
-				SSRC:     ssrcVal,
-			})
-			if err != nil {
-				log.Debug("1.2. 重新开启RTP服务器失败", "err", err)
-				wsnotify.IPCWarn("RTP服务器开启失败: "+err.Error(), in.Channel.DeviceID, in.Channel.ChannelID)
-				return err
-			}
-			log.Info("成功重新打开RTP服务器", "port", resp.Port)
-		} else {
-			wsnotify.IPCWarn("RTP服务器开启失败: "+err.Error(), in.Channel.DeviceID, in.Channel.ChannelID)
-			return err
-		}
+		wsnotify.IPCWarn("RTP服务器开启失败: "+err.Error(), in.Channel.DeviceID, in.Channel.ChannelID)
+		return err
 	}
 
 	log.Debug("2. 发送SDP请求", "port", resp.Port)
@@ -248,6 +251,39 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	}
 
 	return nil
+}
+
+// openRTPServerWithRetry 开启 ZLM RTP 接收端口。遇到 "stream already exists"
+// 冲突时先关闭旧端口再重试，最多 openRTPServerRetryAttempts 次，每次间隔
+// openRTPServerRetryDelay，给 ZLM 留出清理时间。非冲突错误立即返回，避免无谓等待。
+func (g *GB28181API) openRTPServerWithRetry(in *PlayInput, streamID string, ssrcVal uint64) (*zlm.OpenRTPServerResponse, error) {
+	var lastErr error
+	for attempt := 1; attempt <= openRTPServerRetryAttempts; attempt++ {
+		resp, err := g.sms.OpenRTPServer(in.SMS, zlm.OpenRTPServerRequest{
+			TCPMode:  in.StreamMode,
+			StreamID: streamID,
+			SSRC:     ssrcVal,
+		})
+		if err == nil {
+			if attempt > 1 {
+				slog.Info("成功重新打开RTP服务器", "stream_id", streamID, "port", resp.Port, "attempt", attempt)
+			}
+			return resp, nil
+		}
+		lastErr = err
+		// 仅 "流已存在" 值得重试；其余错误（参数非法、ZLM 离线等）立即失败
+		if !strings.Contains(err.Error(), "already exists") && !strings.Contains(err.Error(), "-300") {
+			return nil, err
+		}
+		slog.Warn("RTP服务器已存在，关闭旧端口后重试", "stream_id", streamID, "attempt", attempt, "err", err)
+		if _, cerr := g.sms.CloseRTPServer(in.SMS, zlm.CloseRTPServerRequest{StreamID: streamID}); cerr != nil {
+			slog.Warn("关闭旧RTP服务器失败", "stream_id", streamID, "err", cerr)
+		}
+		if attempt < openRTPServerRetryAttempts {
+			time.Sleep(openRTPServerRetryDelay)
+		}
+	}
+	return nil, lastErr
 }
 
 // GetIP 判断输入字符串并返回对应的IP地址
@@ -525,10 +561,19 @@ func (g *GB28181API) sipPlayPush2(ch *Channel, in *PlayInput, port int, stream *
 		slog.Error("INVITE 发送失败", "channelID", ch.ChannelID, "ssrc", ssrc, "err", err)
 		return err
 	}
-	resp, err := sipResponse(tx)
+	// 等待响应并启用 UDP 重传：INVITE 包丢失时按 sipRetransmitInterval 重发
+	// （同 branch/CallID），避免单个 UDP 包丢失导致硬失败。总预算 playInviteTimeout。
+	ctx, cancel := context.WithTimeout(context.Background(), playInviteTimeout)
+	defer cancel()
+	resp, err := tx.WaitResponse(ctx, req, sipRetransmitInterval)
 	if err != nil {
 		slog.Error("INVITE 等待响应失败", "channelID", ch.ChannelID, "ssrc", ssrc, "err", err)
 		return err
+	}
+	if resp.StatusCode() != http.StatusOK {
+		slog.Error("INVITE 被设备拒绝", "channelID", ch.ChannelID, "ssrc", ssrc,
+			"status", resp.StatusCode(), "reason", resp.Reason())
+		return fmt.Errorf("INVITE 失败: %d %s", resp.StatusCode(), resp.Reason())
 	}
 
 	if contact, _ := resp.Contact(); contact == nil {

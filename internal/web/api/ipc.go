@@ -427,13 +427,16 @@ func (a IPCAPI) getDownload(c *gin.Context, in *channelIDInput) (any, error) {
 	return task, nil
 }
 
-// listDownloadFiles 列出通道已归档的下载文件
+// listDownloadFiles 列出通道已归档的下载文件。
+// 下载录像由 ZLM 按「下载流 StreamID」归档，而下载流 StreamID = PlayStreamID(通道ID, 2)
+// （= 通道ID + "_download"，与实时预览隔离）。因此这里必须用带后缀的下载流 ID 定位目录，
+// 用裸通道 ID 会查错目录、永远列不到文件。
 func (a IPCAPI) listDownloadFiles(c *gin.Context, in *channelIDInput) (any, error) {
 	ch, err := a.ipc.GetChannel(c.Request.Context(), in.ID)
 	if err != nil {
 		return nil, err
 	}
-	files, err := a.uc.SipServer.ListDownloadFiles(ch.ID)
+	files, err := a.uc.SipServer.ListDownloadFiles(gbs.PlayStreamID(ch.ID, 2))
 	if err != nil {
 		return nil, err
 	}
@@ -442,10 +445,11 @@ func (a IPCAPI) listDownloadFiles(c *gin.Context, in *channelIDInput) (any, erro
 
 // serveDownloadFile 下载归档的录像文件。
 // 使用 gin 的 File 走 http.ServeFile，原生支持 Range（浏览器可边下边播）。
+// 目录定位与 listDownloadFiles 一致：用带 "_download" 后缀的下载流 ID。
 func (a IPCAPI) serveDownloadFile(c *gin.Context) {
 	channelID := c.Param("id")
 	name := c.Param("name")
-	abs, err := a.uc.SipServer.ResolveDownloadFile(channelID, name)
+	abs, err := a.uc.SipServer.ResolveDownloadFile(gbs.PlayStreamID(channelID, 2), name)
 	if err != nil {
 		if errors.Is(err, gbs.ErrDownloadFileInvalid) {
 			c.JSON(http.StatusBadRequest, gin.H{"msg": "文件名非法"})

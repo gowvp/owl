@@ -13,23 +13,47 @@ import (
 
 // 下载任务状态
 const (
-	DownloadStateStreaming = "streaming" // INVITE 已建立，录制进行中
-	DownloadStateCompleted = "completed" // 设备 BYE 结束，ZLM 归档文件
+	DownloadStateStarting  = "starting"  // 已受理，INVITE/录制启动中（异步建立）
+	DownloadStateStreaming = "streaming" // INVITE 已建立且录制已启动，设备推流中
+	DownloadStateCompleted = "completed" // 设备 BYE 结束且已校验到非空归档文件
 	DownloadStateStopped   = "stopped"   // 平台主动停止
-	DownloadStateFailed    = "failed"    // INVITE 或启动录制失败
+	DownloadStateFailed    = "failed"    // INVITE/录制失败、看门狗超时或完成校验失败
 )
 
-// DownloadTask 设备录像下载任务（内存态，进程重启即清空）
+// 下载任务超时与看门狗参数。
+// GB28181 下载是「尽速推流」（文件传输而非实时），正常远快于实时时长；
+// 这里给出充足冗余，主要用于兜住「设备不 BYE / BYE 丢失 / 录制未建立」导致的永久滞留。
+const (
+	// downloadSetupTimeout starting 状态最长停留时间。INVITE(≤10s)+录制启动(≤20s) 正常应在
+	// 30s 内完成，超过即视为异常，看门狗标记 failed 并清理流。
+	downloadSetupTimeout = 60 * time.Second
+	// downloadStreamMaxTimeout streaming 状态最长停留时间（下载墙钟上限）。
+	downloadStreamMaxTimeout = 2 * time.Hour
+	// downloadWatchInterval 看门狗扫描周期。
+	downloadWatchInterval = 30 * time.Second
+	// downloadVerifyAttempts / downloadVerifyInterval 设备 BYE 后校验归档文件的轮询次数与间隔。
+	// ZLM 在流关闭后才异步封口 mp4，需给其留出落盘时间。
+	downloadVerifyAttempts = 10
+	downloadVerifyInterval = 1 * time.Second
+)
+
+// DownloadTask 设备录像下载任务（内存态，进程重启即清空）。
+// 持久化/重启恢复见 P4 规划；当前为内存态 + 看门狗兜底。
 type DownloadTask struct {
 	DeviceID  string `json:"device_id"`
 	ChannelID string `json:"channel_id"`
 	StartTime int64  `json:"start_time"` // 录像起始时间，Unix 秒
 	EndTime   int64  `json:"end_time"`   // 录像结束时间，Unix 秒
 	State     string `json:"state"`
+	// Message 失败/停止原因，便于调用方轮询时定位问题
+	Message string `json:"message,omitempty"`
 	// FileDir 归档子目录名（位于 Recording.StorageDir 下）
 	FileDir   string `json:"file_dir"`
 	CreatedAt int64  `json:"created_at"`
 	UpdatedAt int64  `json:"updated_at"`
+	// channelUID 内部字段：ipc.Channel.ID（ZLM streamID 的构成部分）。
+	// 看门狗清理需要它来重建 StopPlayInput（streams key 按 ipc ID 组织）。
+	channelUID string `json:"-"`
 }
 
 // DownloadInput 下载请求参数
@@ -50,15 +74,41 @@ func downloadTaskKey(deviceID, channelID string) string {
 // INVITE 成功后对 ZLM 启动 mp4 录制；设备尽速推文件，BYE 结束后
 // handleBYE 标记任务 completed，ZLM 随即归档文件到录制目录。
 // 停止复用 StopPlay（同一 streams key，BYE 逻辑通用）。
+// Download 发起设备录像下载（GB28181）。
+//
+// 采用「异步受理」：参数校验通过后立即建一个 starting 任务并返回，建立 INVITE 流与
+// 启动录制放到后台 goroutine（runDownloadSetup）。这样 POST /channels/:id/download
+// 不再同步阻塞最长 ~30s（INVITE 重传 + 录制启动重试），调用方通过 GET /channels/:id/download
+// 轮询任务状态即可。参数级错误（时段非法）仍同步返回。
 func (g *GB28181API) Download(in *DownloadInput) error {
 	if in.EndTime <= in.StartTime {
 		return ErrRecordRangeInvalid
 	}
-	key := downloadTaskKey(in.Channel.DeviceID, in.Channel.ChannelID)
 
 	// 清理旧任务（若有）：新下载会先停掉旧流，旧任务标记为 stopped
 	g.markDownloadTask(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateStopped)
 
+	key := downloadTaskKey(in.Channel.DeviceID, in.Channel.ChannelID)
+	now := time.Now().Unix()
+	g.downloads.Store(key, &DownloadTask{
+		DeviceID:   in.Channel.DeviceID,
+		ChannelID:  in.Channel.ChannelID,
+		StartTime:  in.StartTime,
+		EndTime:    in.EndTime,
+		State:      DownloadStateStarting,
+		FileDir:    downloadSubDir,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+		channelUID: in.Channel.ID,
+	})
+
+	go g.runDownloadSetup(in, key)
+	return nil
+}
+
+// runDownloadSetup 后台建立下载流并启动录制，按结果推进任务状态：
+// 成功 → streaming；INVITE 失败或录制启动失败 → failed（并尽力停掉已建立的流）。
+func (g *GB28181API) runDownloadSetup(in *DownloadInput, key string) {
 	// 复用播放流程建立流（T=2 → SDP s=Download）
 	if err := g.Play(&PlayInput{
 		Channel:    in.Channel,
@@ -68,57 +118,36 @@ func (g *GB28181API) Download(in *DownloadInput) error {
 		StartTime:  in.StartTime,
 		EndTime:    in.EndTime,
 	}); err != nil {
-		g.downloads.Store(key, &DownloadTask{
-			DeviceID:  in.Channel.DeviceID,
-			ChannelID: in.Channel.ChannelID,
-			StartTime: in.StartTime,
-			EndTime:   in.EndTime,
-			State:     DownloadStateFailed,
-			CreatedAt: time.Now().Unix(),
-			UpdatedAt: time.Now().Unix(),
-		})
-		return err
+		slog.Warn("download: 建立回放流失败", "err", err)
+		g.markDownloadTaskMsg(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateFailed, "建立回放流失败: "+err.Error())
+		return
 	}
 
-	// 启动下载流录制。
-	// INVITE 刚返回 200 OK 时设备尚未开始推送 RTP，ZLM 侧流还不存在，
-	// 直接 startRecord 会被拒绝（can not find the stream）。这里带重试等待流建立。
+	// 启动下载流录制。INVITE 刚返回 200 OK 时设备尚未推 RTP，ZLM 侧流还不存在，
+	// 直接 startRecord 会被拒绝（can not find the stream），故带重试等待流建立。
 	if err := g.startRecordWithRetry(in); err != nil {
 		slog.Warn("download: 启动录制失败，停止流", "err", err)
 		downloadT := 2
 		_ = g.StopPlay(context.TODO(), &StopPlayInput{Channel: in.Channel, T: &downloadT})
-		g.downloads.Store(key, &DownloadTask{
-			DeviceID:  in.Channel.DeviceID,
-			ChannelID: in.Channel.ChannelID,
-			StartTime: in.StartTime,
-			EndTime:   in.EndTime,
-			State:     DownloadStateFailed,
-			CreatedAt: time.Now().Unix(),
-			UpdatedAt: time.Now().Unix(),
-		})
-		return err
+		g.markDownloadTaskMsg(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateFailed, "启动录制失败: "+err.Error())
+		return
 	}
 
-	now := time.Now().Unix()
-	g.downloads.Store(key, &DownloadTask{
-		DeviceID:  in.Channel.DeviceID,
-		ChannelID: in.Channel.ChannelID,
-		StartTime: in.StartTime,
-		EndTime:   in.EndTime,
-		State:     DownloadStateStreaming,
-		FileDir:   downloadSubDir,
-		CreatedAt: now,
-		UpdatedAt: now,
-	})
+	g.markDownloadTaskMsg(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateStreaming, "")
 	slog.Info("download: 下载任务已启动",
 		"device_id", in.Channel.DeviceID, "channel_id", in.Channel.ChannelID,
-		"start", in.StartTime, "end", in.EndTime)
-	return nil
+		"start", in.StartTime, "end", in.EndTime, "key", key)
 }
 
-// markDownloadTask 标记下载任务的终止状态。
-// completed/failed 为终态，不被后续停止覆盖；copy-on-write 避免并发读写竞争。
+// markDownloadTask 标记下载任务状态（不带原因）。
+// completed/failed 为终态，不被后续状态覆盖；copy-on-write 避免并发读写竞争。
 func (g *GB28181API) markDownloadTask(deviceID, channelID, state string) {
+	g.markDownloadTaskMsg(deviceID, channelID, state, "")
+}
+
+// markDownloadTaskMsg 以 copy-on-write 更新任务状态与原因。
+// completed/failed 为终态，不被后续状态覆盖（避免已完成的下载被 stop/超时误改）。
+func (g *GB28181API) markDownloadTaskMsg(deviceID, channelID, state, message string) {
 	key := downloadTaskKey(deviceID, channelID)
 	v, ok := g.downloads.Load(key)
 	if !ok {
@@ -128,13 +157,108 @@ func (g *GB28181API) markDownloadTask(deviceID, channelID, state string) {
 	if task.State == DownloadStateCompleted || task.State == DownloadStateFailed {
 		return
 	}
-	if task.State == state {
+	if task.State == state && message == "" {
 		return
 	}
 	next := *task
 	next.State = state
+	if message != "" {
+		next.Message = message
+	}
 	next.UpdatedAt = time.Now().Unix()
 	g.downloads.Store(key, &next)
+}
+
+// verifyAndCompleteDownload 设备 BYE 结束后校验下载是否真产出了归档文件。
+//
+// ZLM 在流关闭后才异步封口 mp4，立即查目录可能为空，故延迟轮询 downloadVerifyAttempts 次；
+// 确认存在非空文件才标 completed，否则标 failed——杜绝「设备一 BYE 就报 completed、
+// 实际一个文件都没有」的假成功。streamID 为下载流的 ZLM StreamID（{ipcID}_download），
+// 归档目录即以其命名，与 ListDownloadFiles/录制路径一致。
+func (g *GB28181API) verifyAndCompleteDownload(deviceID, channelID, streamID string) {
+	go func() {
+		for attempt := 1; attempt <= downloadVerifyAttempts; attempt++ {
+			files, err := g.ListDownloadFiles(streamID)
+			if err == nil {
+				var total int64
+				for _, f := range files {
+					total += f.Size
+				}
+				if total > 0 {
+					g.markDownloadTask(deviceID, channelID, DownloadStateCompleted)
+					slog.Info("download: 校验到归档文件，标记 completed",
+						"device_id", deviceID, "channel_id", channelID,
+						"files", len(files), "bytes", total, "stream", streamID)
+					return
+				}
+			}
+			time.Sleep(downloadVerifyInterval)
+		}
+		slog.Warn("download: 未校验到归档文件，标记 failed",
+			"device_id", deviceID, "channel_id", channelID, "stream", streamID)
+		g.markDownloadTaskMsg(deviceID, channelID, DownloadStateFailed, "设备已结束推送，但未产出可下载的录像文件")
+	}()
+}
+
+// startDownloadWatchdog 启动下载任务看门狗：周期扫描，把卡在 starting/streaming 超过
+// 上限的任务标记 failed 并尽力清理流，避免任务永久滞留、RTP 端口长期被占用。
+// 由 NewServer 在进程生命周期内启动一次。
+func (g *GB28181API) startDownloadWatchdog(ctx context.Context) {
+	ticker := time.NewTicker(downloadWatchInterval)
+	defer ticker.Stop()
+	slog.Info("download watchdog started", "interval", downloadWatchInterval.String(),
+		"setup_timeout", downloadSetupTimeout.String(), "stream_timeout", downloadStreamMaxTimeout.String())
+	for {
+		select {
+		case <-ctx.Done():
+			slog.Info("download watchdog stopped")
+			return
+		case <-ticker.C:
+			g.scanDownloadTasks()
+		}
+	}
+}
+
+// scanDownloadTasks 扫描所有下载任务，对超时的 starting/streaming 任务做失败处理 + 清理。
+func (g *GB28181API) scanDownloadTasks() {
+	now := time.Now().Unix()
+	g.downloads.Range(func(_, v any) bool {
+		task, ok := v.(*DownloadTask)
+		if !ok {
+			return true
+		}
+		switch task.State {
+		case DownloadStateStarting:
+			if now-task.UpdatedAt > int64(downloadSetupTimeout.Seconds()) {
+				slog.Warn("download watchdog: starting 超时，标记 failed 并清理",
+					"device_id", task.DeviceID, "channel_id", task.ChannelID)
+				g.markDownloadTaskMsg(task.DeviceID, task.ChannelID, DownloadStateFailed, "启动超时：设备未响应或录制未建立")
+				g.cleanupDownloadStream(task)
+			}
+		case DownloadStateStreaming:
+			if now-task.UpdatedAt > int64(downloadStreamMaxTimeout.Seconds()) {
+				slog.Warn("download watchdog: streaming 超时，标记 failed 并清理",
+					"device_id", task.DeviceID, "channel_id", task.ChannelID)
+				g.markDownloadTaskMsg(task.DeviceID, task.ChannelID, DownloadStateFailed, "下载超时：设备长时间未结束推送")
+				g.cleanupDownloadStream(task)
+			}
+		}
+		return true
+	})
+}
+
+// cleanupDownloadStream 尽力停止下载残留流（发 BYE + 清理 streams 条目）。
+// 设备已离线时 StopPlay 会返回 ErrDeviceNotExist，属预期，ZLM RTP 端口会自行回收。
+func (g *GB28181API) cleanupDownloadStream(task *DownloadTask) {
+	two := 2
+	in := &StopPlayInput{
+		Channel: &ipc.Channel{ID: task.channelUID, DeviceID: task.DeviceID, ChannelID: task.ChannelID},
+		T:       &two,
+	}
+	if err := g.StopPlay(context.TODO(), in); err != nil {
+		slog.Debug("download watchdog: 清理流失败（设备可能已离线）",
+			"device_id", task.DeviceID, "channel_id", task.ChannelID, "err", err)
+	}
 }
 
 // DownloadTask 返回通道的下载任务，不存在时返回 nil
