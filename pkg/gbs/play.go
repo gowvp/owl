@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -17,15 +16,6 @@ import (
 	"github.com/gowvp/owl/pkg/gbs/sip"
 	"github.com/gowvp/owl/pkg/zlm"
 	sdp "github.com/panjjo/gosdp"
-)
-
-const (
-	// playInviteTimeout 单次 INVITE 交互（发送 + UDP 重传 + 等响应）的总预算。
-	// 超时即判定本次 INVITE 失败，而不是死等 SIP 事务 20s idle timeout。
-	playInviteTimeout = 10 * time.Second
-	// sipRetransmitInterval UDP 传输下 INVITE 无响应时的重传间隔。
-	// GB28181 多走 UDP，单个 INVITE 包丢失是「偶发播放失败」的主因，重传可恢复。
-	sipRetransmitInterval = 1 * time.Second
 )
 
 const (
@@ -587,19 +577,15 @@ func (g *GB28181API) sipPlayPush2(ch *Channel, in *PlayInput, port int, stream *
 		slog.Error("INVITE 发送失败", "channelID", ch.ChannelID, "ssrc", ssrc, "err", err)
 		return err
 	}
-	// 等待响应并启用 UDP 重传：INVITE 包丢失时按 sipRetransmitInterval 重发
-	// （同 branch/CallID），避免单个 UDP 包丢失导致硬失败。总预算 playInviteTimeout。
-	ctx, cancel := context.WithTimeout(context.Background(), playInviteTimeout)
-	defer cancel()
-	resp, err := tx.WaitResponse(ctx, req, sipRetransmitInterval)
+	// 回退到原始 INVITE 等待行为：sipResponse/GetResponse 单次发送、靠 SIP 事务 20s
+	// idle timeout 兜底、不做应用层重传。此前引入的"1s 重传 + 10s 总预算"在部分 NVR
+	// （如 gbr6res）上适得其反——设备对重复 INVITE 不应答、或应答慢于 10s，导致
+	// context deadline exceeded、实时视频完全拉不起来。先恢复已知可用行为，重传策略
+	// 待拿到设备侧抓包后再稳妥评估。
+	resp, err := sipResponse(tx)
 	if err != nil {
 		slog.Error("INVITE 等待响应失败", "channelID", ch.ChannelID, "ssrc", ssrc, "err", err)
 		return err
-	}
-	if resp.StatusCode() != http.StatusOK {
-		slog.Error("INVITE 被设备拒绝", "channelID", ch.ChannelID, "ssrc", ssrc,
-			"status", resp.StatusCode(), "reason", resp.Reason())
-		return fmt.Errorf("INVITE 失败: %d %s", resp.StatusCode(), resp.Reason())
 	}
 
 	if contact, _ := resp.Contact(); contact == nil {
