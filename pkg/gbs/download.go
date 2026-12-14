@@ -134,6 +134,12 @@ func (g *GB28181API) runDownloadSetup(in *DownloadInput, key string) {
 		slog.Warn("download: 该 SDP 方式未能建立可录制的流，尝试下一种", "sdp_session", a.session, "err", err)
 	}
 	g.markDownloadTaskMsg(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateFailed, "未能建立录像流: "+lastErr)
+	// 全部失败：尽力清理可能残留的下载流（先标 failed，随后 StopPlay 的 stopped 不会覆盖终态）
+	g.cleanupDownloadStream(&DownloadTask{
+		DeviceID:   in.Channel.DeviceID,
+		ChannelID:  in.Channel.ChannelID,
+		channelUID: in.Channel.ID,
+	})
 }
 
 // tryDownloadStream 以指定 SDP 会话名建立下载流并启动录制。成功返回 true；失败会停掉
@@ -152,8 +158,10 @@ func (g *GB28181API) tryDownloadStream(in *DownloadInput, session string) (bool,
 	}
 	// INVITE 200 OK 后设备才开始推 RTP，ZLM 需先收到首包才注册流，startRecord 带重试等待。
 	if err := g.startRecordWithRetry(in); err != nil {
+		// 精准清理这条残留流：只停 T=2 下载流（stopPlayStreamOnly），既不误伤实时预览，
+		// 也不像公共 StopPlay 那样把任务标成 stopped——回退重试中的中间态不应让客户端误以为已被停止。
 		downloadT := 2
-		_ = g.StopPlay(context.TODO(), &StopPlayInput{Channel: in.Channel, T: &downloadT})
+		_ = g.stopPlayStreamOnly(&StopPlayInput{Channel: in.Channel, T: &downloadT})
 		return false, "启动录制失败: " + err.Error()
 	}
 	return true, ""
