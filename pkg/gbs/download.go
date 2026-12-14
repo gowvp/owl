@@ -106,37 +106,57 @@ func (g *GB28181API) Download(in *DownloadInput) error {
 	return nil
 }
 
-// runDownloadSetup 后台建立下载流并启动录制，按结果推进任务状态：
-// 成功 → streaming；INVITE 失败或录制启动失败 → failed（并尽力停掉已建立的流）。
+// runDownloadSetup 后台建立下载流并启动录制，按结果推进任务状态。
+//
+// 两级尝试：先按标准 Download SDP；不少设备不支持 Download 命令（收 INVITE 回 200
+// 却从不推流），此时自动回退用 Playback SDP 再试一次——仍走 T=2 下载链路（流 ID /
+// 归档目录 / 任务标记都不变），只把 SDP 会话名换成 Playback 诱使设备推流录制。
+// 两种都失败才标 failed。Download 能力正常的设备第一次即成功，行为与旧版一致。
 func (g *GB28181API) runDownloadSetup(in *DownloadInput, key string) {
-	// 复用播放流程建立流（T=2 → SDP s=Download）
-	if err := g.Play(&PlayInput{
-		Channel:    in.Channel,
-		SMS:        in.SMS,
-		StreamMode: in.StreamMode,
-		T:          2,
-		StartTime:  in.StartTime,
-		EndTime:    in.EndTime,
-	}); err != nil {
-		slog.Warn("download: 建立回放流失败", "err", err)
-		g.markDownloadTaskMsg(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateFailed, "建立回放流失败: "+err.Error())
-		return
+	attempts := []struct {
+		session string
+		note    string
+	}{
+		{"Download", ""},
+		{"Playback", "设备不支持 Download，已回退为回放方式录制"},
 	}
+	var lastErr string
+	for _, a := range attempts {
+		ok, err := g.tryDownloadStream(in, a.session)
+		if ok {
+			g.markDownloadTaskMsg(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateStreaming, a.note)
+			slog.Info("download: 下载任务已启动",
+				"device_id", in.Channel.DeviceID, "channel_id", in.Channel.ChannelID,
+				"sdp_session", a.session, "start", in.StartTime, "end", in.EndTime, "key", key)
+			return
+		}
+		lastErr = err
+		slog.Warn("download: 该 SDP 方式未能建立可录制的流，尝试下一种", "sdp_session", a.session, "err", err)
+	}
+	g.markDownloadTaskMsg(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateFailed, "未能建立录像流: "+lastErr)
+}
 
-	// 启动下载流录制。INVITE 刚返回 200 OK 时设备尚未推 RTP，ZLM 侧流还不存在，
-	// 直接 startRecord 会被拒绝（can not find the stream），故带重试等待流建立。
+// tryDownloadStream 以指定 SDP 会话名建立下载流并启动录制。成功返回 true；失败会停掉
+// 已建立的流并返回原因，供调用方换另一种 SDP 会话名重试。
+func (g *GB28181API) tryDownloadStream(in *DownloadInput, session string) (bool, string) {
+	if err := g.Play(&PlayInput{
+		Channel:           in.Channel,
+		SMS:               in.SMS,
+		StreamMode:        in.StreamMode,
+		T:                 2,
+		StartTime:         in.StartTime,
+		EndTime:           in.EndTime,
+		HistorySDPSession: session,
+	}); err != nil {
+		return false, "建立流失败: " + err.Error()
+	}
+	// INVITE 200 OK 后设备才开始推 RTP，ZLM 需先收到首包才注册流，startRecord 带重试等待。
 	if err := g.startRecordWithRetry(in); err != nil {
-		slog.Warn("download: 启动录制失败，停止流", "err", err)
 		downloadT := 2
 		_ = g.StopPlay(context.TODO(), &StopPlayInput{Channel: in.Channel, T: &downloadT})
-		g.markDownloadTaskMsg(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateFailed, "启动录制失败: "+err.Error())
-		return
+		return false, "启动录制失败: " + err.Error()
 	}
-
-	g.markDownloadTaskMsg(in.Channel.DeviceID, in.Channel.ChannelID, DownloadStateStreaming, "")
-	slog.Info("download: 下载任务已启动",
-		"device_id", in.Channel.DeviceID, "channel_id", in.Channel.ChannelID,
-		"start", in.StartTime, "end", in.EndTime, "key", key)
+	return true, ""
 }
 
 // markDownloadTask 标记下载任务状态（不带原因）。
