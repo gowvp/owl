@@ -44,6 +44,19 @@ type PlayInput struct {
 	T         int
 	StartTime int64 // 回放/下载起始时间，Unix 秒
 	EndTime   int64 // 回放/下载结束时间，Unix 秒
+	// HistorySDPSession 覆盖历史流（T>=1）SDP 的会话名 s=。缺省：T=1→"Playback"、T=2→"Download"。
+	// 用于"下载回退"：部分设备不支持 Download 命令（收 INVITE 回 200 却从不推流），但支持
+	// Playback；此时仍以 T=2 走下载链路（流 ID / 归档目录 / 任务标记都不变），只把 SDP 会话名
+	// 换成 Playback 诱使设备推流录制。留空则按 T 取默认会话名，行为与旧版完全一致。
+	HistorySDPSession string
+}
+
+// historySession 历史流 SDP 会话名：优先取覆盖值，为空回退默认值。
+func historySession(override, def string) string {
+	if override != "" {
+		return override
+	}
+	return def
 }
 
 type StopPlayInput struct {
@@ -496,9 +509,9 @@ func (g *GB28181API) sipPlayPush2(ch *Channel, in *PlayInput, port int, stream *
 	var body []byte
 	switch in.T {
 	case 1:
-		body = buildHistorySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc, in.StartTime, in.EndTime, "Playback")
+		body = buildHistorySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc, in.StartTime, in.EndTime, historySession(in.HistorySDPSession, "Playback"))
 	case 2:
-		body = buildHistorySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc, in.StartTime, in.EndTime, "Download")
+		body = buildHistorySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc, in.StartTime, in.EndTime, historySession(in.HistorySDPSession, "Download"))
 	default:
 		body = buildPlaySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc)
 	}

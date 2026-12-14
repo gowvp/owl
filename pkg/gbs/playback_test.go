@@ -66,6 +66,26 @@ func TestBuildDownloadSDP(t *testing.T) {
 	}
 }
 
+// TestHistorySessionOverride 验证下载回退：T=2 下载链路可把 SDP 会话名覆盖成 Playback，
+// 且生成的 SDP 依然合法（s=Playback + Unix 秒 t= 行）。用于不支持 Download 命令的设备。
+func TestHistorySessionOverride(t *testing.T) {
+	if got := historySession("", "Download"); got != "Download" {
+		t.Fatalf("空覆盖应回退默认会话名，实际 %q", got)
+	}
+	if got := historySession("Playback", "Download"); got != "Playback" {
+		t.Fatalf("非空覆盖应生效，实际 %q", got)
+	}
+	const devID = "34020000002000000001"
+	body := string(buildHistorySDP(devID, "34020000002000020001", "192.168.1.100", 5060, 0,
+		"1320000001", 1765000000, 1765003600, historySession("Playback", "Download")))
+	if !strings.Contains(body, "s=Playback") {
+		t.Fatalf("回退 SDP 会话名应为 Playback：\n%s", body)
+	}
+	if !strings.Contains(body, "t=1765000000 1765003600") {
+		t.Fatalf("回退 SDP 应携带 Unix 秒 t= 时段：\n%s", body)
+	}
+}
+
 func TestDownloadTaskLifecycle(t *testing.T) {
 	api := &GB28181API{}
 	const devID, chID = "dev1", "ch1"
