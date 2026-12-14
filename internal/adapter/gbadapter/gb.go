@@ -3,6 +3,7 @@ package gbadapter
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"github.com/gowvp/owl/internal/core/ipc"
 	"github.com/gowvp/owl/internal/core/sms"
@@ -47,6 +48,16 @@ func (a *Adapter) OnStreamChanged(ctx context.Context, app, stream string) error
 }
 
 // OnStreamNotFound implements ipc.Protocoler.
+//
+// ZLM 在"有人拉流但流不存在"时回调本钩子触发国标设备推流。关键点：ZLM 对钩子有超时
+// （hook.timeoutSec，常见仅 10s），而 gbs.Play 要同步走完 openRtpServer + SIP INVITE +
+// 等设备应答 + ACK。设备稍慢或抖动（尤其多通道共用一把 device.playMutex 时互相排队），
+//  handler 就会超过钩子超时 → ZLM 判失败 → 前端播放失败 → 用户被迫反复"点开"才出画面
+// （即"实时视频要点开三次才能播"）。
+//
+// 因此这里把前置查询在请求 ctx 内同步完成（结果在起 goroutine 前已取好），随后把真正
+// 的拉流 INVITE 放进后台 goroutine，钩子立即应答；ZLM 转为正常等待流出现即可，不再被
+// 钩子超时卡死。异步拉流的失败仅记录日志（钩子已应答，无法再回传错误）。
 func (a *Adapter) OnStreamNotFound(ctx context.Context, app string, stream string) error {
 	ch, err := a.adapter.GetChannel(ctx, stream)
 	if err != nil {
@@ -63,11 +74,17 @@ func (a *Adapter) OnStreamNotFound(ctx context.Context, app string, stream strin
 		return err
 	}
 
-	return a.gbs.Play(&gbs.PlayInput{
+	input := &gbs.PlayInput{
 		Channel:    ch,
 		StreamMode: dev.StreamMode,
 		SMS:        svr,
-	})
+	}
+	go func() {
+		if err := a.gbs.Play(input); err != nil {
+			slog.Info("gbadapter: OnStreamNotFound 异步拉流失败", "stream", stream, "err", err)
+		}
+	}()
+	return nil
 }
 
 // QueryCatalog implements ipc.Protocoler.
