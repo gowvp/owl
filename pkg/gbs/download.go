@@ -241,10 +241,35 @@ func (g *GB28181API) scanDownloadTasks() {
 					"device_id", task.DeviceID, "channel_id", task.ChannelID)
 				g.markDownloadTaskMsg(task.DeviceID, task.ChannelID, DownloadStateFailed, "下载超时：设备长时间未结束推送")
 				g.cleanupDownloadStream(task)
+			} else if g.isDownloadStreamGone(task) {
+				// 设备已推完、下载流已从 ZLM 注销，但没等到设备 BYE（不少 NVR 推完文件只停
+				// RTP、不发 BYE）。此时 mp4 通常已归档，转入完成校验：校验到非空文件即
+				// completed，否则 failed。避免任务干等 BYE / 2h 超时一直停在 streaming。
+				// 校验 goroutine ≤ downloadVerifyAttempts×interval，远小于看门狗周期，不会被重复触发。
+				slog.Info("download watchdog: 下载流已结束（未收到 BYE），转入完成校验",
+					"device_id", task.DeviceID, "channel_id", task.ChannelID)
+				g.verifyAndCompleteDownload(task.DeviceID, task.ChannelID, PlayStreamID(task.channelUID, 2))
 			}
 		}
 		return true
 	})
+}
+
+// isDownloadStreamGone 判断下载流是否已从 ZLM 注销（设备推完流停发 RTP，无论是否发 BYE）。
+// 媒体服务不可用或查询出错时返回 false——宁可等下一轮，也不把"查不到"误判为"已结束"。
+func (g *GB28181API) isDownloadStreamGone(task *DownloadTask) bool {
+	if task.channelUID == "" || g.svr == nil || g.sms == nil {
+		return false
+	}
+	svr, err := g.svr.mediaService.GetMediaServer(context.Background(), sms.DefaultMediaServerID)
+	if err != nil || svr == nil {
+		return false
+	}
+	items, err := g.sms.GetMediaInfo(svr, "rtp", PlayStreamID(task.channelUID, 2))
+	if err != nil {
+		return false
+	}
+	return len(items) == 0
 }
 
 // cleanupDownloadStream 尽力停止下载残留流（发 BYE + 清理 streams 条目）。
