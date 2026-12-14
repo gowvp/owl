@@ -186,6 +186,19 @@ func (g *GB28181API) StopPlay(ctx context.Context, in *StopPlayInput) error {
 	return g.stopPlay(ch, in)
 }
 
+// stopPlayStreamOnly 只清理指定类型的流（发 BYE + 删除 streams 条目），不触碰下载任务状态、
+// 也不清除通道"播放中"标记。供下载两级回退重试时清理上一条残留流：既要精准停掉目标流
+// （in.T 指定类型，避免 Play 的 T=nil 全量清理误伤实时预览），又不能把任务误标成 stopped。
+func (g *GB28181API) stopPlayStreamOnly(in *StopPlayInput) error {
+	ch, ok := g.svr.memoryStorer.GetChannel(in.Channel.DeviceID, in.Channel.ChannelID)
+	if !ok {
+		return ErrDeviceNotExist
+	}
+	ch.device.playMutex.Lock()
+	defer ch.device.playMutex.Unlock()
+	return g.stopPlay(ch, in)
+}
+
 func (g *GB28181API) Play(in *PlayInput) error {
 	if in.T >= 1 && in.EndTime <= in.StartTime {
 		return ErrRecordRangeInvalid
