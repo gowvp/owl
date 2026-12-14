@@ -62,3 +62,27 @@ func TestStreamIDSuffixRoundTrip(t *testing.T) {
 		t.Errorf("应只剥离一层后缀，实际 %q", got)
 	}
 }
+
+// 回归测试：owl 本地录像自动录制必须能识别并跳过 GB28181 历史流，
+// 否则设备下载/回放流会被误录进本地录像（两渠道混淆），并与 gbs 下载录制争抢。
+func TestIsHistoricalStream(t *testing.T) {
+	const chID = "34010000001320000002"
+	cases := []struct {
+		name     string
+		stream   string
+		history  bool
+	}{
+		{"实时预览流不跳过", PlayStreamID(chID, 0), false},
+		{"裸通道ID不跳过", chID, false},
+		{"回放流跳过", PlayStreamID(chID, 1), true},
+		{"下载流跳过", PlayStreamID(chID, 2), true},
+		{"ONVIF/RTSP 自定义流不跳过", "onvif_ch1_main", false},
+		{"仅包含后缀但结尾不同不跳过", "ch_download_x", false},
+		{"空串不跳过", "", false},
+	}
+	for _, c := range cases {
+		if got := IsHistoricalStream(c.stream); got != c.history {
+			t.Errorf("%s: IsHistoricalStream(%q) = %v，期望 %v", c.name, c.stream, got, c.history)
+		}
+	}
+}

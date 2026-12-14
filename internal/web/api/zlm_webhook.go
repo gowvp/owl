@@ -190,6 +190,18 @@ func (w WebHookAPI) onStreamChanged(c *gin.Context, in *onStreamChangedInput) (D
 		return newDefaultOutputOK(), nil
 	}
 
+	// GB28181 历史流（录像回放/下载，StreamID 带 _playback/_download 后缀）由 pkg/gbs
+	// 自管录制与生命周期，平台侧自动录制必须整条跳过：
+	//   - 否则 on_stream_changed 的「找不到通道也照录」兜底会把设备下载/回放流误录进
+	//     本地录像（两渠道混淆）；
+	//   - 还会与 gbs 的下载录制（StorageDir/device-download）争抢同一路 ZLM 录制，
+	//     导致下载落错目录或录制失败。
+	// 实时预览流（StreamID 无后缀）不受影响，仍按录像模式正常自动录制。
+	if gbs.IsHistoricalStream(stream) {
+		w.log.DebugContext(ctx, "跳过 GB28181 历史流的自动录制处理", "app", app, "stream", stream, "regist", in.Regist)
+		return newDefaultOutputOK(), nil
+	}
+
 	// 通过 app+stream 查询通道获取类型，支持自定义 app/stream
 	channelType := w.getChannelType(ctx, app, stream)
 

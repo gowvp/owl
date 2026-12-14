@@ -88,6 +88,51 @@ func TestAggregateRecordInfo(t *testing.T) {
 	}
 }
 
+// TestAggregateRecordInfoDedupRetransmit 验证 UDP 重传同一 RecordInfo 帧时
+// 不会重复计数、不会提前「收齐」。回归测试：修复前重传帧会使 num 翻倍并误判完成。
+func TestAggregateRecordInfoDedupRetransmit(t *testing.T) {
+	const devID = "34020000001320060101"
+	const sn = 654321
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local).Unix()
+	end := start + 3*3600
+
+	info := &recordList{
+		resp: make(chan Records, 1), s: start, e: end,
+		l: new(sync.Mutex), seen: make(map[string]struct{}),
+	}
+	_recordList.Store(recordKey(devID, sn), info)
+	defer _recordList.Delete(recordKey(devID, sn))
+
+	item1 := RecordItem{DeviceID: devID, StartTime: "2026-12-01T00:00:00", EndTime: "2026-12-01T01:00:00", FilePath: "/a.mp4"}
+	item2 := RecordItem{DeviceID: devID, StartTime: "2026-12-01T02:00:00", EndTime: "2026-12-01T03:00:00", FilePath: "/b.mp4"}
+
+	frameA := &MessageRecordInfoResponse{CmdType: "RecordInfo", SN: sn, DeviceID: devID, SumNum: 2, Item: []RecordItem{item1}}
+	if _, complete := aggregateRecordInfo(frameA); complete {
+		t.Fatal("1/2 不应 complete")
+	}
+	// 重传同一帧（UDP 重传）：去重后 num 仍为 1，不得提前 complete
+	if _, complete := aggregateRecordInfo(frameA); complete {
+		t.Fatal("重传帧不应因重复计数而提前 complete")
+	}
+	if info.num != 1 {
+		t.Fatalf("重传去重后 num 应为 1，实际 %d", info.num)
+	}
+
+	// 第二帧（不同条目）：收齐 2 条
+	frameB := &MessageRecordInfoResponse{CmdType: "RecordInfo", SN: sn, DeviceID: devID, SumNum: 2, Item: []RecordItem{item2}}
+	records, complete := aggregateRecordInfo(frameB)
+	if !complete || records == nil {
+		t.Fatal("收齐 2 条后应 complete 并返回结果")
+	}
+	if info.num != 2 {
+		t.Fatalf("去重后 num 应为 2，实际 %d", info.num)
+	}
+	// item1[00,01] 与 item2[02,03] 不连续，应为 2 段
+	if records.TimeNum != 2 {
+		t.Fatalf("应为 2 段（不连续时段），实际 %d", records.TimeNum)
+	}
+}
+
 func TestTransRecordList(t *testing.T) {
 	day := func(y int, m time.Month, d, hh, mm, ss int) int64 {
 		return time.Date(y, m, d, hh, mm, ss, 0, time.Local).Unix()

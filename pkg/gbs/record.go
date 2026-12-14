@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,9 @@ type recordList struct {
 	data [][]int64
 	l    *sync.Mutex
 	s, e int64
+	// seen 已聚合条目的去重集合。GB28181 RecordInfo 走 UDP，同一响应帧可能
+	// 被设备重传多次；按条目内容指纹去重，避免重复计数导致提前「收齐」或数据错乱。
+	seen map[string]struct{}
 }
 
 // recordListStore 进行中的录像目录查询集合，key 为 设备ID+SN
@@ -71,6 +75,7 @@ func (g *GB28181API) QueryRecordInfo(deviceID, targetID string, start, end int64
 		s:    start,
 		e:    end,
 		l:    new(sync.Mutex),
+		seen: make(map[string]struct{}),
 	}
 	key := recordKey(targetID, sn)
 	_recordList.Store(key, info)
@@ -107,8 +112,20 @@ func aggregateRecordInfo(msg *MessageRecordInfoResponse) (*Records, bool) {
 	info := v.(*recordList)
 	info.l.Lock()
 	defer info.l.Unlock()
-	info.num += len(msg.Item)
+	// 防御性懒初始化：recordList 可能由测试/旧代码路径构造而未带 seen
+	if info.seen == nil {
+		info.seen = make(map[string]struct{})
+	}
+	added := 0
 	for _, item := range msg.Item {
+		// 按条目内容指纹去重：UDP 重传会让同一帧多次到达，重复条目必须跳过，
+		// 否则 num 会被重复计数、data 出现重复时段，导致提前「收齐」且结果错乱。
+		key := recordItemKey(item)
+		if _, dup := info.seen[key]; dup {
+			continue
+		}
+		info.seen[key] = struct{}{}
+		added++
 		s, _ := time.ParseInLocation("2006-01-02T15:04:05", item.StartTime, time.Local)
 		e, _ := time.ParseInLocation("2006-01-02T15:04:05", item.EndTime, time.Local)
 		sint, eint := s.Unix(), e.Unix()
@@ -120,11 +137,21 @@ func aggregateRecordInfo(msg *MessageRecordInfoResponse) (*Records, bool) {
 		}
 		info.data = append(info.data, []int64{sint, eint})
 	}
+	info.num += added
 	if msg.SumNum > 0 && info.num >= msg.SumNum {
 		records := transRecordList(info.data)
 		return &records, true
 	}
 	return nil, false
+}
+
+// recordItemKey 生成单条录像记录的指纹键，用于聚合去重。
+// 组合多个字段以降低碰撞：FilePath 通常唯一，但部分设备不回填，故并入其余字段。
+func recordItemKey(item RecordItem) string {
+	return strings.Join([]string{
+		item.DeviceID, item.StartTime, item.EndTime,
+		item.Name, item.FilePath, item.Type,
+	}, "|")
 }
 
 // sipMessageRecordInfo 处理设备上报的录像目录（RecordInfo）响应
