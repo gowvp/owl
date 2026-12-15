@@ -10,7 +10,6 @@ import (
 	"github.com/gowvp/owl/internal/core/gbalarm/stores/gbalarmdb"
 	"github.com/gowvp/owl/internal/notify"
 	"github.com/gowvp/owl/pkg/gbs"
-	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/web"
 	"gorm.io/gorm"
 )
@@ -26,7 +25,10 @@ type GBAlarmAPI struct {
 // 解析国标设备编码对应的平台设备 ID（失败不阻断，DID 留空）→ 入库 gb_alarms →
 // 经 WebSocket 向用户端广播报警通知（9.4「将报警信息及时分发给相应的用户终端」）。
 func NewGBAlarmCore(db *gorm.DB, bc *conf.Bootstrap) gbalarm.Core {
-	store := gbalarmdb.NewDB(db).AutoMigrate(orm.GetEnabledAutoMigrate())
+	// 全局开关 orm.EnabledAutoMigrate 默认 false 且 owl 从未开启（既有表来自镜像内置库/
+	// 历史迁移），照搬开关会让 gb_alarms 永远建不出来。此处对本核心强制迁移：
+	// AutoMigrate 增量且幂等，只涉及 gb_alarms 自身，对其他表无副作用。
+	store := gbalarmdb.NewDB(db).AutoMigrate(true)
 	core := gbalarm.NewCore(store)
 
 	gbs.SetAlarmFunc(func(ev *gbs.AlarmEvent) error {
