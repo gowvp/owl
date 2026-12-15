@@ -488,6 +488,13 @@ paths:
           description: 通道 ID
           schema:
             type: string
+        - name: streamnumber
+          in: query
+          description: 仅用于 GB28181 实时播放。0 为主码流，1 为子码流。切换同一通道的码流时会重新拉取实时流。
+          schema:
+            type: integer
+            enum: [0, 1]
+            default: 0
       responses:
         "200":
           description: 成功
