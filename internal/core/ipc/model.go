@@ -45,19 +45,20 @@ type DeviceExt struct {
 	EnabledAI        bool    `json:"enabled_ai"`        // 是否启用 AI
 	AnalysisInterval float32 `json:"analysis_interval"` // AI 分析间隔（秒），0 表示使用默认值
 
-	// 空串表示 always
+	// 空串表示 none（不录制）——与全局录制开关的「默认关闭」语义一致，
+	// 避免设备删除重加后新通道默认回到「持续录制」造成显示与事实不符
 	RecordMode string `json:"record_mode"` // 录像模式, 一直录制:always, 按AI触发:ai, 不录制:none
 }
 
 func (e *DeviceExt) GetRecordMode() string {
 	if e.RecordMode == "" {
-		return "always"
+		return "none"
 	}
 	return e.RecordMode
 }
 
 func (e *DeviceExt) IsAlwaysRecord() bool {
-	return e.RecordMode == "always" || e.RecordMode == ""
+	return e.RecordMode == "always"
 }
 
 func (e *DeviceExt) IsAIRecord() bool {
@@ -65,7 +66,7 @@ func (e *DeviceExt) IsAIRecord() bool {
 }
 
 func (e *DeviceExt) IsNoneRecord() bool {
-	return e.RecordMode == "none"
+	return e.RecordMode == "none" || e.RecordMode == ""
 }
 
 // Scan implements orm.Scaner.
