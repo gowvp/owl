@@ -233,6 +233,40 @@ func (g *GB28181API) stopPlayStreamOnly(in *StopPlayInput) error {
 	return g.stopPlay(ch, in)
 }
 
+// SelectLiveStream 为通道选择实时码流，并让媒体服务器在下次拉流时重新发起 INVITE。
+func (s *Server) SelectLiveStream(channel *ipc.Channel, subStream bool) error {
+	dev, ok := s.memoryStorer.Load(channel.DeviceID)
+	if !ok {
+		if subStream {
+			return ErrDeviceNotExist
+		}
+		return nil
+	}
+	dev.playMutex.Lock()
+	defer dev.playMutex.Unlock()
+
+	if dev.subStreams[channel.ChannelID] == subStream {
+		return nil
+	}
+	ch, ok := dev.GetChannel(channel.ChannelID)
+	if !ok {
+		return ErrChannelNotExist
+	}
+	live := 0
+	if err := s.gb.stopPlay(ch, &StopPlayInput{Channel: channel, T: &live}); err != nil {
+		slog.Warn("切换实时码流时发送 BYE 失败", "channel_id", channel.ID, "err", err)
+	}
+	if subStream {
+		if dev.subStreams == nil {
+			dev.subStreams = make(map[string]bool)
+		}
+		dev.subStreams[channel.ChannelID] = true
+	} else {
+		delete(dev.subStreams, channel.ChannelID)
+	}
+	return nil
+}
+
 func (g *GB28181API) Play(in *PlayInput) error {
 	if in.T >= 1 && in.EndTime <= in.StartTime {
 		return ErrRecordRangeInvalid
@@ -412,10 +446,10 @@ func GetIP(input string) (string, error) {
 }
 
 // buildPlaySDP 构造实时播放的 SDP 报文体。
-// streamMode: 0=UDP, 1=TCP被动, 2=TCP主动
+// streamMode: 0=UDP, 1=TCP被动, 2=TCP主动。子码流使用三种厂商兼容的 SDP 属性。
 // 为什么 deviceID 和 channelID 分开传: Origin Username 应填设备 ID（GB28181 规范），
 // 而 Subject 等其他字段需要通道 ID，两者不可混用。
-func buildPlaySDP(deviceID, channelID, ip string, port int, streamMode int8, ssrc string) []byte {
+func buildPlaySDP(deviceID, channelID, ip string, port int, streamMode int8, ssrc string, subStream bool) []byte {
 	protocol := "TCP/RTP/AVP"
 	if streamMode == 0 {
 		protocol = "RTP/AVP"
@@ -443,6 +477,12 @@ func buildPlaySDP(deviceID, channelID, ip string, port int, streamMode int8, ssr
 	video.AddAttribute("rtpmap", "97", "MPEG4/90000")
 	video.AddAttribute("rtpmap", "98", "H264/90000")
 	video.AddAttribute("rtpmap", "99", "H265/90000")
+
+	if subStream {
+		video.AddAttribute("stream", "1")
+		video.AddAttribute("streamnumber", "1")
+		video.AddAttribute("streamprofile", "1")
+	}
 
 	msg := &sdp.Message{
 		Version: 0,
@@ -577,7 +617,7 @@ func (g *GB28181API) sipPlayPush2(ch *Channel, in *PlayInput, port int, stream *
 	case 2:
 		body = buildHistorySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc, in.StartTime, in.EndTime, historySession(in.HistorySDPSession, "Download"))
 	default:
-		body = buildPlaySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc)
+		body = buildPlaySDP(in.Channel.DeviceID, ch.ChannelID, ip4str, port, in.StreamMode, ssrc, ch.device.subStreams[ch.ChannelID])
 	}
 	slog.Debug("INVITE SDP", "ssrc", ssrc, "channelID", ch.ChannelID, "body", string(body))
 

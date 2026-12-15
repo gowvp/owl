@@ -628,10 +628,12 @@ func (a IPCAPI) deleteChannel(c *gin.Context, in *channelIDInput) (any, error) {
 	return a.ipc.DeleteChannel(c.Request.Context(), in.ID)
 }
 
+// play 返回实时播放地址，并为国标通道选择下次拉流使用的码流。
 func (a IPCAPI) play(c *gin.Context, in *channelIDInput) (*playOutput, error) {
 	channelID := in.ID
 
 	var app, appStream, host, stream, session, mediaServerID string
+	var gbChannel *ipc.Channel
 
 	// 国标逻辑
 	if bz.IsGB28181(channelID) {
@@ -644,6 +646,7 @@ func (a IPCAPI) play(c *gin.Context, in *channelIDInput) (*playOutput, error) {
 			return nil, err
 		}
 
+		gbChannel = ch
 		app = "rtp"
 		appStream = ch.ID
 		mediaServerID = sms.DefaultMediaServerID
@@ -696,6 +699,11 @@ func (a IPCAPI) play(c *gin.Context, in *channelIDInput) (*playOutput, error) {
 	svr, err := a.uc.SMSAPI.smsCore.GetMediaServer(c.Request.Context(), mediaServerID)
 	if err != nil {
 		return nil, err
+	}
+	if gbChannel != nil {
+		if err := a.selectLiveStream(c, gbChannel); err != nil {
+			return nil, err
+		}
 	}
 
 	stream = app + "/" + appStream
@@ -782,6 +790,27 @@ func (a IPCAPI) play(c *gin.Context, in *channelIDInput) (*playOutput, error) {
 		// }
 	}()
 	return &out, nil
+}
+
+// selectLiveStream 读取播放地址请求中的码流编号，省略时沿用默认主码流。
+func (a IPCAPI) selectLiveStream(c *gin.Context, ch *ipc.Channel) error {
+	var subStream bool
+	if values, ok := c.GetQueryArray("streamnumber"); ok {
+		if len(values) != 1 || (values[0] != "0" && values[0] != "1") {
+			return reason.ErrBadRequest.WithMsg("streamnumber 只支持 0（主码流）或 1（子码流）")
+		}
+		subStream = values[0] == "1"
+	}
+	if a.uc.SipServer == nil {
+		if subStream {
+			return reason.ErrUsedLogic.WithMsg("GB28181 服务未启用")
+		}
+		return nil
+	}
+	if err := a.uc.SipServer.SelectLiveStream(ch, subStream); err != nil {
+		return reason.ErrUsedLogic.WithMsg(err.Error())
+	}
+	return nil
 }
 
 // stopPlay 停止播放（幂等：始终返回成功）

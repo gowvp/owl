@@ -111,3 +111,18 @@ func TestMatchStopTarget(t *testing.T) {
 		})
 	}
 }
+
+// TestBuildPlaySDPStreamNumber 验证主码流沿用默认 SDP，子码流包含 pro1 使用的三种标识。
+func TestBuildPlaySDPStreamNumber(t *testing.T) {
+	const deviceID = "34020000001320060101"
+	const channelID = "34020000001320060102"
+	mainSDP := string(buildPlaySDP(deviceID, channelID, "192.0.2.1", 30000, 1, "0200000001", false))
+	subSDP := string(buildPlaySDP(deviceID, channelID, "192.0.2.1", 30000, 1, "0200000001", true))
+
+	for _, attribute := range []string{"stream", "streamnumber", "streamprofile"} {
+		line := "a=" + attribute + ":1\r\n"
+		if strings.Contains(mainSDP, line) || !strings.Contains(subSDP, line) {
+			t.Errorf("属性 %q 应仅出现在子码流 SDP 中", attribute)
+		}
+	}
+}

@@ -33,7 +33,7 @@ func (a *Adapter) InitDevice(ctx context.Context, device *ipc.Device) error {
 }
 
 // OnStreamChanged implements ipc.Protocoler.
-// 流注销时停止播放并更新播放状态（仅在 regist=false 时由 zlm_webhook 调用）
+// 实时流注销时停止实时播放并更新状态，保留该通道的录像回放和下载。
 // GB28181 协议的 stream 就是 channel.ID，app 固定为 rtp
 func (a *Adapter) OnStreamChanged(ctx context.Context, app, stream string) error {
 	ch, err := a.adapter.GetChannel(ctx, stream)
@@ -44,7 +44,8 @@ func (a *Adapter) OnStreamChanged(ctx context.Context, app, stream string) error
 	if err := a.adapter.UpdatePlayingByID(ctx, ch.ID, false); err != nil {
 		return err
 	}
-	return a.gbs.StopPlay(ctx, &gbs.StopPlayInput{Channel: ch})
+	live := 0
+	return a.gbs.StopPlay(ctx, &gbs.StopPlayInput{Channel: ch, T: &live})
 }
 
 // OnStreamNotFound implements ipc.Protocoler.

@@ -23,6 +23,8 @@ type Device struct {
 	registerWithKeepaliveMutex sync.Mutex
 	// 播放互斥锁也可以移动到 channel 属性
 	playMutex sync.Mutex
+	// subStreams 保存选择了子码流的国标通道，由 playMutex 保护。
+	subStreams map[string]bool
 
 	IsOnline bool
 	Address  string
