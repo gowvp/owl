@@ -101,6 +101,17 @@ func NewRequestFromResponse(method string, resp *Response) *Request {
 	}
 	ackRequest.SetSource(resp.Destination())
 	ackRequest.SetDestination(resp.Source())
+
+	// 无体消息显式补 Content-Length: 0。RFC 3261 §7.4.1 允许无体消息省略该头，
+	// 但 TCP 信令下的严格 SIP 栈（真机实测 TPSEE TS8864G）没有它就无法正确分帧：
+	// 收到缺 Content-Length 的 ACK 会拒收、持续重传 200 OK、最终主动 BYE 终止
+	// （2026-12-15 二楼大门真机回归）。UDP 信令设备靠数据报边界不受影响，统一补上。
+	if len(ackRequest.Body()) == 0 {
+		if _, ok := ackRequest.ContentLength(); !ok {
+			zero := ContentLength(0)
+			ackRequest.AppendHeader(&zero)
+		}
+	}
 	return ackRequest
 }
 
