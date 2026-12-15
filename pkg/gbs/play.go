@@ -24,7 +24,31 @@ const (
 	openRTPServerRetryAttempts = 4
 	// openRTPServerRetryDelay 每次冲突重试前的等待，给 ZLM 留出清理时间。
 	openRTPServerRetryDelay = 300 * time.Millisecond
+
+	// playInviteWaitWindow SIP 事务 idle 超时（20s，INVITE 单次发送、无应用层重传，
+	// 见 sipPlayPush2）+ 余量：超过该窗口仍无应答的 INVITE 视为失败，streams 条目成为
+	// 僵尸，下一次 Play 清理后重拉。
+	playInviteWaitWindow = 25 * time.Second
+	// playMediaGraceWindow 设备应答 200 OK 后，给设备建立媒体连接（TCP 被动模式下
+	// 设备→平台拨号 + PS 流启动可能耗时数秒）留出时间；窗口内认为设备正在推流，
+	// 并发 Play 直接复用。窗口后 ZLM 仍未收到流（Stream 未置位）则按僵尸处理，允许重拉。
+	playMediaGraceWindow = 15 * time.Second
 )
+
+// playReusable 判断已存在的 streams 条目能否被当前 Play 复用（无需停掉重拉）。
+// 纯函数便于单测；调用方（Play）持有 ch.device.playMutex，判定期间无并发写。
+func playReusable(s *Streams, now time.Time) bool {
+	if s == nil || s.invitedAt.IsZero() {
+		return false
+	}
+	age := now.Sub(s.invitedAt)
+	if s.Resp != nil {
+		// 已应答：媒体宽限期内、或 ZLM 已确认收到流，视为健康
+		return age < playMediaGraceWindow || s.Stream
+	}
+	// 未应答：INVITE 仍在进行中（SIP 事务窗口内）
+	return age < playInviteWaitWindow
+}
 
 type PlayInput struct {
 	Channel    *ipc.Channel
@@ -58,7 +82,8 @@ type StopPlayInput struct {
 
 // stopPlay 不加锁的停止播放。
 // 同一通道可能同时存在实时预览流与历史流（回放/下载），key 带类型后缀，
-// 因此这里按需停止单个类型，或一次性停止全部。
+// 因此这里按需停止单个类型；T=nil 时停止该通道的全部类型流（实时+回放+下载），
+// 但绝不误伤同设备的其他通道（见 matchStopTarget）。
 func (g *GB28181API) stopPlay(ch *Channel, in *StopPlayInput) error {
 	prefix := "play:" + in.Channel.DeviceID + ":"
 	stopped := 0
@@ -74,14 +99,7 @@ func (g *GB28181API) stopPlay(ch *Channel, in *StopPlayInput) error {
 		if !strings.HasPrefix(key, prefix) {
 			return true
 		}
-		if in.T == nil {
-			// 停止全部：实时 + 历史
-			targets = append(targets, entry{key, stream})
-			return true
-		}
-		// 只停止指定类型
-		channelID := strings.TrimPrefix(key, prefix)
-		if channelID == PlayStreamID(in.Channel.ID, *in.T) {
+		if matchStopTarget(key, prefix, in.Channel.ID, in.T) {
 			targets = append(targets, entry{key, stream})
 		}
 		return true
@@ -109,6 +127,18 @@ func (g *GB28181API) stopPlay(ch *Channel, in *StopPlayInput) error {
 			"device_id", in.Channel.DeviceID, "channel_id", in.Channel.ChannelID)
 	}
 	return firstErr
+}
+
+// matchStopTarget 判断 key 对应的 streams 条目是否应被 stopPlay 停止。
+// T=nil 时仅匹配该通道的全部类型流（实时 + 回放 + 下载）——不能误伤同设备的
+// 其他通道：旧实现按 DeviceID 前缀匹配整个设备，任何一次 stopPlay（含 Play 内部
+// 的"先停止再播放"）都会把该设备所有在播流一并 BYE 掉。
+func matchStopTarget(key, prefix, channelID string, t *int) bool {
+	streamID := strings.TrimPrefix(key, prefix)
+	if t == nil {
+		return trimStreamIDSuffix(streamID) == channelID
+	}
+	return streamID == PlayStreamID(channelID, *t)
 }
 
 // PlayStreamID 返回不同类型播放流在 ZLM 中的 StreamID。
@@ -215,15 +245,32 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	// ZLM RTP 服务器（否则后发起者会收到 "This stream already exists"）。
 	streamID := PlayStreamID(in.Channel.ID, in.T)
 	key := "play:" + in.Channel.DeviceID + ":" + streamID
-	if _, ok := g.streams.LoadOrStore(key, &Streams{}); ok {
-		log.Debug("PLAY 已存在流，先停止再播放", "stream_id", streamID)
+
+	// 并发守卫：前端一次"点开"可能建立多个播放器连接（ws-flv/rtsp/rtc），每个连接在流
+	// 未就绪时都会触发 ZLM on_stream_not_found → gbadapter 异步调一次 Play。旧逻辑对已
+	// 存在流"先停止再播放"，会把刚成功的协商杀掉（BYE + RTP 端口/SSRC 抖动）：2026-12-15
+	// 真机回归中二楼大门 6 秒内收到 4 次 INVITE、每次都被 owl 自己的 BYE 拆掉，设备最终
+	// 主动 BYE 放弃。改为尽量复用：
+	//   - INVITE 进行中（未应答，SIP 事务窗口内）→ 复用，所有播放器等同一条流；
+	//   - 已应答（Resp 非空）且媒体宽限期内（设备正在连接/起推）→ 复用；
+	//   - 仅过期僵尸（长时间无应答、或宽限期后仍未收到流）才真正停掉重拉。
+	if existing, ok := g.streams.Load(key); ok {
+		if playReusable(existing, time.Now()) {
+			log.Debug("PLAY 进行中，复用现有流不重拉", "stream_id", streamID)
+			return nil
+		}
+		log.Debug("PLAY 已存在流且已过期，先停止再播放", "stream_id", streamID)
+		t := in.T
 		if err := g.stopPlay(ch, &StopPlayInput{
 			Channel: in.Channel,
+			T:       &t,
 		}); err != nil {
 			slog.Error("stop play failed", "err", err)
 		}
 	}
 	stream, _ := g.streams.LoadOrStore(key, &Streams{})
+	// 记录本次拉流发起时刻：并发守卫的"进行中/刚应答"判定依赖它
+	stream.invitedAt = time.Now()
 
 	// 提前分配 SSRC，用于 ZLM 端口绑定防串流
 	// SSRC 首位为流类型：0=实时，1=历史（回放/下载同属历史流，GB28181）
