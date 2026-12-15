@@ -1,6 +1,17 @@
 name: Build on Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to test (artifacts only, no publishing)
+        required: true
+        type: string
+      runner:
+        description: Simulator build runner
+        required: true
+        type: choice
+        options: [ubuntu-24.04, ubuntu-24.04-arm, windows-2022, macos-15, macos-26]
   release:
     types: [published]
 
@@ -9,6 +20,7 @@ permissions:
 
 jobs:
   build:
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -45,9 +57,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-2022, ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        runner: ${{ fromJSON(inputs.runner && format('["{0}"]', inputs.runner) || '["windows-2022","ubuntu-24.04","ubuntu-24.04-arm","macos-15"]') }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -67,9 +82,16 @@ jobs:
           OWL_SIM_FFMPEG="$PWD/cmd/simulator/ffmpeg.bin" go test -count=1 ./internal/gbsim ./pkg/gbs/...
       - name: Package standalone Wails simulator
         env:
-          OWL_BUILD_VERSION: ${{ github.event.release.tag_name }}
+          OWL_BUILD_VERSION: ${{ github.event.release.tag_name || inputs.tag }}
         run: python cmd/simulator/package.py
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: owl-simulator-${{ matrix.runner }}
+          path: build/simulator/owl-simulator-*
+          if-no-files-found: error
       - uses: softprops/action-gh-release@v2
+        if: github.event_name == 'release'
         with:
           fail_on_unmatched_files: true
           files: build/simulator/owl-simulator-*
