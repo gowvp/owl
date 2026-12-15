@@ -249,6 +249,31 @@ paths:
                     type: string
                     example: ok
 
+  /devices/{id}/restart:
+    post:
+      summary: 远程重启设备
+      description: 向在线的 GB28181 设备发送 TeleBoot 命令
+      tags:
+        - 设备管理
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 设备 ID
+          schema:
+            type: string
+      responses:
+        "200":
+          description: 设备已通过 SIP 确认收到命令
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  msg:
+                    type: string
+                    example: ok
+
   /onvif/discover:
     get:
       summary: ONVIF 设备发现
