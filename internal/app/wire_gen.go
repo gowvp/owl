@@ -47,6 +47,8 @@ func wireApp(bc *conf.Bootstrap, log *slog.Logger) (http.Handler, func(), error)
 	userAPI := api.NewUserAPI(bc)
 	aiWebhookAPI := api.NewAIWebhookAPIWithDeps(bc, eventCore, ipcBundle)
 	eventAPI := api.NewEventAPI(eventCore, bc)
+	gbalarmCore := api.NewGBAlarmCore(db, bc)
+	gbalarmAPI := api.NewGBAlarmAPI(gbalarmCore, bc)
 	recordingAPI := api.NewRecordingAPI(recordingCore, bc)
 	metadataCore := metadataapi.NewMetadataCore(db)
 	metadataAPI := metadataapi.NewMetadataAPI(metadataCore)
@@ -63,6 +65,7 @@ func wireApp(bc *conf.Bootstrap, log *slog.Logger) (http.Handler, func(), error)
 		UserAPI:      userAPI,
 		AIWebhookAPI: aiWebhookAPI,
 		EventAPI:     eventAPI,
+		GBAlarmAPI:   gbalarmAPI,
 		RecordingAPI: recordingAPI,
 		MetadataAPI:  metadataAPI,
 	}

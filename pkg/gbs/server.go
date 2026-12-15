@@ -92,6 +92,7 @@ func NewServer(cfg *conf.Bootstrap, store ipc.Adapter, sc sms.Core) (*Server, fu
 	msg.Handle("ConfigDownload", api.sipMessageConfigDownload)
 	msg.Handle("DeviceConfig", api.handleDeviceConfig)
 	msg.Handle("RecordInfo", api.sipMessageRecordInfo)
+	msg.Handle("Alarm", api.sipMessageAlarm)
 
 	c := Server{
 		Server:       svr,
