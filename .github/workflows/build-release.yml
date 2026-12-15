@@ -22,7 +22,9 @@ jobs:
           go-version-file: go.mod
 
       - name: Build Linux binaries
-        run: make build/linux
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: make build/linux VERSION="$RELEASE_TAG"
 
       - name: Prepare release assets
         run: |
@@ -37,3 +39,37 @@ jobs:
             linux_arm64
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  simulator:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux WebView prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+      - uses: ./.github/actions/ffmpeg
+        with:
+          profile: simulator
+      - name: Test SIP registration, catalog updates and MP4 playback
+        if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          sudo apt-get install -y ffmpeg
+          OWL_SIM_FFMPEG="$PWD/cmd/simulator/ffmpeg.bin" go test -count=1 ./internal/gbsim ./pkg/gbs/...
+      - name: Package standalone Wails simulator
+        env:
+          OWL_BUILD_VERSION: ${{ github.event.release.tag_name }}
+        run: python cmd/simulator/package.py
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          files: build/simulator/owl-simulator-*

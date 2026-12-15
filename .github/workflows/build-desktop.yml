@@ -35,60 +35,11 @@ jobs:
           inputs.targets == 'windows-macos' &&
           '[{"runner":"windows-2022","goos":"windows","goarch":"amd64"},{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]' ||
           '[{"runner":"windows-2022","goos":"windows","goarch":"amd64"},{"runner":"ubuntu-24.04","goos":"linux","goarch":"amd64"},{"runner":"ubuntu-24.04-arm","goos":"linux","goarch":"arm64"},{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]') }}
-    runs-on: ${{ matrix.runner }}
-    env:
+    uses: ./.github/workflows/desktop-target.yml
+    with:
+      runner: ${{ matrix.runner }}
+      goos: ${{ matrix.goos }}
+      goarch: ${{ matrix.goarch }}
+      release_tag: ${{ inputs.release_tag || '' }}
+    secrets:
       ZLM_ARTIFACT_TOKEN: ${{ secrets.ZLM_ARTIFACT_TOKEN }}
-      OWL_GITHUB_TOKEN: ${{ github.token }}
-      OWL_BUILD_VERSION: ${{ github.event.release.tag_name || inputs.release_tag }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Verify existing Release for manual repair
-        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" = false
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Linux WebView prerequisites
-        if: matrix.goos == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
-      - name: Test desktop configuration, update and parent-crash cleanup
-        shell: bash
-        run: |
-          go test -tags desktop ./desktop/... ./internal/conf ./internal/app ./internal/bgproc -skip '^TestWindowsPythonNoConsole$'
-          go test -tags desktop ./internal/web/api -run '^TestDesktopUpgradeAdminOnly$'
-      - name: Verify real Windows background processes have no console
-        if: matrix.goos == 'windows'
-        shell: bash
-        env:
-          OWL_REQUIRE_WINDOWS_AI_TEST: "1"
-        run: |
-          go test -tags desktop -v ./internal/bgproc ./internal/app -run 'Test(BackgroundWindowsConsole|WindowsPythonNoConsole|HideConsolePreservesAttributes)$'
-          python -m unittest discover -s analysis -p background_process_test.py -v
-      - name: Verify standalone upgrade route isolation
-        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
-        run: go test ./internal/web/api -run '^TestServerBuildDoesNotRegisterDesktopUpgrade$'
-      - name: Build and package
-        run: |
-          python -m pip install Pillow lief==0.17.6
-          python -m unittest discover -s desktop -p test_build.py
-          python desktop/build.py --smoke-test --goos ${{ matrix.goos }} --goarch ${{ matrix.goarch }}
-      - name: Upload build
-        uses: actions/upload-artifact@v4
-        with:
-          name: owl-desktop-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: build/desktop/owl-desktop-*
-          if-no-files-found: error
-      - name: Attach to release
-        if: github.event_name == 'release' || inputs.release_tag != ''
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event.release.tag_name || inputs.release_tag }}
-          files: build/desktop/owl-desktop-*

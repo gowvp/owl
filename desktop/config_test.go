@@ -91,3 +91,17 @@ func TestMismatchedMediaPort(t *testing.T) {
 		t.Fatal("expected a mismatched HTTP port error")
 	}
 }
+
+func TestSnapshotConfig(t *testing.T) {
+	for _, v := range []string{"[api]\nsecret=test", "[ffmpeg]\nbin=/usr/bin/ffmpeg\nsnap=%s -i %s -y -f mjpeg -frames:v 1 -an %s\n[http]\nport=18080", "[ffmpeg]\nlog=./log"} {
+		out := configureSnapshot(strings.Split(v, "\n"))
+		text := strings.Join(out, "\n")
+		if !strings.Contains(text, "bin="+snapshotBinary()) || !strings.Contains(text, "snap="+snapshotCommand) || strings.Join(configureSnapshot(out), "\n") != text {
+			t.Fatal(text)
+		}
+	}
+	custom := "[ffmpeg]\nbin=/opt/ffmpeg\nsnap=custom"
+	if strings.Join(configureSnapshot(strings.Split(custom, "\n")), "\n") != custom {
+		t.Fatal("overwrote custom snapshot settings")
+	}
+}

@@ -564,9 +564,8 @@ func parseRecordRouteHeader(headerName string, headerText string) (headers []Hea
 }
 
 type parser struct {
-	out    chan Message
-	in     chan Packet
-	isStop bool
+	out chan Message
+	in  chan Packet
 }
 
 func newParser() *parser {
@@ -576,17 +575,17 @@ func newParser() *parser {
 }
 
 func (p *parser) stop() {
-	p.isStop = true
+	close(p.in)
 }
 
 func (p *parser) start() {
 	var termErr error
 	var msg Message
-	var packet Packet
+	defer close(p.out)
 
-	for !p.isStop {
+	for packet := range p.in {
 		termErr = nil
-		packet = <-p.in
+
 		startLine, err := packet.nextLine()
 		if err != nil {
 			if err != io.EOF {

@@ -1,0 +1,209 @@
+package gbsim
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/binary"
+	"fmt"
+	"net"
+	"net/textproto"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Two seconds of FFmpeg testsrc, 10 fps, AUD delimiters and an IDR each second.
+//
+//go:embed 640x360.h264
+var mainVideo []byte
+
+//go:embed 320x180.h264
+var subVideo []byte
+
+type stream struct {
+	started      bool
+	channel      string
+	source       *MP4
+	ctx          context.Context
+	cancel       context.CancelFunc
+	dest, answer string
+	tcp, sub     bool
+	ssrc         uint32
+}
+
+func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
+	id := h.Get("Call-ID")
+	if old := d.streams[id]; old != nil {
+		d.reply(h, "200 OK", "Content-Type: application/sdp\r\n", old.answer)
+		return
+	}
+	channel, _, _ := strings.Cut(h.Get("Subject"), ":")
+	if channel == "" {
+		channel, _, _ = strings.Cut(strings.TrimPrefix(uri, "sip:"), "@")
+	}
+	found := false
+	for _, c := range d.state.Channels {
+		if c.ID == channel && c.Online {
+			found = true
+		}
+	}
+	if !found || len(d.streams) >= 8 {
+		d.reply(h, "480 Temporarily Unavailable", "", "")
+		return
+	}
+	s := &stream{channel: channel, source: d.source}
+	var port int
+	var proto, addr string
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "m=video "):
+			fmt.Sscanf(line, "m=video %d %s", &port, &proto)
+		case strings.HasPrefix(line, "c=IN IP4 "):
+			addr = strings.TrimPrefix(line, "c=IN IP4 ")
+		case strings.HasPrefix(line, "y="):
+			v, _ := strconv.ParseUint(line[2:], 10, 32)
+			s.ssrc = uint32(v)
+		case line == "a=streamnumber:1" || line == "a=stream:1":
+			s.sub = true
+		}
+	}
+	s.tcp = proto == "TCP/RTP/AVP"
+	// Do not allow an INVITE to redirect synthetic media to another host.
+	if !net.ParseIP(addr).Equal(d.conn.RemoteAddr().(*net.UDPAddr).IP) || port < 1 || port > 65535 || (!s.tcp && proto != "RTP/AVP") || strings.Contains(body, "a=setup:active") || !strings.Contains(body, "s=Play\r") || !strings.Contains(body, "96 PS/90000") {
+		d.reply(h, "488 Not Acceptable Here", "", "")
+		d.log("拒绝不支持的 SDP 或非平台媒体地址")
+		return
+	}
+	s.dest = net.JoinHostPort(addr, strconv.Itoa(port))
+	ip := d.conn.LocalAddr().(*net.UDPAddr).IP.String()
+	s.answer = fmt.Sprintf("v=0\r\no=%s 0 0 IN IP4 %s\r\ns=Play\r\nc=IN IP4 %s\r\nt=0 0\r\nm=video 9 %s 96\r\na=sendonly\r\na=rtpmap:96 PS/90000\r\n", channel, ip, ip, proto)
+	if s.tcp {
+		s.answer += "a=setup:active\r\na=connection:new\r\n"
+	}
+	s.answer += fmt.Sprintf("y=%010d\r\n", s.ssrc)
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	d.streams[id] = s
+	d.reply(h, "200 OK", "Content-Type: application/sdp\r\n", s.answer)
+	d.log("INVITE · %s · %s", channel, map[bool]string{true: "子码流", false: "主码流"}[s.sub])
+	time.AfterFunc(10*time.Second, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.streams[id] == s && !s.started {
+			s.cancel()
+			delete(d.streams, id)
+		}
+	})
+}
+func (d *Device) release(id string, s *stream) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.streams[id] == s {
+		delete(d.streams, id)
+	}
+}
+func (d *Device) push(id string, s *stream) {
+	defer d.release(id, s)
+	defer s.cancel()
+	network := "udp4"
+	if s.tcp {
+		network = "tcp4"
+	}
+	dial := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dial.DialContext(s.ctx, network, s.dest)
+	if err != nil {
+		d.mu.Lock()
+		d.log("媒体连接失败 %v", err)
+		d.mu.Unlock()
+		return
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(s.ctx, func() { conn.Close() })
+	defer stop()
+	var seq uint16
+	send := func(ps []byte, pts uint64) error {
+		for len(ps) > 0 {
+			count := min(1200, len(ps))
+			var packet [1214]byte
+			b := packet[2 : 14+count]
+			b[0] = 0x80
+			b[1] = 96
+			if count == len(ps) {
+				b[1] |= 0x80
+			}
+			binary.BigEndian.PutUint16(b[2:], seq)
+			seq++
+			binary.BigEndian.PutUint32(b[4:], uint32(pts))
+			binary.BigEndian.PutUint32(b[8:], s.ssrc)
+			copy(b[12:], ps[:count])
+			ps = ps[count:]
+			if s.tcp {
+				binary.BigEndian.PutUint16(packet[:], uint16(len(b)))
+				b = packet[:len(b)+2]
+			}
+			conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			if _, err := conn.Write(b); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if s.source != nil {
+		if err := s.source.play(s.ctx, send); err != nil && s.ctx.Err() == nil {
+			d.mu.Lock()
+			d.log("MP4 推流失败 · %v", err)
+			d.mu.Unlock()
+		}
+		return
+	}
+	clip := mainVideo
+	if s.sub {
+		clip = subVideo
+	}
+	frames := bytes.Split(clip, []byte{0, 0, 0, 1, 9})[1:]
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+
+	for n := 0; ; n++ {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-tick.C:
+		}
+		pts := uint64(n) * 9000
+		ps := pack(frames[n%len(frames)], pts)
+		if err := send(ps, pts); err != nil {
+			return
+		}
+	}
+}
+
+// MPEG-2 PS pack, program stream map (AVC stream 0xe0) and one PES per access unit.
+func pack(frame []byte, t uint64) []byte {
+	p := []byte{0, 0, 1, 0xba, 0x44 | byte(t>>27)&0x38 | byte(t>>28)&3, byte(t >> 20), 4 | byte(t>>12)&0xf8 | byte(t>>13)&3, byte(t >> 5), 4 | byte(t<<3), 1, 0, 0x13, 0x8b, 0xf8}
+	if t%90000 == 0 {
+		p = append(p, programMap(0x1b, 0xe0)...)
+
+	}
+	p = append(p, 0, 0, 1, 0xe0)
+	p = binary.BigEndian.AppendUint16(p, uint16(len(frame)+13))
+	p = append(p, 0x80, 0x80, 5, 0x21|byte(t>>29)&14, byte(t>>22), 1|byte(t>>14), byte(t>>7), 1|byte(t<<1), 0, 0, 0, 1, 9)
+	return append(p, frame...)
+}
+
+func programMap(codec, id byte) []byte {
+	m := []byte{0, 0, 1, 0xbc, 0, 14, 0xe0, 0xff, 0, 0, 0, 4, codec, id, 0, 0}
+	crc := uint32(0xffffffff)
+	for _, v := range m {
+		crc ^= uint32(v) << 24
+		for range 8 {
+			if crc&0x80000000 != 0 {
+				crc = crc<<1 ^ 0x04c11db7
+			} else {
+				crc <<= 1
+			}
+		}
+	}
+	return binary.BigEndian.AppendUint32(m, crc)
+}

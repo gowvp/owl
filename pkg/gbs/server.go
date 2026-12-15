@@ -35,6 +35,7 @@ type Server struct {
 	gb           *GB28181API
 	mediaService sms.Core
 
+	presetQueries sync.Map // SN -> *presetPending
 	memoryStorer  MemoryStorer
 	addressMu     sync.Mutex
 	addressConfig conf.SIP
@@ -84,6 +85,8 @@ func NewServer(cfg *conf.Bootstrap, store ipc.Adapter, sc sms.Core) (*Server, fu
 	})
 	svr.Register(api.handlerRegister)
 	svr.Bye(api.handleBYE)
+	// Notify installs the handler on the base route and as group middleware.
+	svr.Notify(api.notifyCatalog).Handle("Catalog")
 	msg := svr.Message()
 	msg.Handle("Keepalive", api.sipMessageKeepalive)
 	msg.Handle("Catalog", api.sipMessageCatalog)
@@ -106,20 +109,15 @@ func NewServer(cfg *conf.Bootstrap, store ipc.Adapter, sc sms.Core) (*Server, fu
 
 	// 下载任务看门狗：周期清理卡在 starting/streaming 的下载任务，随 Close 取消。
 	wdCtx, wdCancel := context.WithCancel(context.Background())
+	api.catalogCtx = wdCtx
 	c.watchdogCancel = wdCancel
 	go api.startDownloadWatchdog(wdCtx)
 
 	go svr.ListenUDPServer(fmt.Sprintf(":%d", cfg.Sip.Port))
 	go svr.ListenTCPServer(fmt.Sprintf(":%d", cfg.Sip.Port))
+	svr.WaitReady()
+	c.memoryStorer.LoadDeviceToMemory(svr.UDPConn())
 	go c.startTickerCheck()
-	// 等待 UDP 连接
-	for {
-		time.Sleep(50 * time.Millisecond)
-		if svr.UDPConn() != nil {
-			c.memoryStorer.LoadDeviceToMemory(svr.UDPConn())
-			break
-		}
-	}
 	return &c, c.Close
 }
 
@@ -153,7 +151,7 @@ func sipFrom(cfg conf.SIP) *sip.Address {
 
 // startTickerCheck 定时检查离线，通过心跳超时判断设备是否离线
 func (s *Server) startTickerCheck() {
-	conc.Timer(context.Background(), 60*time.Second, time.Second, func() {
+	conc.Timer(s.gb.catalogCtx, 60*time.Second, time.Second, func() {
 		now := time.Now()
 		s.memoryStorer.RangeDevices(func(key string, dev *Device) bool {
 			if !dev.IsOnline {

@@ -165,16 +165,27 @@ def download_player_runtime(args, tmp, dest, goos, arch):
     # Linux also ships the whole non-glibc shared-library closure with $ORIGIN.
     target = {("linux", "amd64"): "linux-x86_64", ("linux", "arm64"): "linux-arm64",
               ("darwin", "arm64"): "macos-arm64", ("windows", "amd64"): "windows-x86_64"}[goos, arch]
-    tag = args.mpv_tag or MPV_TAG
-    release = get_json(f"repos/{MPV_REPO}/releases/tags/{tag}")
-    extension = r"\.zip" if goos == "windows" else r"\.tar\.gz"
-    pattern = rf"libmpv-[0-9.]+-{target}-lgpl-.+{extension}"
-    matches = [a for a in release["assets"] if re.fullmatch(pattern, a["name"])]
-    if len(matches) != 1:
-        raise ValueError(f"expected one LGPL libmpv release asset for {target}, found {len(matches)}")
-    asset = matches[0]
-    archive = tmp / "mpv.archive"
-    download(asset["browser_download_url"], archive, asset.get("digest"))
+    if args.mpv_dir:
+        suffix = ".zip" if goos == "windows" else ".tar.gz"
+        archive = Path(args.mpv_dir) / f"libmpv-0.41.0-{target}-lgpl-owl{suffix}"
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if not args.mpv_sha256 or digest != args.mpv_sha256.removeprefix("sha256:").lower():
+            raise ValueError("Owl libmpv SDK SHA256 mismatch")
+        mpv_source = {"repo": MPV_REPO, "tag": MPV_TAG, "asset": archive.name,
+                      "digest": "sha256:" + digest, "profile": "desktop/mpv/profile.py"}
+    else:
+        tag = args.mpv_tag or MPV_TAG
+        release = get_json(f"repos/{MPV_REPO}/releases/tags/{tag}")
+        extension = r"\.zip" if goos == "windows" else r"\.tar\.gz"
+        pattern = rf"libmpv-[0-9.]+-{target}-lgpl-.+{extension}"
+        matches = [a for a in release["assets"] if re.fullmatch(pattern, a["name"])]
+        if len(matches) != 1:
+            raise ValueError(f"expected one LGPL libmpv release asset for {target}, found {len(matches)}")
+        asset = matches[0]
+        archive = tmp / "mpv.archive"
+        download(asset["browser_download_url"], archive, asset.get("digest"))
+        mpv_source = {"repo": MPV_REPO, "tag": tag, "asset": asset["name"],
+                      "digest": asset["digest"]}
     stage = tmp / "mpv"
     unpack(archive, stage)
     name = {"darwin": "libmpv.2.dylib", "windows": "libmpv-2.dll", "linux": "libmpv.so.2"}[goos]
@@ -197,8 +208,6 @@ def download_player_runtime(args, tmp, dest, goos, arch):
         if source.is_file():
             shutil.copy2(source, notices / "libmpv" / source.name)
 
-    mpv_source = {"repo": MPV_REPO, "tag": tag, "asset": asset["name"],
-                  "digest": asset["digest"]}
     if goos == "windows":
         archive = tmp / "sdl.zip"
         sdl = release_asset("libsdl-org/SDL", f"release-{SDL_VERSION}",
@@ -767,6 +776,16 @@ def package(args):
         else:
             zlm_source = zlm_artifact(goos, archive, args.zlm_artifact_id)
         runtime_source = copy_zlm(archive, tmp / "zlm", assets / "zlm", goos, arch)
+        # ZLM's getSnap runs an external executable even with a static MediaServer.
+        helper = "ffmpeg-snap.exe" if goos == "windows" else "ffmpeg-snap"
+        source = ROOT / "build" / helper
+        if not source.is_file() and target == host_target():
+            run("bash", str(ROOT / ".github/actions/ffmpeg/build.sh"), "snapshot")
+        snap = assets / "zlm" / helper
+        shutil.copy2(source, snap)
+        snap.chmod(0o755)
+        if target == host_target():
+            run(str(snap), "-version", timeout=10)
         if runtime_source:
             zlm_source["msvc_runtime"] = runtime_source
         shutil.copytree(ROOT / "analysis", assets / "analysis",
@@ -776,7 +795,7 @@ def package(args):
 
         exe = binary_dir / ("owl.exe" if goos == "windows" else "owl")
         env = os.environ | {"GOOS": goos, "GOARCH": arch, "CGO_ENABLED": "0"}
-        tags = ["desktop", "production"]
+        tags = ["desktop", "production", "nomsgpack"]
         if goos == "linux":
             tags += ["gtk3"]
         if goos != "windows":
@@ -840,7 +859,14 @@ def package(args):
             dest = output / (name + ".tar.gz")
             with tarfile.open(dest, "w:gz") as t:
                 t.add(package_dir, arcname=name)
-        print(f"Created {dest}")
+        mpv = next((assets / "player").glob("libmpv*"))
+        report = (f"{dest.name} {dest.stat().st_size / 2**20:.2f} MiB"
+                  f" (unpacked {exe.name} {exe.stat().st_size / 2**20:.2f} MiB,"
+                  f" {mpv.name} {mpv.stat().st_size / 2**20:.2f} MiB)")
+        print(f"Created {report}")
+        if summary := os.getenv("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a", encoding="utf-8") as out:
+                out.write(f"- {report}\n")
 
 
 if __name__ == "__main__":
@@ -851,6 +877,8 @@ if __name__ == "__main__":
     parser.add_argument("--smoke-test", action="store_true", help="start bundled Owl and ZLM with temporary data, assert HTTP readiness")
     parser.add_argument("--purego", action="store_true", help="opt in to Wails' CGO-free Unix backend")
     parser.add_argument("--web-tag", default=os.getenv("OWL_WEB_TAG"))
+    parser.add_argument("--mpv-dir", default=os.getenv("OWL_MPV_DIR"), help="directory containing the Owl playback SDK")
+    parser.add_argument("--mpv-sha256", default=os.getenv("OWL_MPV_SHA256"))
     parser.add_argument("--mpv-tag", default=os.getenv("OWL_MPV_TAG"), help="mpv-prebuilt release tag (default pinned for every target)")
     parser.add_argument("--player-archive", default=os.getenv("OWL_PLAYER_ARCHIVE"), help="optional prebuilt relocatable libmpv + SDL2 runtime archive")
     parser.add_argument("--player-sha256", default=os.getenv("OWL_PLAYER_SHA256"))

@@ -50,3 +50,4 @@ graphify-out/
 *.gz
 .CLAUDE.local.md
 configs/license/
+/cmd/simulator/ffmpeg.bin

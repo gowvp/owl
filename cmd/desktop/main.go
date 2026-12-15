@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,18 +39,22 @@ var buildTime string
 var embeddedIcon, embeddedNotices []byte
 
 func main() {
+	var trial *loginAttempt
 	if len(os.Args) == 2 && os.Args[1] == "--restart-connection" {
 		// Wait for the old desktop process to finish native shutdown. The
 		// parent owns the only pipe writer and closes it on process exit.
-		request, err := io.ReadAll(io.LimitReader(os.Stdin, 32))
-		if err != nil || string(request) != "restart\n" {
+		request, err := io.ReadAll(io.LimitReader(os.Stdin, 65536))
+		if err != nil || json.Unmarshal(request, &trial) != nil {
 			return
 		}
-		if err := launchDesktop(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+		os.Args = os.Args[:1]
+		if trial == nil {
+			if err := launchDesktop(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		}
-		return
 	}
 	if len(os.Args) == 4 && os.Args[1] == "--apply-update" {
 		if err := desktop.ApplyDesktopUpdate(os.Args[2], os.Args[3], os.Stdin); err != nil {
@@ -87,7 +94,7 @@ func main() {
 		return
 	}
 	smoke := (len(os.Args) == 2 || len(os.Args) == 3) && os.Args[1] == "--smoke-test"
-	if err := run(smoke); err != nil {
+	if err := run(smoke, trial); err != nil {
 		// Backend shutdown may have closed the active log writer.
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -111,7 +118,7 @@ func launchDesktop() error {
 	return cmd.Process.Release()
 }
 
-func prepareConnectionRestart() error {
+func prepareConnectionRestart(trial *loginAttempt) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -126,7 +133,7 @@ func prepareConnectionRestart() error {
 		pipe.Close()
 		return err
 	}
-	if _, err = io.WriteString(pipe, "restart\n"); err != nil {
+	if err = json.NewEncoder(pipe).Encode(trial); err != nil {
 		pipe.Close()
 		_ = cmd.Process.Release()
 		return err
@@ -239,7 +246,7 @@ func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpda
 	return &localService{bridge: bridge, notice: notice, port: bc.Server.HTTP.Port, stop: stop}, nil
 }
 
-func run(smoke bool) error {
+func run(smoke bool, trial *loginAttempt) error {
 	layout, err := desktop.DefaultLayout()
 	if err != nil {
 		return err
@@ -283,6 +290,9 @@ func run(smoke bool) error {
 	defer cancel()
 	updater := &desktopUpdater{layout: layout, current: buildVersion}
 	connection, connectionErr := layout.LoadConnection()
+	if trial != nil {
+		connection, connectionErr = trial.target()
+	}
 	if smoke {
 		connection, connectionErr = desktop.DefaultConnection(), nil
 	}
@@ -312,7 +322,8 @@ func run(smoke bool) error {
 		log.Print(connectionErr)
 	}
 	var restartRequested, shuttingDown atomic.Bool
-	settings, err := desktop.NewConnectionSettings(connection, startupError, func(next desktop.Connection) error {
+	var nextTrial *loginAttempt
+	restart := func(next desktop.Connection, attempt *loginAttempt) error {
 		// Mutually exclusive with the desktop updater. Never restart for a
 		// connection change while an approved installation is in progress.
 		updater.mu.Lock()
@@ -320,15 +331,19 @@ func run(smoke bool) error {
 		if updater.closed || updater.busy || updater.quit == nil {
 			return errors.New("桌面端正在升级或退出，请稍后再试")
 		}
-		if err := layout.SaveConnection(next); err != nil {
-			return err
+		if attempt == nil {
+			if err := layout.SaveConnection(next); err != nil {
+				return err
+			}
 		}
+		nextTrial = attempt
 		updater.busy = true
 		restartRequested.Store(true)
 		quit := updater.quit
 		go func() { time.Sleep(400 * time.Millisecond); quit() }()
 		return nil
-	})
+	}
+	settings, err := desktop.NewConnectionSettings(connection, startupError, func(next desktop.Connection) error { return restart(next, nil) })
 	if err != nil {
 		return err
 	}
@@ -340,7 +355,7 @@ func run(smoke bool) error {
 			stop()
 			updater.complete(true)
 			if restartRequested.Load() {
-				finishErr = prepareConnectionRestart()
+				finishErr = prepareConnectionRestart(nextTrial)
 				if finishErr != nil {
 					log.Printf("restart desktop: %v", finishErr)
 				}
@@ -357,14 +372,6 @@ func run(smoke bool) error {
 			}
 		}
 	}
-	icon := embeddedIcon
-	gui := application.New(application.Options{
-		Name: "owl", Description: "GoWVP", Icon: icon,
-		Mac:          application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
-		Windows:      application.WindowsOptions{DisableQuitOnLastWindowClosed: true, WebviewUserDataPath: filepath.Join(layout.Data, "webview")},
-		OnShutdown:   func() { shuttingDown.Store(true); stop() },
-		PostShutdown: func() { finishShutdown() },
-	})
 	webURL := ""
 	if connectionErr == nil {
 		if connection.Mode == "remote" {
@@ -373,6 +380,63 @@ func run(smoke bool) error {
 			webURL = fmt.Sprintf("http://127.0.0.1:%d/web/", local.port)
 		}
 	}
+	var fillOnce, saveOnce sync.Once
+	icon := embeddedIcon
+	// This random message is injected only in the configured top-level page.
+	// Opening the window requires no loopback fetch from a remote HTTPS origin.
+	openMessage := "owl:settings:" + rand.Text()
+	var showSettings func(*application.Context)
+	gui := application.New(application.Options{
+		RawMessageHandler: func(window application.Window, message string, _ *application.OriginInfo) {
+			if window.Name() != "owl" || webURL == "" || !strings.HasPrefix(message, openMessage) || len(message) > 32768 {
+				return
+			}
+			var request loginAttempt
+			if json.Unmarshal([]byte(message[len(openMessage):]), &request) != nil {
+				return
+			}
+			switch request.Action {
+			case "settings":
+				if showSettings != nil {
+					showSettings(nil)
+				}
+			case "switch":
+				go func() {
+					target, err := request.target()
+					if err == nil && target.Mode == "remote" {
+						err = checkLoginPage(ctx, target)
+					}
+					if err == nil {
+						err = restart(target, &request)
+					}
+					if err != nil {
+						loginEvent(window, webURL, "error", err.Error())
+					}
+				}()
+			case "ready":
+				if trial != nil {
+					fillOnce.Do(func() { loginEvent(window, webURL, "fill", trial); trial.Password = "" })
+				}
+			case "authenticated":
+				saveOnce.Do(func() {
+					updater.mu.Lock()
+					defer updater.mu.Unlock()
+					if updater.busy || updater.closed {
+						return
+					}
+					if err := layout.SaveConnection(connection); err != nil {
+						log.Print("保存服务端连接失败: ", err)
+						loginEvent(window, webURL, "error", "无法保存服务端地址")
+					}
+				})
+			}
+		},
+		Name: "owl", Description: "GoWVP", Icon: icon,
+		Mac:          application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false},
+		Windows:      application.WindowsOptions{DisableQuitOnLastWindowClosed: true, WebviewUserDataPath: filepath.Join(layout.Data, "webview")},
+		OnShutdown:   func() { shuttingDown.Store(true); stop() },
+		PostShutdown: func() { finishShutdown() },
+	})
 	windowURL := webURL
 	if windowURL == "" {
 		windowURL = settings.URL()
@@ -396,10 +460,11 @@ func run(smoke bool) error {
 		defer remotePlayer.Close()
 		windowOptions.JS = remotePlayer.JavaScript(titleBarHeight)
 	}
+	windowOptions.JS = desktop.LoginScript(webURL, connection.Mode == "remote", trial != nil, openMessage) + "\n" + windowOptions.JS
 	win := gui.Window.NewWithOptions(windowOptions)
 	var settingsWindow *application.WebviewWindow
 	var settingsMu sync.Mutex
-	showSettings := func(*application.Context) {
+	showSettings = func(*application.Context) {
 		settingsMu.Lock()
 		defer settingsMu.Unlock()
 		if shuttingDown.Load() {

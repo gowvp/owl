@@ -1,128 +1,394 @@
-// Desktop-only GB28181 control panel. Uses the authenticated selected server API.
-function mountPTZ(){
- const panels=new Map();
- async function api(id,body){
-  const token=localStorage.getItem("GOWVP_TOKEN");
-  if(!token)throw new Error("请先登录");
-  const response=await fetch("/channels/"+encodeURIComponent(id)+"/ptz/"+(body?"advanced":"presets"),{
-   keepalive:true,signal:AbortSignal.timeout(12000),method:body?"POST":"GET",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
-   ...(body?{body:JSON.stringify(body)}:{})
-  });
-  const data=await response.json();
-  if(!response.ok||data.code && data.code!==0)throw new Error(data.msg||"云台请求失败");
-  return data.data??data;
- }
- function create(dialog,id){
-  const panel=document.createElement("details");
-  panel.className="owl-desktop-ptz";
-  panel.style.cssText="position:absolute;right:18px;top:54px;z-index:60;width:292px;max-height:calc(100% - 80px);overflow:auto;background:#fffffff5;color:#222;border:1px solid #ddd;border-radius:14px;padding:12px;font-size:12px;box-shadow:0 8px 30px #0002";
-  panel.setAttribute("data-vaul-no-drag","");
-  panel.innerHTML='<summary style="cursor:pointer;font-weight:600">国标云台控制</summary>';
-  const status=document.createElement("div");status.setAttribute("role","status");
-  let disposed=false,held=null,chain=Promise.resolve();
-  function send(body){
-   const request=chain.catch(()=>{}).then(()=>api(id,body));chain=request;
-   request.then(()=>{if(!disposed)status.textContent="指令已发送";},e=>{if(!disposed)status.textContent=e.message;});
-   return request;
+// Runs alongside native-player.js inside the trusted desktop origin.
+function mountPTZ() {
+  const panels = new Map();
+  async function request(channel, body, signal) {
+    const token = localStorage.getItem("GOWVP_TOKEN");
+    if (!token) throw Error("请先登录");
+    const res = await fetch(
+      "/channels/" + encodeURIComponent(channel) + "/ptz/" + (body ? "advanced" : "presets"),
+      {
+        method: body ? "POST" : "GET",
+        keepalive: !!body,
+        signal,
+        headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+        body: body ? JSON.stringify(body) : undefined,
+      },
+    );
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || (data.code && data.code !== 0))
+      throw Error(
+        data?.msg ||
+          data?.message ||
+          (res.status === 404 ? "服务端未支持国标云台，请升级服务端" : "云台请求失败"),
+      );
+    return data.data ?? data;
   }
-  function stop(){
-   if(!held)return;
-   const action=held.action;held=null;
-   send(action==="focus"||action==="iris"?{action,operation:"stop"}:{action:"stop"}).catch(()=>{});
-  }
-  function group(title){
-   const f=document.createElement("fieldset"),l=document.createElement("legend");
-   f.style.cssText="border:0;border-top:1px solid #ddd;padding:8px 0;margin:8px 0";
-   l.textContent=title;f.append(l);panel.append(f);return f;
-  }
-  function button(parent,text,handler){
-   const b=document.createElement("button");b.type="button";b.textContent=text;
-   b.style.cssText="border:1px solid #ddd;border-radius:6px;background:#f5f5f7;padding:5px 7px;margin:3px;cursor:pointer;color:#222";
-   b.onclick=()=>void handler();parent.append(b);return b;
-  }
-  function number(parent,label,min,max,value){
-   const l=document.createElement("label");l.textContent=label+" ";
-   const n=document.createElement("input");n.type="number";n.min=min;n.max=max;n.value=value;
-   n.style.cssText="width:58px;border:1px solid #ddd;border-radius:5px;padding:4px;background:white;color:#222";
-   l.append(n);parent.append(l);
-   return ()=>{const v=Number(n.value);if(!Number.isInteger(v)||v<min||v>max)throw new Error(label+"范围 "+min+"–"+max);return v;};
-  }
-  function command(parent,text,body){
-   button(parent,text,()=>{try{send(body()).catch(()=>{});}catch(e){status.textContent=e.message;}});
-  }
-  const motion=group("方向 / 变倍（按住操作）"),speed=number(motion,"速度",1,255,100);
-  function hold(parent,text,body,action){
-   const b=button(parent,text,()=>{});
-   b.onpointerdown=e=>{
-    e.preventDefault();if(held)return;
-    try{
-     const cmd=body(),marker={action};held=marker;b.setPointerCapture(e.pointerId);
-     send(cmd).catch(()=>{});
-     setTimeout(()=>{if(held===marker)stop();},3000);
-    }catch(error){status.textContent=error.message;}
-   };
-   b.onkeydown=e=>{
-    if((e.key===" "||e.key==="Enter")&&!e.repeat&&!held){
-     e.preventDefault();
-     try{const cmd=body(),marker={action};held=marker;send(cmd).catch(()=>{});setTimeout(()=>{if(held===marker)stop();},3000);}
-     catch(error){status.textContent=error.message;}
+  function create(tab, channel) {
+    const host = document.createElement("div");
+    host.className = "owl-desktop-ptz";
+    host.setAttribute("data-vaul-no-drag", "");
+    // Keep React's original children intact. Restore them simply by removing this host.
+    const hide = document.createElement("style");
+    hide.textContent = '[role="tabpanel"] > .owl-desktop-ptz ~ * {display:none!important}';
+    host.append(hide);
+    const shadow = host.attachShadow({ mode: "open" });
+    function el(parent, tag, cls = "", text = "") {
+      const node = document.createElement(tag);
+      node.className = cls;
+      node.textContent = text;
+      parent.append(node);
+      return node;
     }
-   };
-   b.onkeyup=stop;
-   b.onpointerup=stop;b.onpointercancel=stop;b.onlostpointercapture=stop;b.onblur=stop;
+    el(shadow, "style", "", ptzCSS);
+    const root = el(shadow, "div", "panel");
+    const motion = el(root, "div", "motion card");
+    const wheel = el(motion, "div", "wheel");
+    const speedRow = el(motion, "label", "flex speed", "速度");
+    const speed = el(speedRow, "input");
+    Object.assign(speed, { type: "range", min: 1, max: 255, value: 128 });
+    const output = el(speedRow, "output", "", speed.value);
+    speed.oninput = () => (output.value = speed.value);
+    const optics = el(motion, "div");
+    const tools = el(root, "div", "tools card");
+    const tabs = el(tools, "div", "sub");
+    const status = el(root, "div", "note");
+    status.setAttribute("role", "status");
+    let held = null,
+      disposed = false,
+      query,
+      sequence = 0;
+    function report(message, error = false) {
+      status.textContent = message;
+      status.classList.toggle("error", error);
+    }
+    function button(parent, label, click, cls = "") {
+      const b = el(parent, "button", cls, label);
+      b.type = "button";
+      b.title = label;
+      b.setAttribute("aria-label", label);
+      if (click)
+        b.onclick = async () => {
+          if (disposed || b.disabled) return;
+          b.disabled = true;
+          try {
+            await click();
+          } catch (e) {
+            report(e.message, true);
+          } finally {
+            b.disabled = false;
+          }
+        };
+      return b;
+    }
+    // Only static paths are interpolated. Device labels always use textContent.
+    function icon(node, path) {
+      node.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + path + '"/></svg>';
+    }
+    function number(parent, label, value, max = 255, min = 1) {
+      const input = el(parent, "input");
+      Object.assign(input, { type: "number", required: true, min, max, value });
+      input.setAttribute("aria-label", label);
+      return input;
+    }
+    function read(input) {
+      if (!input.checkValidity())
+        throw Error(input.getAttribute("aria-label") + "范围 " + input.min + "–" + input.max);
+      return input.valueAsNumber;
+    }
+    async function send(cmd) {
+      const seq = ++sequence;
+      try {
+        await request(channel, cmd, AbortSignal.timeout(12000));
+        if (seq === sequence) report("指令已发送");
+        return true;
+      } catch (e) {
+        if (seq === sequence) report(e.message, true);
+        return false;
+      }
+    }
+    // A slow SIP acknowledgement must never hold up the release command.
+    function stop() {
+      if (!held) return;
+      const { action, b, timer } = held;
+      held = null;
+      clearTimeout(timer);
+      b.classList.remove("held");
+      return send(action === "continuous" ? { action: "stop" } : { action, operation: "stop" });
+    }
+    function hold(parent, label, action, operation, path) {
+      const b = button(parent, label);
+      icon(b, path);
+      function begin(event) {
+        if (held || disposed) return;
+        event.preventDefault();
+        if (event.pointerId !== undefined) b.setPointerCapture(event.pointerId);
+        b.classList.add("held");
+        held = { action, b, timer: setTimeout(stop, 3000) };
+        const value = speed.valueAsNumber;
+        void send(
+          action === "continuous"
+            ? { action, direction: operation, speed: value / 255 }
+            : { action, operation, value },
+        );
+      }
+      const release = () => {
+        if (held?.b === b) stop();
+      };
+      b.onpointerdown = (e) => {
+        if (e.button === 0) begin(e);
+      };
+      b.onkeydown = (e) => {
+        if (!e.repeat && (e.key === " " || e.key === "Enter")) begin(e);
+      };
+      b.onkeyup = (e) => {
+        if (e.key === " " || e.key === "Enter") release();
+      };
+      b.onblur = b.onpointerup = b.onpointercancel = b.onlostpointercapture = release;
+      return b;
+    }
+    const center = button(wheel, "停止", () => (held ? stop() : send({ action: "stop" })), "stop");
+    center.replaceChildren(document.createElement("b"));
+    ["up", "upright", "right", "downright", "down", "downleft", "left", "upleft"].forEach((dir, i) => {
+      hold(
+        wheel,
+        ["上", "右上", "右", "右下", "下", "左下", "左", "左上"][i],
+        "continuous",
+        dir,
+        "M6 15l6-6 6 6",
+      ).style.setProperty("--a", i * 45 + "deg");
+    });
+    for (const [name, action, minus, plus, path] of [
+      [
+        "变倍",
+        "continuous",
+        ["缩小", "zoomout"],
+        ["放大", "zoomin"],
+        "M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M16 16l6 6 M7 10h6 M10 7v6",
+      ],
+      [
+        "聚焦",
+        "focus",
+        ["近焦", "near"],
+        ["远焦", "far"],
+        "M3 8V3h5 M16 3h5v5 M21 16v5h-5 M8 21H3v-5 M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+      ],
+      [
+        "光圈",
+        "iris",
+        ["光圈关", "out"],
+        ["光圈开", "in"],
+        "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M3 7h12l6 10H9L3 7 M9 17l-3-5 6-10 M15 7l3 5-6 10",
+      ],
+    ]) {
+      const row = el(optics, "div", "line", name);
+      row.insertAdjacentHTML("afterbegin", '<svg viewBox="0 0 24 24"><path d="' + path + '"/></svg>');
+      const lens = el(row, "div", "flex lens");
+      hold(lens, minus[0], action, minus[1], "M5 12h14");
+      el(lens, "i");
+      hold(lens, plus[0], action, plus[1], "M5 12h14 M12 5v14");
+    }
+    const panes = ["预置位", "巡航", "扫描"].map((title, i) => {
+      const pane = el(tools, "div", "pane");
+      pane.hidden = i !== 0;
+      button(
+        tabs,
+        title,
+        () => {
+          panes.forEach((p, j) => {
+            p.hidden = i !== j;
+            tabs.children[j].classList.toggle("on", i === j);
+          });
+        },
+        i === 0 ? "on" : "",
+      );
+      return pane;
+    });
+    const choices = el(root, "datalist");
+    choices.id = "preset-options";
+    const list = el(panes[0], "div");
+    const editor = el(panes[0], "div", "line");
+    editor.hidden = true;
+    const bar = el(panes[0], "div", "flex add");
+    let presets = [];
+    async function refresh() {
+      query?.abort();
+      const current = (query = new AbortController());
+      const timer = setTimeout(() => current.abort(), 12000);
+      list.replaceChildren();
+      el(list, "div", "note", "正在查询预置位…");
+      try {
+        const data = await request(channel, null, current.signal);
+        if (disposed || query !== current) return;
+        presets = (data.items ?? []).filter((p) => Number.isInteger(+p.id) && +p.id >= 1 && +p.id <= 255);
+        choices.replaceChildren();
+        for (const item of presets) {
+          const option = el(choices, "option", "", item.name);
+          option.value = item.id;
+        }
+        render();
+      } catch (e) {
+        if (!disposed && query === current)
+          list.textContent = current.signal.aborted ? "查询超时，请刷新" : e.message;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    async function changePreset(operation, id) {
+      if ((await send({ action: "preset", operation, id })) && !disposed) {
+        editor.hidden = true;
+        await refresh();
+      }
+    }
+    function render() {
+      list.replaceChildren();
+      if (!presets.length) el(list, "div", "note", "暂无预置位");
+      for (const item of presets) {
+        const id = +item.id,
+          row = el(list, "div", "line");
+        el(row, "span", "idx", String(id).padStart(2, "0"));
+        el(row, "span", "name", item.name || "预置位 " + id);
+        button(row, "调用", () => send({ action: "preset", operation: "goto", id }), "primary");
+        const more = button(
+          row,
+          "更多操作",
+          () => {
+            render();
+            const options = list.children[presets.indexOf(item)];
+            options.replaceChildren();
+            el(options, "span", "idx", String(id));
+            button(options, "设为当前位置", () => changePreset("set", id));
+            button(
+              options,
+              "删除",
+              () => {
+                options.replaceChildren();
+                el(options, "span", "name", "删除预置位 " + id + "？");
+                button(options, "确认删除", () => changePreset("remove", id), "danger");
+                button(options, "取消", render);
+              },
+              "primary danger",
+            );
+            button(options, "取消", render);
+          },
+          "more",
+        );
+        icon(more, "M5 12h.1 M12 12h.1 M19 12h.1");
+      }
+    }
+    button(bar, "＋ 添加预置位", () => {
+      editor.replaceChildren();
+      editor.hidden = false;
+      let id = 1;
+      while (presets.some((p) => +p.id === id)) id++;
+      if (id > 255) {
+        editor.hidden = true;
+        report("预置位已满", true);
+        return;
+      }
+      el(editor, "span", "", "编号");
+      const field = number(editor, "预置位编号", id);
+      button(editor, "保存", () => {
+        const value = read(field);
+        if (presets.some((p) => +p.id === value)) throw Error("编号已存在，请在更多操作中设置");
+        return changePreset("set", value);
+      });
+      button(editor, "取消", () => (editor.hidden = true));
+      field.focus();
+    });
+    icon(
+      button(bar, "刷新预置位", refresh),
+      "M4 11a8 8 0 0 1 15-3l2 2 M21 4v6h-6 M20 13a8 8 0 0 1-15 3l-2-2 M3 20v-6h6",
+    );
+    for (const [i, action, name] of [
+      [1, "cruise", "巡航"],
+      [2, "scan", "扫描"],
+    ]) {
+      const pane = panes[i];
+      const row = (text) => el(pane, "div", "line", text);
+      const group = number(row(name + "组"), name + "组", 1, 255, i === 1 ? 1 : 0);
+      function command(operation, params = {}) {
+        return send({ action, operation, id: operation === "stop" ? 0 : read(group), ...params });
+      }
+      function setting(label, operation, value) {
+        const line = row(label),
+          input = number(line, label, value, 4095);
+        button(line, "设置", () => command(operation, { value: read(input) }));
+      }
+      if (i === 1) {
+        const line = row("预置位"),
+          point = number(line, "巡航点编号", 1);
+        point.className = "point";
+        point.setAttribute("list", choices.id);
+        button(line, "添加", () => command("add", { point: read(point) }));
+        button(line, "删除", () => command("remove", { point: read(point) }));
+        setting("巡航速度", "speed", 100);
+        setting("停留时间（秒）", "time", 5);
+      } else {
+        const line = row("扫描边界");
+        button(line, "设左边界", () => command("left"), "primary");
+        button(line, "设右边界", () => command("right"));
+        setting("扫描速度", "speed", 100);
+      }
+      const run = el(pane, "div", "flex");
+      button(run, "开始" + name, () => command("start"), "run");
+      button(run, "停止" + name, () => command("stop"), "run");
+    }
+    for (const event of ["pointerdown", "pointerup", "keydown", "keyup", "click"])
+      host.addEventListener(event, (e) => e.stopPropagation());
+    window.addEventListener("blur", stop);
+    document.addEventListener("visibilitychange", stop);
+    tab.prepend(host);
+    void refresh();
+    return {
+      channel,
+      host,
+      dispose() {
+        disposed = true;
+        stop();
+        query?.abort();
+        window.removeEventListener("blur", stop);
+        document.removeEventListener("visibilitychange", stop);
+        host.remove();
+      },
+    };
   }
-  // Keep action objects unique so an older safety timer cannot stop a new press.
-  for(const [text,direction]of [["↖","upleft"],["↑","up"],["↗","upright"],["←","left"],["→","right"],["↙","downleft"],["↓","down"],["↘","downright"],["放大","zoomin"],["缩小","zoomout"]])
-   hold(motion,text,()=>({action:"continuous",direction,speed:speed()/255}),"continuous");
-  command(motion,"停止",()=>({action:"stop"}));
-  const lens=group("聚焦 / 光圈（按住操作）");
-  for(const [text,action,operation]of [["近焦","focus","near"],["远焦","focus","far"],["光圈开","iris","in"],["光圈关","iris","out"]])
-   hold(lens,text,()=>({action,operation,value:speed()}),action);
-  const presets=group("预置位"),preset=number(presets,"编号",1,255,1);
-  const list=document.createElement("select");list.setAttribute("aria-label","设备预置位");list.style.maxWidth="100%";
-  list.onchange=()=>{presets.querySelector("input").value=list.value;};presets.append(list);
-  button(presets,"查询",async()=>{
-   status.textContent="正在查询设备预置位…";
-   try{
-    const result=await api(id);if(disposed)return;
-    list.replaceChildren();
-    for(const item of result.items??[]){const o=document.createElement("option");o.value=item.id;o.textContent=item.id+" · "+(item.name||"未命名");list.append(o);}
-    if(list.value)presets.querySelector("input").value=list.value;
-    status.textContent="设备返回 "+list.options.length+" 个预置位";
-   }catch(e){status.textContent=e.message;}
+  function sync() {
+    const visible = new Map();
+    for (const dialog of document.querySelectorAll('[role="dialog"]:not([data-state="closed"])')) {
+      const tab = dialog.querySelector(
+        '[role="tabpanel"][id$="-content-ptz"][data-state="active"]:not([hidden])',
+      );
+      if (!tab || !tab.getClientRects().length || !dialog.querySelector("video")) continue;
+      const channel = streams.get(dialog.querySelector("input[readonly]")?.value)?._channel;
+      if (channel?.startsWith("ch")) visible.set(tab, channel);
+    }
+    for (const [tab, state] of panels) {
+      if (visible.get(tab) !== state.channel || !state.host.isConnected) {
+        state.dispose();
+        panels.delete(tab);
+      }
+    }
+    for (const [tab, channel] of visible) if (!panels.has(tab)) panels.set(tab, create(tab, channel));
+  }
+  const observer = new MutationObserver(sync);
+  observer.observe(document, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["data-state", "hidden", "value"],
   });
-  for(const [text,operation]of [["设置","set"],["调用","goto"],["删除","remove"]])
-   command(presets,text,()=>({action:"preset",operation,id:preset()}));
-  const cruise=group("基础巡航"),cruiseID=number(cruise,"组号",1,255,1),point=number(cruise,"预置位",1,255,1);
-  for(const [text,operation]of [["添加点","add"],["删除点","remove"]])
-   command(cruise,text,()=>({action:"cruise",operation,id:cruiseID(),point:point()}));
-  const cruiseSpeed=number(cruise,"速度",1,4095,100),dwell=number(cruise,"停留秒",1,4095,5);
-  command(cruise,"设置速度",()=>({action:"cruise",operation:"speed",id:cruiseID(),value:cruiseSpeed()}));
-  command(cruise,"设置停留",()=>({action:"cruise",operation:"time",id:cruiseID(),value:dwell()}));
-  for(const [text,operation]of [["开始","start"],["停止","stop"]])
-   command(cruise,text,()=>({action:"cruise",operation,id:cruiseID()}));
-  const scan=group("基础扫描"),scanID=number(scan,"组号",0,255,1),scanSpeed=number(scan,"速度",1,4095,100);
-  for(const [text,operation]of [["设左边界","left"],["设右边界","right"],["开始","start"],["停止","stop"]])
-   command(scan,text,()=>({action:"scan",operation,id:scanID()}));
-  command(scan,"设置速度",()=>({action:"scan",operation:"speed",id:scanID(),value:scanSpeed()}));
-  panel.append(status);
-  for(const event of ["pointerdown","pointerup","keydown","keyup","click"])panel.addEventListener(event,e=>e.stopPropagation());
-  panel.addEventListener("toggle",()=>{if(!panel.open)stop();});
-  window.addEventListener("blur",stop);dialog.append(panel);
-  return {id,panel,dispose(){stop();disposed=true;window.removeEventListener("blur",stop);panel.remove();}};
- }
- function sync(){
-  for(const [dialog,state]of panels)if(!dialog.isConnected||dialog.dataset.state==="closed"){state.dispose();panels.delete(dialog);}
-  for(const dialog of document.querySelectorAll('[role="dialog"]')){
-   if(dialog.dataset.state==="closed")continue;
-   const id=streams.get(dialog.querySelector("input[readonly]")?.value)?._channel,old=panels.get(dialog);
-   if(old?.id===id)continue;
-   if(old){old.dispose();panels.delete(dialog);}
-   if(id?.startsWith("ch")&&dialog.querySelector("video"))panels.set(dialog,create(dialog,id));
-  }
- }
- const timer=setInterval(sync,300);
- window.addEventListener("pagehide",()=>{clearInterval(timer);for(const state of panels.values())state.dispose();},{once:true});
+  // Play API responses can arrive after the tab has already rendered.
+  const timer = setInterval(sync, 350);
+  window.addEventListener(
+    "pagehide",
+    () => {
+      observer.disconnect();
+      clearInterval(timer);
+      for (const state of panels.values()) state.dispose();
+      panels.clear();
+    },
+    { once: true },
+  );
+  sync();
 }
-if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",mountPTZ,{once:true});
-else mountPTZ();
+mountPTZ();

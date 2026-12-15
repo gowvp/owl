@@ -236,3 +236,20 @@ func (s *ConnectionSettings) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		sendErr(http.StatusMethodNotAllowed, fmt.Errorf("unsupported method"))
 	}
 }
+
+//go:embed frontend/login-connection.js
+var loginConnectionJS string
+
+// LoginScript handles the desktop login form on the configured origin only.
+// This message is independent of the secret in the settings window URL.
+func LoginScript(webURL string, remote, pending bool, message string) string {
+	u, err := url.Parse(webURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return fmt.Sprintf(`(() => {
+ if (window.top !== window || location.origin !== %q) return;
+ const isRemote=%t, pending=%t, openMessage=%q;
+ %s
+})();`, u.Scheme+"://"+u.Host, remote, pending, message, loginConnectionJS)
+}

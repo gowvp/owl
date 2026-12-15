@@ -1,6 +1,7 @@
 package gbs
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -24,7 +25,8 @@ type GB28181API struct {
 	cfg  *conf.Bootstrap
 	core ipc.Adapter
 
-	catalog *sip.Collector[Channels]
+	catalogCtx context.Context
+	catalog    *sip.Collector[Channels]
 
 	// TODO: 待替换成 redis
 	streams *conc.Map[string, *Streams]
@@ -63,6 +65,8 @@ func NewGB28181API(cfg *conf.Bootstrap, store ipc.Adapter, sms *sms.NodeManager)
 
 		d, ok := g.svr.memoryStorer.Load(s)
 		if ok {
+			d.catalogMu.Lock()
+			defer d.catalogMu.Unlock()
 			// 使用设备注册时的 SIP 域名构造通道 URI，而非服务器 ID 域名
 			domain := d.region
 			if domain == "" {
@@ -244,8 +248,11 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 
 	respFn()
 
-	g.QueryDeviceInfo(ctx)
+	// Finish the initial snapshot before subscribing so it cannot overwrite
+	// the first change notification. DeviceInfo may time out independently.
 	_ = g.QueryCatalog(dev.GetGB28181DeviceID())
+	g.subscribeCatalog(ctx)
+	g.QueryDeviceInfo(ctx)
 	_ = g.QueryConfigDownloadBasic(dev.GetGB28181DeviceID())
 }
 
@@ -264,6 +271,7 @@ func (g *GB28181API) logout(deviceID string, changeFn func(*ipc.Device) error) e
 
 	// 设备离线前，遍历其所有通道，对有活跃流的通道发 BYE 释放 SIP 会话，
 	if dev, ok := g.svr.memoryStorer.Load(deviceID); ok {
+		dev.stopCatalog()
 		dev.Channels.Range(func(channelID string, ch *Channel) bool {
 			key := "play:" + deviceID + ":" + channelID
 			if stream, loaded := g.streams.LoadAndDelete(key); loaded && stream.Resp != nil {

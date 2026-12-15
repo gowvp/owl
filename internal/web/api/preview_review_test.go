@@ -226,7 +226,8 @@ func TestPreviewLegacyChannelCompatibility(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			db, core := previewReviewIPC(t)
-			ch := ipc.Channel{ID: "rmlegacy", App: previewApp, Stream: "legacy", Type: ipc.TypeRTMP}
+			// The legacy case exercises continuous recording. Empty record_mode now means none.
+			ch := ipc.Channel{ID: "rmlegacy", App: previewApp, Stream: "legacy", Type: ipc.TypeRTMP, Ext: ipc.DeviceExt{RecordMode: "always"}}
 			if err := db.Create(&ch).Error; err != nil {
 				t.Fatal(err)
 			}

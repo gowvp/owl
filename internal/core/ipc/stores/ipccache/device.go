@@ -67,7 +67,7 @@ func (d *DeviceCache) Update(ctx context.Context, dev *ipc.Device, changeFn func
 	}
 	dev2, ok := d.cache.devices.Load(dev.GetGB28181DeviceID())
 	if dev.IsGB28181() && ok {
-		if dev2.Password != dev.Password && dev.Password != "" {
+		if dev.Password != "" && dev2.CachedPassword() != dev.Password {
 			slog.InfoContext(ctx, " 修改密码，设备离线")
 			d.cache.Change(dev.GetGB28181DeviceID(), func(d *ipc.Device) error {
 				d.Password = dev.Password

@@ -1,0 +1,22 @@
+name: Build minimal FFmpeg
+description: Build a platform-native FFmpeg for snapshot or simulator use
+inputs:
+  profile:
+    required: true
+    description: snapshot or simulator
+runs:
+  using: composite
+  steps:
+    - uses: msys2/setup-msys2@v2
+      if: runner.os == 'Windows'
+      with:
+        msystem: MINGW64
+        install: make mingw-w64-x86_64-gcc curl tar diffutils
+    - name: Build minimal FFmpeg 4.4.6 (Windows)
+      if: runner.os == 'Windows'
+      shell: msys2 {0}
+      run: bash .github/actions/ffmpeg/build.sh "${{ inputs.profile }}"
+    - name: Build minimal FFmpeg 4.4.6
+      if: runner.os != 'Windows'
+      shell: bash
+      run: bash .github/actions/ffmpeg/build.sh "${{ inputs.profile }}"

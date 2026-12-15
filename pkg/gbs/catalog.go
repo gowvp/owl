@@ -30,11 +30,18 @@ func (g *GB28181API) sipMessageCatalog(ctx *sip.Context) {
 		ctx.String(400, "xml err")
 		return
 	}
+	if msg.DeviceID != ctx.DeviceID {
+		ctx.String(400, "Catalog device mismatch")
+		return
+	}
 	if msg.SumNum < 0 {
 		ctx.String(200, "OK")
 		return
 	}
 
+	if msg.SumNum == 0 && len(msg.Item) == 0 {
+		g.catalog.Write(&sip.CollectorMsg[Channels]{Key: msg.DeviceID})
+	}
 	for _, d := range msg.Item {
 		d.DeviceID = msg.DeviceID
 		g.catalog.Write(&sip.CollectorMsg[Channels]{
@@ -78,13 +85,13 @@ func (g *GB28181API) QueryCatalog(deviceID string) error {
 		return ErrDeviceOffline
 	}
 
+	done := g.catalog.Run(deviceID)
 	_, err := g.svr.wrapRequest(ipc, sip.MethodMessage, &sip.ContentTypeXML, sip.GetCatalogXML(deviceID))
 	if err != nil {
 		return err
 	}
 
-	g.catalog.Run(deviceID)
-	g.catalog.Wait(deviceID)
+	<-done
 	return nil
 }
 

@@ -15,6 +15,34 @@ import build
 
 
 class PlayerBundleTests(unittest.TestCase):
+    def test_owl_sdk_requires_digest_and_keeps_sdl(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdk = root / "libmpv-0.41.0-windows-x86_64-lgpl-owl.zip"
+            dest = root / "player"
+            dest.mkdir()
+            with zipfile.ZipFile(sdk, "w") as z:
+                z.writestr("sdk/bin/libmpv-2.dll", b"playback")
+                z.writestr("sdk/licenses/mpv.txt", b"notices")
+
+            def sdl(repo, tag, filename, archive):
+                self.assertEqual(repo, "libsdl-org/SDL")
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr("SDL2.dll", b"SDL2")
+                return {"asset": filename}
+
+            args = SimpleNamespace(mpv_dir=root, mpv_sha256="0" * 64)
+            with self.assertRaisesRegex(ValueError, "SHA256"):
+                build.download_player_runtime(args, root, dest, "windows", "amd64")
+            args.mpv_sha256 = hashlib.sha256(sdk.read_bytes()).hexdigest()
+            with patch.object(build, "release_asset", side_effect=sdl):
+                source = build.download_player_runtime(args, root, dest, "windows", "amd64")
+            self.assertEqual(source["mpv"]["digest"], "sha256:" + args.mpv_sha256)
+            self.assertEqual((dest / "libmpv-2.dll").read_bytes(), b"playback")
+            self.assertEqual((dest / "SDL2.dll").read_bytes(), b"SDL2")
+            self.assertTrue((dest / "licenses/libmpv/mpv.txt").is_file())
+
+
     def test_download_release_www_unchanged(self):
         files = {"www/index.html": b"<html>official release</html>",
                  "www/assets/test.js": b"console.log('unchanged')",
