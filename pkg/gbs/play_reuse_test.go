@@ -1,11 +1,57 @@
 package gbs
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gowvp/owl/pkg/gbs/sip"
 )
+
+// TestRequestFromResponseHasContentLength 回归测试：ACK/BYE 等无体对话内请求必须
+// 显式携带 Content-Length: 0。TCP 信令下的严格 SIP 栈（真机 TPSEE TS8864G）缺少
+// 它会拒收 ACK、持续重传 200 OK、最终主动 BYE 终止推流（2026-12-15 二楼大门）。
+func TestRequestFromResponseHasContentLength(t *testing.T) {
+	parseOne := func(t *testing.T, line string) sip.Header {
+		t.Helper()
+		hs, err := sip.ParseHeader(line)
+		if err != nil || len(hs) == 0 {
+			t.Fatalf("ParseHeader(%q) failed: %v", line, err)
+		}
+		return hs[0]
+	}
+	recip, err := sip.ParseURI("sip:32010200001200000101@58.212.214.239:6195")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := sip.NewRequest("", sip.MethodInvite, recip, sip.DefaultSipVersion,
+		[]sip.Header{
+			parseOne(t, "Via: SIP/2.0/TCP 192.168.1.10:15060;branch=z9hG4bKTESTBRANCH;rport"),
+			parseOne(t, "From: <sip:32010200002000000001@3201020000>;tag=localtag"),
+			parseOne(t, "To: <sip:32010200001200000101@58.212.214.239:6195>"),
+			parseOne(t, "Call-ID: test-call-id-001"),
+			parseOne(t, "CSeq: 47 INVITE"),
+			parseOne(t, "Contact: <sip:32010200002000000001@180.101.149.207:15060>"),
+			parseOne(t, "Max-Forwards: 70"),
+		},
+		[]byte("v=0\r\no=test\r\n"))
+
+	resp := sip.NewResponseFromRequest("", invite, 200, "OK", []byte("v=0\r\no=answer\r\n"))
+
+	for _, method := range []string{sip.MethodACK, sip.MethodBYE} {
+		req := sip.NewRequestFromResponse(method, resp)
+		cl, ok := req.ContentLength()
+		if !ok {
+			t.Fatalf("%s: 缺少 Content-Length 头", method)
+		}
+		if int(*cl) != 0 {
+			t.Errorf("%s: Content-Length = %d, want 0", method, *cl)
+		}
+		if !strings.Contains(req.String(), "Content-Length: 0") {
+			t.Errorf("%s: 序列化报文缺少 Content-Length: 0:\n%s", method, req.String())
+		}
+	}
+}
 
 // TestPlayReusable 覆盖并发守卫的三态判定：进行中 / 刚应答（宽限期）/ 僵尸。
 // 背景：2026-12-15 真机回归，钩子风暴让同一通道 6 秒内被 4 次 Play "先停止再播放"，

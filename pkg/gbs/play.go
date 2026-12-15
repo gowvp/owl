@@ -105,9 +105,23 @@ func (g *GB28181API) stopPlay(ch *Channel, in *StopPlayInput) error {
 		return true
 	})
 
+	// 关闭各流对应的 ZLM RTP 接收端口，立即把端口还给端口池。端口池容量有限
+	//（如 zlm.ini rtp_proxy port_range 仅 100 个端口），僵尸/失败流残留占口会
+	// 耗尽端口池，令新拉流报 "none reserved port in pool"（2026-12-15 真机实测）。
+	var defaultSvr *sms.MediaServer
+	if len(targets) > 0 {
+		if svr, gerr := g.svr.mediaService.GetMediaServer(context.Background(), sms.DefaultMediaServerID); gerr == nil {
+			defaultSvr = svr
+		}
+	}
 	for _, t := range targets {
 		g.streams.Delete(t.key)
 		stopped++
+		if streamID := strings.TrimPrefix(t.key, prefix); streamID != "" && defaultSvr != nil {
+			if _, cerr := g.sms.CloseRTPServer(defaultSvr, zlm.CloseRTPServerRequest{StreamID: streamID}); cerr != nil {
+				slog.Debug("stopPlay: 关闭 ZLM RTP 服务器失败", "stream_id", streamID, "err", cerr)
+			}
+		}
 		if t.stream.Resp == nil {
 			// INVITE 尚未收到 200 OK，跳过 BYE
 			slog.Debug("stopPlay: Resp 为空，跳过 BYE", "key", t.key)
