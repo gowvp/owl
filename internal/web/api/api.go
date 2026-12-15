@@ -134,6 +134,7 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	// 启动 AI 任务同步协程，每 5 分钟检测一次数据库与内存状态差异
 	uc.AIWebhookAPI.StartAISyncLoop(context.Background(), uc.SMSAPI.smsCore)
 	RegisterEvent(r, uc.EventAPI, auth)
+	RegisterGBAlarm(r, uc.GBAlarmAPI, auth)
 	RegisterRecording(r, uc.RecordingAPI, auth)
 	metadataapi.RegisterMetadata(r, uc.MetadataAPI.WithInitializationStatus(uc.Conf.NeedsInit), auth)
 }

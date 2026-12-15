@@ -106,6 +106,16 @@ var (
 <DeviceID>%s</DeviceID>
 </Query>
 `
+	// AlarmResponseXML 报警通知应答xml样式（GB/T 28181-2022 9.4.3.2 / A.2.6.3）
+	// CmdType 固定 Alarm；SN、DeviceID 回显报警事件通知命令原值；Result 取值 OK/ERROR
+	AlarmResponseXML = `<?xml version="1.0" encoding="GB2312"?>
+<Response>
+<CmdType>Alarm</CmdType>
+<SN>%d</SN>
+<DeviceID>%s</DeviceID>
+<Result>%s</Result>
+</Response>
+`
 )
 
 // GetDeviceInfoXML 获取设备详情指令
@@ -126,6 +136,12 @@ func GetRecordInfoXML(id string, sceqNo int, start, end int64, recType string) [
 		recType = "time"
 	}
 	return fmt.Appendf(nil, RecordInfoXML, sceqNo, id, time.Unix(start, 0).Format("2006-01-02T15:04:05"), time.Unix(end, 0).Format("2006-01-02T15:04:05"), recType)
+}
+
+// GetAlarmResponseXML 构造报警通知应答命令（GB/T 28181-2022 9.4.3.2 / A.2.6.3）。
+// sn、deviceID 回显收到的报警事件通知命令原值；result 取值 OK/ERROR（tg:resultType）。
+func GetAlarmResponseXML(sn int, deviceID string, result string) []byte {
+	return fmt.Appendf(nil, AlarmResponseXML, sn, deviceID, result)
 }
 
 // RFC3261BranchMagicCookie RFC3261BranchMagicCookie

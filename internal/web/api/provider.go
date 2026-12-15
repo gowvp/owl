@@ -49,6 +49,7 @@ var (
 		NewUserAPI,
 		NewAIWebhookAPIWithDeps,
 		NewNotifier, NewEventCoreWithNotifier, NewEventAPI,
+		NewGBAlarmCore, NewGBAlarmAPI,
 		// Recording: Store -> SMSProvider(adapter) -> IPCProvider(adapter) -> PlayProvider(adapter) -> Core -> API
 		NewRecordingStore, NewSMSProviderAdapter, NewIPCProviderAdapter, NewPlayProviderAdapter,
 		NewRecordingCore, NewRecordingAPI,
@@ -71,7 +72,8 @@ type Usecase struct {
 	UserAPI      UserAPI
 	AIWebhookAPI AIWebhookAPI
 
-	EventAPI EventAPI
+	EventAPI   EventAPI
+	GBAlarmAPI GBAlarmAPI
 
 	RecordingAPI RecordingAPI
 	MetadataAPI  metadataapi.MetadataAPI
