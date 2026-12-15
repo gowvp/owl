@@ -175,6 +175,7 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.DELETE("/:id", web.WrapH(api.deleteDevice))            // 删除设备（所有协议）
 		group.GET("/channels", web.WrapH(api.ListChannelsForDevice)) // 设备与通道列表（所有协议）
 		group.POST("/:id/catalog", web.WrapH(api.queryCatalog))
+		group.POST("/:id/restart", web.WrapH(api.restartDevice))
 	}
 	{
 		// group := g.Group("/onvif", handler...)
@@ -256,6 +257,27 @@ func (a IPCAPI) queryCatalog(c *gin.Context, in *deviceIDInput) (any, error) {
 		return nil, err
 	}
 
+	return gin.H{"msg": "ok"}, nil
+}
+
+// restartDevice 校验设备类型和在线状态，再发送 GB28181 远程重启命令。
+func (a IPCAPI) restartDevice(c *gin.Context, in *deviceIDInput) (gin.H, error) {
+	device, err := a.ipc.GetDevice(c.Request.Context(), in.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !device.IsGB28181() {
+		return nil, reason.ErrBadRequest.WithMsg("仅支持 GB28181 设备重启")
+	}
+	if !device.IsOnline {
+		return nil, reason.ErrBadRequest.WithMsg("设备离线")
+	}
+	if a.uc.SipServer == nil {
+		return nil, reason.ErrUsedLogic.WithMsg("GB28181 服务未启用")
+	}
+	if err := a.uc.SipServer.TeleBoot(device.DeviceID); err != nil {
+		return nil, reason.ErrBadRequest.WithMsg(err.Error())
+	}
 	return gin.H{"msg": "ok"}, nil
 }
 
