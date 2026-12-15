@@ -20,7 +20,10 @@ permissions:
 
 jobs:
   build:
-    if: github.event_name == 'release'
+    if: >-
+      github.event_name == 'release' &&
+      (!contains(github.event.release.assets.*.name, 'linux_amd64') ||
+       !contains(github.event.release.assets.*.name, 'linux_arm64'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -53,6 +56,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   simulator:
+    # Preserve complete packages already verified and attached to a draft.
+    if: >-
+      github.event_name != 'release' ||
+      !contains(github.event.release.assets.*.name, 'owl-simulator-linux-amd64.tar.gz') ||
+      !contains(github.event.release.assets.*.name, 'owl-simulator-linux-arm64.tar.gz') ||
+      !contains(github.event.release.assets.*.name, 'owl-simulator-windows-amd64.zip') ||
+      !contains(github.event.release.assets.*.name, 'owl-simulator-darwin-arm64.dmg')
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false

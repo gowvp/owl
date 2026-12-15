@@ -24,6 +24,13 @@ permissions:
 
 jobs:
   desktop:
+    # Preserve complete packages already verified and attached to a draft.
+    if: >-
+      github.event_name != 'release' ||
+      !contains(github.event.release.assets.*.name, 'owl-desktop-linux-amd64.tar.gz') ||
+      !contains(github.event.release.assets.*.name, 'owl-desktop-linux-arm64.tar.gz') ||
+      !contains(github.event.release.assets.*.name, 'owl-desktop-windows-amd64.zip') ||
+      !contains(github.event.release.assets.*.name, 'owl-desktop-darwin-arm64.dmg')
     strategy:
       fail-fast: false
       matrix:
