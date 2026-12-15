@@ -1,0 +1,74 @@
+name: Stage tested packages in a draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Manual desktop or simulator build run ID
+        required: true
+        type: string
+
+      simulator_tag:
+        description: For simulator builds only, enter the tested tag
+        type: string
+      simulator_sha256:
+        description: SHA-256 of the verified simulator package (not the Actions artifact wrapper)
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SIM_TAG: ${{ inputs.simulator_tag }}
+      SIM_SHA: ${{ inputs.simulator_sha256 }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - name: Check source and draft, then attach new packages without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          run=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID")
+          jq -e '.event == "workflow_dispatch" and .head_repository.full_name == env.GH_REPO' <<<"$run"
+          if [[ -n "$SIM_TAG" ]]; then
+            jq -e '.path == ".github/workflows/build-release.yml" and .head_branch == "main" and .conclusion == "success"' <<<"$run"
+            [[ "$SIM_SHA" =~ ^[a-f0-9]{64}$ ]]
+            tag=$SIM_TAG
+            kind=simulator
+          else
+            jq -e '.path == ".github/workflows/build-desktop.yml"' <<<"$run"
+            tag=$(jq -r .head_branch <<<"$run")
+            kind=desktop
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sha=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha')
+          [[ "$kind" == simulator || "$sha" == "$(jq -r .head_sha <<<"$run")" ]]
+          [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]
+          # Only the final upload step after the native smoke tests produces these artifacts.
+          gh run download "$RUN_ID" --pattern "owl-$kind-*" --dir packages
+          shopt -s nullglob
+          files=()
+          for asset in packages/*/owl-"$kind"-*; do
+            [[ -f "$asset" && ! -L "$asset" ]]
+            if [[ "$kind" == simulator ]]; then
+              [[ "$(sha256sum "$asset" | cut -d' ' -f1)" == "$SIM_SHA" ]]
+            fi
+            name=${asset##*/}
+            case "${name#owl-$kind-}" in
+              linux-amd64.tar.gz|linux-arm64.tar.gz) gzip -t "$asset" ;;
+              windows-amd64.zip) unzip -tq "$asset" ;;
+              darwin-arm64.dmg) test -s "$asset" ;;
+              *) exit 1 ;;
+            esac
+            sha256sum "$asset"
+            files+=("$asset")
+          done
+          (( ${#files[@]} > 0 ))
+          [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]
+          gh release upload "$tag" "${files[@]}"
