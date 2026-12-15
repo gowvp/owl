@@ -4,12 +4,7 @@
   const send = (action, payload = {}) => {
     const data = openMessage + JSON.stringify({action, ...payload});
     const port = window.chrome?.webview ?? window.webkit?.messageHandlers?.external;
-    if (port?.postMessage) {
-      // External Owl pages have no Wails runtime script. Signal readiness
-      // before native ExecJS delivers a one-time form fill or error.
-      if (!window._wails?.invoke && (action==="ready" || action==="switch")) port.postMessage("wails:runtime:ready");
-      port.postMessage(data);
-    }
+    if (port?.postMessage) port.postMessage(data);
     else window._wails.invoke(data);
   };
   const initial = isRemote ? location.origin : "";

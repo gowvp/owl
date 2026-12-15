@@ -380,7 +380,7 @@ func run(smoke bool, trial *loginAttempt) error {
 			webURL = fmt.Sprintf("http://127.0.0.1:%d/web/", local.port)
 		}
 	}
-	var fillOnce, saveOnce sync.Once
+	var readyOnce, fillOnce, saveOnce sync.Once
 	icon := embeddedIcon
 	// This random message is injected only in the configured top-level page.
 	// Opening the window requires no loopback fetch from a remote HTTPS origin.
@@ -395,6 +395,10 @@ func run(smoke bool, trial *loginAttempt) error {
 			if json.Unmarshal([]byte(message[len(openMessage):]), &request) != nil {
 				return
 			}
+			// These external WebViews don't load the Wails runtime. Receipt of
+			// the form's own message is our readiness signal. Mark ready before
+			// ExecJS, on this goroutine, so Wails cannot queue the reply forever.
+			readyOnce.Do(func() { window.HandleMessage("wails:runtime:ready") })
 			switch request.Action {
 			case "settings":
 				if showSettings != nil {
