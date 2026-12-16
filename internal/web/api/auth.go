@@ -57,23 +57,34 @@ func AuthMiddleware(jwtSecret string, apiSecret string, authURL string, defaultA
 			return
 		}
 
-		// 2. 若带有 Bearer 前缀，尝试走原有 JWT 验签
-		if hasBearerPrefix {
-			claims, err := web.ParseToken(tokenStr, jwtSecret)
-			if err != nil && errors.Is(err, jwt.ErrTokenExpired) {
-				web.AbortWithStatusJSON(c, reason.ErrUnauthorized.WithMsg("请重新登录"))
-				return
+		// 2. 尝试走原有 JWT 验签
+		// 为什么不限定 Bearer 前缀: query token 通道供 APISecret 与浏览器直跳/下载链接使用
+		// （无法设置请求头），裸 JWT 与 Bearer JWT 是同等效力凭证，不应因格式差异鉴权失败。
+		claims, err := web.ParseToken(tokenStr, jwtSecret)
+		if err != nil && errors.Is(err, jwt.ErrTokenExpired) {
+			web.AbortWithStatusJSON(c, reason.ErrUnauthorized.WithMsg("请重新登录"))
+			return
+		}
+		if err == nil {
+			// JWT 鉴权通过
+			c.Set(web.KeyTokenString, auth)
+			for k, v := range claims.Data {
+				c.Set(k, v)
 			}
-			if err == nil {
-				// JWT 鉴权通过
-				c.Set(web.KeyTokenString, auth)
-				for k, v := range claims.Data {
-					c.Set(k, v)
-				}
-				c.Next()
-				return
-			}
-			// JWT 解析失败，继续尝试 authURL
+			c.Next()
+			return
+		}
+		// JWT 解析失败，继续尝试 authURL
+
+		// 3. 平台 API 令牌（独立于登录 JWT，供脚本/集成调用方；累计调用量与最后使用）
+		if lookupAPIToken(tokenStr) {
+			c.Set(web.KeyTokenString, auth)
+			c.Set("username", defaultAdmin)
+			c.Set("role", "admin")
+			c.Set("is_admin", true)
+			c.Set("auth_type", "api_token")
+			c.Next()
+			return
 		}
 
 		// 无有效 token，检查是否配置了 authURL

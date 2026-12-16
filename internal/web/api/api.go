@@ -82,10 +82,19 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 		staticDir = filepath.Join(system.Getwd(), "www")
 	}
 	admin := r.Group(staticPrefix, gzip.Gzip(gzip.DefaultCompression))
+	// index.html 不缓存：前端发版后客户端立即拿到新入口（asset 带内容哈希，可长期缓存）
+	admin.Use(func(c *gin.Context) {
+		p := c.Request.URL.Path
+		if p == staticPrefix || p == staticPrefix+"/" || strings.HasSuffix(p, "/index.html") {
+			c.Header("Cache-Control", "no-cache")
+		}
+		c.Next()
+	})
 	admin.Static("/", staticDir)
 	r.NoRoute(func(c *gin.Context) {
 		// react-router 路由指向前端资源
 		if strings.HasPrefix(c.Request.URL.Path, staticPrefix) {
+			c.Header("Cache-Control", "no-cache")
 			c.File(filepath.Join(staticDir, "index.html"))
 			return
 		}
@@ -102,6 +111,12 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	})
 
 	auth := uc.UserAPI.requireInitialized(AuthMiddleware(uc.Conf.Server.HTTP.JwtSecret, uc.Conf.Server.HTTP.APISecret, uc.Conf.Server.HTTP.AuthURL, uc.Conf.Server.Username))
+	setAPITokenDB(uc.DB)
+	atGroup := r.Group("/api_tokens", auth)
+	atGroup.GET("", uc.listAPITokensGin)
+	atGroup.POST("", uc.createAPITokenGin)
+	atGroup.POST("/:id/revoke", uc.revokeAPITokenGin)
+	atGroup.DELETE("/:id", uc.deleteAPITokenGin)
 	onvifserver.Register(r, uc.GB28181API.ipc, uc.SMSAPI.smsCore, uc.Conf)
 	r.Any("/health", web.WrapH(uc.getHealth))
 	r.GET("/app/metrics/api", web.WrapH(uc.getMetricsAPI))
@@ -338,7 +353,17 @@ func rewriteM3U8WithToken(r *http.Response, token string) error {
 	lines := strings.Split(string(body), "\n")
 	for i, line := range lines {
 		trimmed := strings.TrimRight(line, "\r")
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			// 指令行仅处理携带 URI 属性的（#EXT-X-MAP:URI="init.mp4"、#EXT-X-KEY:URI=…、
+			// 嵌套播放列表等）：fMP4 的 init 段走 EXT-X-MAP 引用，不拼 token 则相对解析
+			// 丢失 query，init.mp4 被鉴权拒绝（403），播放器报禁止标志黑屏。
+			if !strings.Contains(trimmed, "URI=\"") {
+				continue
+			}
+			lines[i] = rewriteM3U8URIDirective(trimmed, token)
 			continue
 		}
 		// 切片行：拼 token（已含 query 时用 & 连接）
@@ -354,6 +379,29 @@ func rewriteM3U8WithToken(r *http.Response, token string) error {
 	r.ContentLength = int64(len(newBody))
 	r.Header.Set("Content-Length", strconv.Itoa(len(newBody)))
 	return nil
+}
+
+// rewriteM3U8URIDirective 给指令行中 URI="..." 的值拼上 token（保持引号结构不变）。
+// 已含 token 的 URI 不重复拼接。
+func rewriteM3U8URIDirective(line string, token string) string {
+	idx := strings.Index(line, "URI=\"")
+	if idx < 0 {
+		return line
+	}
+	start := idx + len("URI=\"")
+	end := strings.Index(line[start:], "\"")
+	if end < 0 {
+		return line
+	}
+	uri := line[start : start+end]
+	if strings.Contains(uri, "token=") {
+		return line
+	}
+	sep := "?"
+	if strings.Contains(uri, "?") {
+		sep = "&"
+	}
+	return line[:start] + uri + sep + "token=" + token + line[start+end:]
 }
 
 // compareVersion 比较两个版本号
