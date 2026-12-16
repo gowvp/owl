@@ -76,6 +76,17 @@ func AuthMiddleware(jwtSecret string, apiSecret string, authURL string, defaultA
 		}
 		// JWT 解析失败，继续尝试 authURL
 
+		// 3. 平台 API 令牌（独立于登录 JWT，供脚本/集成调用方；累计调用量与最后使用）
+		if lookupAPIToken(tokenStr) {
+			c.Set(web.KeyTokenString, auth)
+			c.Set("username", defaultAdmin)
+			c.Set("role", "admin")
+			c.Set("is_admin", true)
+			c.Set("auth_type", "api_token")
+			c.Next()
+			return
+		}
+
 		// 无有效 token，检查是否配置了 authURL
 		if authURL == "" {
 			web.AbortWithStatusJSON(c, reason.ErrUnauthorized.WithMsg("身份验证失败"))

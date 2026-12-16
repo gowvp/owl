@@ -111,6 +111,11 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	})
 
 	auth := uc.UserAPI.requireInitialized(AuthMiddleware(uc.Conf.Server.HTTP.JwtSecret, uc.Conf.Server.HTTP.APISecret, uc.Conf.Server.HTTP.AuthURL, uc.Conf.Server.Username))
+	setAPITokenDB(uc.DB)
+	atGroup := r.Group("/api_tokens", auth)
+	atGroup.GET("", uc.listAPITokensGin)
+	atGroup.POST("", uc.createAPITokenGin)
+	atGroup.DELETE("/:id", uc.revokeAPITokenGin)
 	onvifserver.Register(r, uc.GB28181API.ipc, uc.SMSAPI.smsCore, uc.Conf)
 	r.Any("/health", web.WrapH(uc.getHealth))
 	r.GET("/app/metrics/api", web.WrapH(uc.getMetricsAPI))
