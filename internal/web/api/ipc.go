@@ -205,6 +205,7 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.GET("/:id/media_info", web.WrapH(api.getMediaInfo))          // 获取流详细信息（音视频编码等）
 		group.POST("/:id/records", web.WrapH(api.queryRecords))            // 设备录像目录查询（GB28181 RecordInfo）
 		group.GET("/:id/records/progress", web.WrapH(api.recordsProgress)) // 检索操作进度轮询
+		group.GET("/:id/record-calendar", web.WrapH(api.recordCalendar))   // 通道某月哪些天有录像（日历蓝点）
 		group.POST("/:id/playback", web.WrapH(api.playback))               // 设备录像回放（GB28181 INVITE + SDP t= 时段）
 		group.POST("/:id/download", web.WrapH(api.download))               // 设备录像下载（GB28181，ZLM 录制归档）
 		group.GET("/:id/download", web.WrapH(api.getDownload))             // 查询下载任务状态
@@ -261,6 +262,45 @@ func (a IPCAPI) queryCatalog(c *gin.Context, in *deviceIDInput) (any, error) {
 }
 
 // queryRecords 查询通道的设备侧录像目录（GB28181 RecordInfo）
+// recordCalendarInput 录像日历查询入参
+type recordCalendarInput struct {
+	ID    string `uri:"id" binding:"required"`
+	Month string `form:"month" binding:"required"` // YYYY-MM
+}
+
+type recordCalendarDay struct {
+	Date  string `json:"date"`
+	Count int    `json:"count"`
+}
+
+// recordCalendar 查询某通道某月哪些天有录像（前端日历蓝点用），
+// 复用 RecordInfo 查询（含设备串行队列与进度）聚合按天段数。
+func (a IPCAPI) recordCalendar(c *gin.Context, in *recordCalendarInput) (any, error) {
+	ch, err := a.ipc.GetChannel(c.Request.Context(), in.ID)
+	if err != nil {
+		return nil, err
+	}
+	t, err := time.ParseInLocation("2006-01", in.Month, time.Local)
+	if err != nil {
+		return nil, reason.ErrUsedLogic.WithMsg("month 格式错误，应为 YYYY-MM")
+	}
+	start := t.Unix()
+	end := t.AddDate(0, 1, 0).Unix() - 1
+	targetID := ch.ChannelID
+	if targetID == "" {
+		targetID = ch.ID
+	}
+	records, err := a.uc.SipServer.QueryRecordInfo(ch.DeviceID, targetID, start, end, "time")
+	if err != nil {
+		return nil, err
+	}
+	days := []recordCalendarDay{}
+	for _, d := range records.Data {
+		days = append(days, recordCalendarDay{Date: d.Date, Count: len(d.Items)})
+	}
+	return gin.H{"month": in.Month, "days": days}, nil
+}
+
 // recordsProgressInput 进度轮询入参
 type recordsProgressInput struct {
 	Sn string `form:"sn" binding:"required"`
