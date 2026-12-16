@@ -216,8 +216,16 @@ func (uc *Usecase) proxySMS(c *gin.Context) {
 		}
 	}
 	proxy.ModifyResponse = func(r *http.Response) error {
+		// 清理 ZLM 自带 CORS 头，统一由本代理输出干净 CORS：
+		// token-URL 端点无 cookie 鉴权 → 反射请求 Origin、ACAC=false，避免重复/矛盾头
 		r.Header.Del("Access-Control-Allow-Credentials")
 		r.Header.Del("Access-Control-Allow-Origin")
+		r.Header.Del("Access-Control-Allow-Headers")
+		r.Header.Del("Access-Control-Allow-Methods")
+		if origin := c.GetHeader("Origin"); origin != "" {
+			r.Header.Set("Access-Control-Allow-Origin", origin)
+			r.Header.Add("Vary", "Origin")
+		}
 		if r.StatusCode >= 300 && r.StatusCode < 400 {
 			if l := r.Header.Get("Location"); l != "" {
 				if !strings.HasPrefix(l, "http") {
