@@ -29,7 +29,8 @@ func (c Core) ListChannelsForDevice(ctx context.Context, in *FindDeviceInput) ([
 	}
 
 	for _, item := range items {
-		const size = 5
+		// 通道全量返回（前端负责滚动与搜索查找），不再截断 5 条
+		const size = 1000
 		childInput := &FindChannelInput{
 			Size:    size,
 			DID:     item.ID,
