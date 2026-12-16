@@ -90,16 +90,38 @@ func (g *GB28181API) QueryRecordInfo(deviceID, targetID string, start, end int64
 		}
 	}()
 
+	// 进度状态 + 设备串行队列（防并发丢响应超时 400）
+	prog := &opProgress{SN: fmt.Sprintf("%d", sn), Op: "recordinfo", State: "queued", QueuedAt: time.Now().Unix()}
+	progressSet(prog)
+	release, _, qerr := acquireDeviceOp(deviceID)
+	if qerr != nil {
+		prog.State = "failed"
+		prog.LastMsg = qerr.Error()
+		progressSet(prog)
+		return nil, qerr
+	}
+	defer release()
+
+	prog.State = "sent"
+	prog.SentAt = time.Now().Unix()
 	_, err := g.svr.wrapRequest(dev, sip.MethodMessage, &sip.ContentTypeXML, sip.GetRecordInfoXML(targetID, sn, start, end, recType))
 	if err != nil {
+		prog.State = "failed"
+		prog.LastMsg = err.Error()
+		progressSet(prog)
 		return nil, err
 	}
 
 	select {
 	case records := <-info.resp:
+		prog.State = "done"
+		progressSet(prog)
 		return &records, nil
 	case <-time.After(recordQueryTimeout):
-		return nil, ErrRecordQueryTimeout
+		prog.State = "failed"
+		prog.LastMsg = progressSummary(prog.SN)
+		progressSet(prog)
+		return nil, errRecordQueryTimeoutRich(progressSummary(prog.SN))
 	}
 }
 
@@ -138,8 +160,16 @@ func aggregateRecordInfo(msg *MessageRecordInfoResponse) (*Records, bool) {
 		info.data = append(info.data, []int64{sint, eint})
 	}
 	info.num += added
+	if prog, ok := progressGet(fmt.Sprintf("%d", msg.SN)); ok {
+		prog.Pages++
+		prog.Items += added
+		prog.SumNum = msg.SumNum
+		prog.State = "responding"
+		progressSet(prog)
+	}
 	if msg.SumNum > 0 && info.num >= msg.SumNum {
 		records := transRecordList(info.data)
+		records.Sn = msg.SN
 		return &records, true
 	}
 	return nil, false
@@ -187,6 +217,8 @@ func (g *GB28181API) sipMessageRecordInfo(ctx *sip.Context) {
 
 // Records Records
 type Records struct {
+	// 本次查询 SN（供 progress 端点轮询进度）
+	Sn int `json:"sn,omitempty"`
 	// 存在录像的天数
 	DayTotal int          `json:"daynum"`
 	TimeNum  int          `json:"timenum"`

@@ -237,6 +237,14 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	if in.T >= 1 && in.EndTime <= in.StartTime {
 		return ErrRecordRangeInvalid
 	}
+	if in.T >= 1 {
+		// 回放/下载检索信令按设备串行（NVR 单应答），排队防并发丢响应
+		release, _, qerr := acquireDeviceOp(in.Channel.DeviceID)
+		if qerr != nil {
+			return qerr
+		}
+		defer release()
+	}
 	log := slog.With("deviceID", in.Channel.DeviceID, "channelID", in.Channel.ChannelID, "type", in.T)
 	log.Info("开始播放流程")
 	ch, ok := g.svr.memoryStorer.GetChannel(in.Channel.DeviceID, in.Channel.ChannelID)

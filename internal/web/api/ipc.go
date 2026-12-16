@@ -204,6 +204,7 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.POST("/:id/stop", web.WrapH(api.stopPlay))                   // 停止播放（所有协议）
 		group.GET("/:id/media_info", web.WrapH(api.getMediaInfo))          // 获取流详细信息（音视频编码等）
 		group.POST("/:id/records", web.WrapH(api.queryRecords))            // 设备录像目录查询（GB28181 RecordInfo）
+		group.GET("/:id/records/progress", web.WrapH(api.recordsProgress)) // 检索操作进度轮询
 		group.POST("/:id/playback", web.WrapH(api.playback))               // 设备录像回放（GB28181 INVITE + SDP t= 时段）
 		group.POST("/:id/download", web.WrapH(api.download))               // 设备录像下载（GB28181，ZLM 录制归档）
 		group.GET("/:id/download", web.WrapH(api.getDownload))             // 查询下载任务状态
@@ -260,6 +261,20 @@ func (a IPCAPI) queryCatalog(c *gin.Context, in *deviceIDInput) (any, error) {
 }
 
 // queryRecords 查询通道的设备侧录像目录（GB28181 RecordInfo）
+// recordsProgressInput 进度轮询入参
+type recordsProgressInput struct {
+	Sn string `form:"sn" binding:"required"`
+}
+
+// recordsProgress 检索操作进度轮询（sn 来自查询响应或日志）
+func (a IPCAPI) recordsProgress(c *gin.Context, in *recordsProgressInput) (any, error) {
+	p, ok := gbs.GetOpProgress(in.Sn)
+	if !ok {
+		return nil, reason.ErrUsedLogic.WithMsg("无该进度记录（可能已过期或 sn 错误）")
+	}
+	return p, nil
+}
+
 func (a IPCAPI) queryRecords(c *gin.Context, in *queryRecordsWithIDInput) (any, error) {
 	ch, err := a.ipc.GetChannel(c.Request.Context(), in.ID)
 	if err != nil {
