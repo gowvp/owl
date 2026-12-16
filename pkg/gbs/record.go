@@ -36,6 +36,7 @@ type RecordItem struct {
 
 // recordList 一次录像目录查询的聚合状态
 type recordList struct {
+	sn   int          // 本次查询 SN（SN-only 匹配兜底用）
 	resp chan Records // 容量 1，聚合完整后由 handler 非阻塞投递
 	num  int
 	data [][]int64
@@ -71,6 +72,7 @@ func (g *GB28181API) QueryRecordInfo(deviceID, targetID string, start, end int64
 
 	sn := sip.RandInt(100000, 999999)
 	info := &recordList{
+		sn:   sn,
 		resp: make(chan Records, 1),
 		s:    start,
 		e:    end,
@@ -129,7 +131,30 @@ func (g *GB28181API) QueryRecordInfo(deviceID, targetID string, start, end int64
 func aggregateRecordInfo(msg *MessageRecordInfoResponse) (*Records, bool) {
 	v, ok := _recordList.Load(recordKey(msg.DeviceID, msg.SN))
 	if !ok {
-		return nil, false
+		// 兜底一：SN-only 匹配——部分固件回显 SN 正确但 DeviceID 填错（父设备/他通道），
+		// SN 全局唯一（随机 6 位），按 SN 单独匹配接受该响应，无串话风险。
+		_recordList.Range(func(_, val any) bool {
+			if info, ok := val.(*recordList); ok && info.sn == msg.SN {
+				v = info
+				ok = true
+				return false
+			}
+			return true
+		})
+	}
+	if !ok {
+		// 兜底二：全平台仅一个在途查询时接受错标 SN 的响应（缓存重放场景）
+		var single any
+		count := 0
+		_recordList.Range(func(_, val any) bool {
+			single = val
+			count++
+			return true
+		})
+		if count != 1 {
+			return nil, false
+		}
+		v = single
 	}
 	info := v.(*recordList)
 	info.l.Lock()
