@@ -104,3 +104,15 @@ func (uc *Usecase) revokeAPITokenGin(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"id": id}, "msg": ""})
 }
+
+// deleteAPITokenGin 永久删除令牌行（仅对已作废令牌开放，清理统计）
+func (uc *Usecase) deleteAPITokenGin(c *gin.Context) {
+	id := c.Param("id")
+	if apitokenDB != nil {
+		var t APIToken
+		if err := apitokenDB.Where("id = ?", id).First(&t).Error; err == nil && t.RevokedAt != nil {
+			apitokenDB.Where("id = ?", id).Delete(&APIToken{})
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"id": id}, "msg": ""})
+}
