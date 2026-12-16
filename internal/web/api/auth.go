@@ -76,8 +76,16 @@ func AuthMiddleware(jwtSecret string, apiSecret string, authURL string, defaultA
 		}
 		// JWT 解析失败，继续尝试 authURL
 
-		// 3. 平台 API 令牌（独立于登录 JWT，供脚本/集成调用方；累计调用量与最后使用）
-		if lookupAPIToken(tokenStr) {
+		// 3. 平台 API 令牌（独立于登录 JWT；scopes 操作类别控权；累计调用量与最后使用）
+		if scopes, ok := lookupAPIToken(tokenStr); ok {
+			if !tokenScopeAllowed(c, scopes) {
+				c.JSON(http.StatusForbidden, gin.H{
+					"code": 403,
+					"msg":  "insufficient token scope: requires " + classOf(c.Request.Method, c.Request.URL.Path),
+				})
+				c.Abort()
+				return
+			}
 			c.Set(web.KeyTokenString, auth)
 			c.Set("username", defaultAdmin)
 			c.Set("role", "admin")
