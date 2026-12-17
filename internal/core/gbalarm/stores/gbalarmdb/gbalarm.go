@@ -2,6 +2,7 @@ package gbalarmdb
 
 import (
 	"context"
+	"time"
 
 	"github.com/gowvp/owl/internal/core/gbalarm"
 	"github.com/ixugo/goddd/pkg/orm"
@@ -35,6 +36,12 @@ func (d GBAlarmDB) GetByID(ctx context.Context, id int64) (*gbalarm.GBAlarm, err
 // Create 创建记录
 func (d GBAlarmDB) Create(ctx context.Context, model *gbalarm.GBAlarm) error {
 	return d.db.WithContext(ctx).Create(model).Error
+}
+
+// DeleteBefore 删除 created_at 早于 before 的报警记录，返回删除行数
+func (d GBAlarmDB) DeleteBefore(ctx context.Context, before time.Time) (int64, error) {
+	res := d.db.WithContext(ctx).Where("created_at < ?", before).Delete(&gbalarm.GBAlarm{})
+	return res.RowsAffected, res.Error
 }
 
 // List 分页查询，过滤条件从 ListGBAlarmInput 构建

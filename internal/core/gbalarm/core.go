@@ -3,6 +3,7 @@ package gbalarm
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
@@ -15,6 +16,8 @@ type GBAlarmStorer interface {
 	Create(context.Context, *GBAlarm) error
 	List(context.Context, *ListGBAlarmInput) ([]*GBAlarm, int64, error)
 	GetByID(context.Context, int64) (*GBAlarm, error)
+	// DeleteBefore 删除 created_at 早于 before 的报警记录，返回删除行数
+	DeleteBefore(context.Context, time.Time) (int64, error)
 }
 
 // Storer 持久层聚合入口
@@ -67,4 +70,13 @@ func (c Core) GetGBAlarm(ctx context.Context, id int64) (*GBAlarm, error) {
 		return nil, reason.ErrDB.Withf("Get id[%v] err[%s]", id, err.Error())
 	}
 	return out, nil
+}
+
+// DeleteBefore 按时间清理历史报警记录（保留策略由调用方按配置决定）
+func (c Core) DeleteBefore(ctx context.Context, before time.Time) (int64, error) {
+	n, err := c.store.GBAlarm().DeleteBefore(ctx, before)
+	if err != nil {
+		return 0, reason.ErrDB.Withf("DeleteBefore[%s] err[%s]", before.Format(time.RFC3339), err.Error())
+	}
+	return n, nil
 }

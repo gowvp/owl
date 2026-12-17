@@ -1,8 +1,8 @@
 package api
 
 import (
-	"context"
 	"fmt"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gowvp/owl/internal/conf"
@@ -31,38 +31,26 @@ func NewGBAlarmCore(db *gorm.DB, bc *conf.Bootstrap) gbalarm.Core {
 	store := gbalarmdb.NewDB(db).AutoMigrate(true)
 	core := gbalarm.NewCore(store)
 
+	// 报警通知策略存在 metadatas.gb_alarm_notify，默认全部通知、同类 10 秒合并、保留 30 天；
+	// 短 TTL 缓存（10 秒）避免每条报警都查库，前端保存后最多 10 秒生效。
+	policyStore := newAlarmPolicyStore(db, 10*time.Second)
+	notifier := newAlarmNotifier(policyStore.Get, notify.IPCInfo)
+
+	// 异步入库：SIP 回调只入队，写库与通知在后台完成，避免 DB 抖动拖慢设备 MESSAGE 应答；
+	// 队列满时返回错误（设备会收到 Result=ERROR 并重发），防止静默丢事件。
+	queue := &alarmPersistQueue{
+		ch:       make(chan *gbs.AlarmEvent, alarmQueueSize),
+		core:     core,
+		db:       db,
+		notifier: notifier,
+	}
+	queue.start()
+	startAlarmCleanup(core, policyStore)
+
 	gbs.SetAlarmFunc(func(ev *gbs.AlarmEvent) error {
-		did := ""
-		var dev struct {
-			ID string `gorm:"column:id"`
+		if !queue.enqueue(ev) {
+			return fmt.Errorf("报警入库队列已满")
 		}
-		if err := db.Table("devices").Select("id").Where("device_id = ?", ev.DeviceID).Take(&dev).Error; err == nil {
-			did = dev.ID
-		}
-		alarm, err := core.CreateGBAlarm(context.Background(), &gbalarm.CreateGBAlarmInput{
-			DID:              did,
-			DeviceID:         ev.DeviceID,
-			AlarmPriority:    ev.AlarmPriority,
-			AlarmTime:        ev.AlarmTime,
-			AlarmMethod:      ev.AlarmMethod,
-			AlarmDescription: ev.AlarmDescription,
-			Longitude:        ev.Longitude,
-			Latitude:         ev.Latitude,
-			AlarmType:        ev.AlarmType,
-			AlarmTypeParam:   ev.AlarmTypeParam,
-			SN:               ev.SN,
-		})
-		if err != nil {
-			return err
-		}
-		level := alarmPriorityNames[alarm.AlarmPriority]
-		if level == "" {
-			level = alarm.AlarmPriority
-		}
-		notify.IPCInfo(fmt.Sprintf("报警事件：设备 %s 级别 %s 方式 %s 时间 %s",
-			alarm.DeviceID, level,
-			alarmDisplayName(alarm.AlarmMethod, alarm.AlarmType, alarm.AlarmTypeParam, alarm.AlarmDescription),
-			alarm.AlarmTime), alarm.DeviceID, "")
 		return nil
 	})
 	return core
