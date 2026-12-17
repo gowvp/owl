@@ -414,9 +414,9 @@ func rewriteM3U8URI(uri string, token string, requestHost string) string {
 	if err != nil {
 		return uri
 	}
-	// 绝对地址：仅本平台同源（Host 与当前请求 Host 一致）才改写；
-	// 外部域名/其他协议地址原样返回，不为外部资源附加本平台凭证。
-	if u.IsAbs() && u.Host != "" {
+	// 带主机名的地址（含协议相对 //host/…）：仅本平台同源（Host 与当前请求 Host 一致）
+	// 才改写；外部域名原样返回，不为外部资源附加本平台凭证。
+	if u.Host != "" {
 		if requestHost == "" || !strings.EqualFold(u.Host, requestHost) {
 			return uri
 		}

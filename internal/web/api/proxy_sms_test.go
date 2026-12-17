@@ -360,6 +360,7 @@ func TestRewriteM3U8URI(t *testing.T) {
 		{name: "同源绝对地址改写", uri: "http://owl.example.com/proxy/sms/rtp/s/seg1.mp4", host: "owl.example.com", want: "http://owl.example.com/proxy/sms/rtp/s/seg1.mp4?token=tok"},
 		{name: "外部域名不动", uri: "https://cdn.example.net/seg1.mp4", host: "owl.example.com", want: "https://cdn.example.net/seg1.mp4"},
 		{name: "外部域名带参数不动", uri: "https://cdn.example.net/seg1.mp4?foo=1", host: "owl.example.com", want: "https://cdn.example.net/seg1.mp4?foo=1"},
+		{name: "协议相对外部域名不动", uri: "//cdn.example.net/seg1.mp4", host: "owl.example.com", want: "//cdn.example.net/seg1.mp4"},
 		{name: "片段保留", uri: "seg1.mp4#frag", host: "owl.example.com", want: "seg1.mp4?token=tok#frag"},
 	}
 	for _, c := range cases {
