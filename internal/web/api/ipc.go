@@ -33,6 +33,10 @@ import (
 
 var ErrDevice = reason.NewError("ErrDevice", "设备错误")
 
+// playTokenTTL 浏览器播放地址的短时凭证有效期（#79）：资源已按 app+stream 限定，
+// 有效期缩短以减少泄漏窗口（此前 42 小时）。
+const playTokenTTL = 6 * time.Hour
+
 const (
 	coverDir = "cover"
 )
@@ -409,7 +413,7 @@ func (a IPCAPI) playback(c *gin.Context, in *playbackWithIDInput) (*playOutput, 
 	playToken, err := web.NewToken(
 		map[string]any{"stream": playbackStream, "app": "rtp"},
 		a.uc.Conf.Server.HTTP.JwtSecret+"_play",
-		web.WithExpiresAt(time.Now().Add(42*time.Hour)),
+		web.WithExpiresAt(time.Now().Add(playTokenTTL)),
 	)
 	if err != nil {
 		return nil, reason.ErrServer.WithMsg("生成播放token失败")
@@ -762,7 +766,7 @@ func (a IPCAPI) play(c *gin.Context, in *channelIDInput) (*playOutput, error) {
 	playToken, err := web.NewToken(
 		map[string]any{"stream": appStream, "app": app},
 		a.uc.Conf.Server.HTTP.JwtSecret+"_play",
-		web.WithExpiresAt(time.Now().Add(42*time.Hour)),
+		web.WithExpiresAt(time.Now().Add(playTokenTTL)),
 	)
 	if err != nil {
 		return nil, reason.ErrServer.WithMsg("生成播放token失败")
