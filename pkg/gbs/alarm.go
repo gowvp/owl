@@ -123,7 +123,8 @@ func (g *GB28181API) sipMessageAlarm(ctx *sip.Context) {
 		SN:               msg.SN,
 	}
 	slog.Info("收到报警事件", "device_id", msg.DeviceID, "priority", msg.AlarmPriority,
-		"method", msg.AlarmMethod, "type", msg.AlarmType, "alarm_time", msg.AlarmTime)
+		"method", msg.AlarmMethod, "type", alarmType, "type_param", alarmTypeParam,
+		"desc", msg.AlarmDescription, "alarm_time", msg.AlarmTime)
 
 	result := "OK"
 	if err := dispatchAlarm(ev); err != nil {
