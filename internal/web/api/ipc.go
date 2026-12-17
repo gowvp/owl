@@ -495,7 +495,17 @@ func (a IPCAPI) listDownloadFiles(c *gin.Context, in *channelIDInput) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	return gin.H{"items": files, "total": len(files)}, nil
+	// 每个文件附带短时、限定资源的下载令牌（#79）：直链下载不暴露长期登录 JWT
+	jwtSecret := a.uc.Conf.Server.HTTP.JwtSecret
+	items := make([]gin.H, 0, len(files))
+	for _, f := range files {
+		tok, _ := signDownloadToken(jwtSecret, ch.ID, f.Name)
+		items = append(items, gin.H{
+			"name": f.Name, "stream": f.Stream, "date": f.Date,
+			"size": f.Size, "mod_time": f.ModTime, "download_token": tok,
+		})
+	}
+	return gin.H{"items": items, "total": len(items)}, nil
 }
 
 // serveDownloadFile 下载归档的录像文件。

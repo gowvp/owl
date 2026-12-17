@@ -99,6 +99,23 @@ func AuthMiddleware(jwtSecret string, apiSecret string, authURL string, defaultA
 			}
 		}
 
+		// 4. 短时下载直链令牌（#79）：仅放行与令牌声明完全一致的 GET 下载文件路径，
+		// 不授予任何其它接口权限（浏览器直链无法带请求头，故允许 ?token=）。
+		if dlChannel, dlName, dlErr := parseDownloadToken(jwtSecret, tokenStr); dlErr == nil {
+			if downloadTokenMatchesPath(c.Request.Method, c.Request.URL.Path, dlChannel, dlName) {
+				c.Set(web.KeyTokenString, auth)
+				c.Set("username", "download-token")
+				c.Set("role", "download")
+				c.Set("is_admin", false)
+				c.Set("auth_type", downloadTokenAuthTypeKey)
+				c.Next()
+				return
+			}
+			c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "下载 token 与请求资源不匹配"})
+			c.Abort()
+			return
+		}
+
 		// 无有效 token，检查是否配置了 authURL
 		if authURL == "" {
 			web.AbortWithStatusJSON(c, reason.ErrUnauthorized.WithMsg("身份验证失败"))

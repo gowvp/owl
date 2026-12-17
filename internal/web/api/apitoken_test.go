@@ -46,8 +46,8 @@ func TestAPITokenErrorReporting(t *testing.T) {
 
 	// empty name -> code400
 	w := req(http.MethodPost, "/api_tokens", `{"name":""}`)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"code":400`) {
-		t.Fatalf("empty name should return code400: %s", w.Body.String())
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"code":400`) {
+		t.Fatalf("empty name should return 400: %d %s", w.Code, w.Body.String())
 	}
 	// create ok
 	w = req(http.MethodPost, "/api_tokens", `{"name":"t1","scopes":["read"]}`)
@@ -74,8 +74,8 @@ func TestAPITokenErrorReporting(t *testing.T) {
 	}
 	// revoke nonexistent -> 404
 	w = req(http.MethodPost, "/api_tokens/999999/revoke", "")
-	if !strings.Contains(w.Body.String(), `"code":404`) {
-		t.Fatalf("revoke nonexistent should be 404: %s", w.Body.String())
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), `"code":404`) {
+		t.Fatalf("revoke nonexistent should be 404: %d %s", w.Code, w.Body.String())
 	}
 	// delete non-revoked -> explicit error
 	w = req(http.MethodDelete, "/api_tokens/1", "")

@@ -168,7 +168,7 @@ func (uc *Usecase) createAPITokenGin(c *gin.Context) {
 	}
 	_ = c.BindJSON(&in)
 	if strings.TrimSpace(in.Name) == "" {
-		c.JSON(http.StatusOK, gin.H{"code": 400, "msg": "名称必填"})
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "名称必填"})
 		return
 	}
 	allowed := map[string]bool{scopeRead: true, scopeWrite: true, scopeDelete: true, scopeAction: true}
@@ -184,7 +184,7 @@ func (uc *Usecase) createAPITokenGin(c *gin.Context) {
 	}
 	buf := make([]byte, 24)
 	if _, err := rand.Read(buf); err != nil {
-		c.JSON(http.StatusOK, gin.H{"code": 500, "msg": "rand failed"})
+		c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "rand failed"})
 		return
 	}
 	plain := "owl-" + hex.EncodeToString(buf)
@@ -219,7 +219,7 @@ func (uc *Usecase) revokeAPITokenGin(c *gin.Context) {
 		return
 	}
 	if res.RowsAffected == 0 {
-		c.JSON(http.StatusOK, gin.H{"code": 404, "msg": "令牌不存在"})
+		c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "令牌不存在"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"id": id}, "msg": ""})
@@ -234,7 +234,7 @@ func (uc *Usecase) deleteAPITokenGin(c *gin.Context) {
 	}
 	var t APIToken
 	if err := apitokenDB.Where("id = ?", id).First(&t).Error; err != nil {
-		c.JSON(http.StatusOK, gin.H{"code": 404, "msg": "令牌不存在"})
+		c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "令牌不存在"})
 		return
 	}
 	if t.RevokedAt == nil {
