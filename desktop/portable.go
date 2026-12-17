@@ -142,7 +142,8 @@ func relocateMediaRoots(path, data, legacy string, portable bool) error {
 			changed = true
 		}
 	}
-	if !changed {
+	lines = configureSnapshot(lines)
+	if !changed && strings.Join(lines, "\n") == string(raw) {
 		return nil
 	}
 	file, err := os.CreateTemp(filepath.Dir(path), ".zlm-*.ini")

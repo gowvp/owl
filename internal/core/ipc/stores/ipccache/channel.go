@@ -35,7 +35,13 @@ func (c *ChannelCache) Update(ctx context.Context, ch *ipc.Channel, changeFn fun
 
 // Delete implements ipc.ChannelStorer.
 func (c *ChannelCache) Delete(ctx context.Context, ch *ipc.Channel) error {
-	return c.Storer.Channel().Delete(ctx, ch)
+	if err := c.Storer.Channel().Delete(ctx, ch); err != nil {
+		return err
+	}
+	if dev, ok := c.devices.Load(ch.DeviceID); ok {
+		dev.Channels.Delete(ch.ChannelID)
+	}
+	return nil
 }
 
 // List implements ipc.ChannelStorer.

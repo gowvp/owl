@@ -138,3 +138,19 @@ func TestConnectionSettingsPrivate(t *testing.T) {
 		t.Fatal("remote received privileged JavaScript")
 	}
 }
+
+func TestLoginScript(t *testing.T) {
+	if LoginScript("", false, false, "secret") != "" {
+		t.Fatal("unexpected injection into startup error window")
+	}
+	for _, c := range []struct {
+		url    string
+		remote bool
+	}{{"https://owl.example", true}, {"http://127.0.0.1:15123", false}} {
+		js := LoginScript(c.url+"/web/", c.remote, true, "open-only")
+		if !strings.Contains(js, "window.top !== window") || !strings.Contains(js, `location.origin !== "`+c.url+`"`) ||
+			!strings.Contains(js, "open-only") || strings.Contains(js, "fetch(") || strings.Contains(js, "/api/connection") {
+			t.Fatal("invalid settings entry")
+		}
+	}
+}

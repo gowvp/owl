@@ -118,6 +118,10 @@ func (tx *Transaction) watch() {
 	}
 }
 
+// Responses lets a caller wait for SIP errors alongside an asynchronous MESSAGE.
+// Use it instead of GetResponse, never concurrently with it.
+func (tx *Transaction) Responses() <-chan *Response { return tx.resp }
+
 // GetResponse GetResponse
 func (tx *Transaction) GetResponse() *Response {
 	for {
@@ -248,6 +252,11 @@ func getTXKey(msg Message) (key string) {
 	callid, ok := msg.CallID()
 	if ok {
 		key = callid.String()
+		// NOTIFY can arrive before the SUBSCRIBE response. They share a dialog
+		// but must not share a transaction or close each other's response queue.
+		if seq, ok := msg.CSeq(); ok && (seq.MethodName == MethodSubscribe || seq.MethodName == MethodNotify) {
+			key += "|" + seq.String()
+		}
 	} else {
 		key = RandString(10)
 	}

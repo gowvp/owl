@@ -21,9 +21,11 @@ var bufferSize uint16 = 65535 - 20 - 8 // IPv4 max size - IPv4 Header size - UDP
 // Server sip
 type Server struct {
 	// udpaddr net.Addr
-	udpConn Connection
+	udpConn            Connection
+	udpReady, tcpReady chan struct{}
 
-	txs *transacionts
+	txs        *transacionts
+	notifyTail sync.Map // Call-ID -> completion of the last queued NOTIFY
 
 	route conc.Map[string, []HandlerFunc]
 
@@ -51,7 +53,8 @@ func NewServer(form *Address) *Server {
 	activeTX = &transacionts{txs: map[string]*Transaction{}, rwm: &sync.RWMutex{}}
 	ctx, cancel := context.WithCancel(context.TODO())
 	srv := &Server{
-		txs:    activeTX,
+		txs:      activeTX,
+		udpReady: make(chan struct{}), tcpReady: make(chan struct{}),
 		ctx:    ctx,
 		cancel: cancel,
 		from:   form,
@@ -122,11 +125,9 @@ func (s *Server) mustTX(msg *Request) *Transaction {
 	tx := s.txs.getTX(key)
 
 	if tx == nil {
-		if msg.conn.Network() == "udp" {
-			tx = s.txs.newTX(key, s.udpConn)
-		} else {
-			tx = s.txs.newTX(key, msg.conn)
-		}
+		// Use the connection that delivered the request. The listener may
+		// already be shutting down while its last packet is being dispatched.
+		tx = s.txs.newTX(key, msg.conn)
 	}
 	return tx
 }
@@ -135,7 +136,9 @@ func (s *Server) UDPConn() Connection {
 	return s.udpConn
 }
 
-// ListenUDPServer ListenUDPServer
+// WaitReady waits for both sockets to be bound before publishing the server.
+func (s *Server) WaitReady() { <-s.udpReady; <-s.tcpReady }
+
 func (s *Server) ListenUDPServer(addr string) {
 	udpaddr, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
@@ -150,7 +153,9 @@ func (s *Server) ListenUDPServer(addr string) {
 	if err != nil {
 		panic(fmt.Errorf("net.ListenUDP err[%w]", err))
 	}
-	s.udpConn = NewUDPConnection(udp)
+	conn := NewUDPConnection(udp)
+	s.udpConn = conn
+	close(s.udpReady)
 	var (
 		raddr net.Addr
 		num   int
@@ -164,12 +169,12 @@ func (s *Server) ListenUDPServer(addr string) {
 		case <-s.ctx.Done():
 			return
 		default:
-			num, raddr, err = s.udpConn.ReadFrom(buf)
+			num, raddr, err = conn.ReadFrom(buf)
 			if err != nil {
 				slog.Error("udp.ReadFromUDP", "err", err)
 				continue
 			}
-			parser.in <- newPacket(append([]byte{}, buf[:num]...), raddr, s.udpConn)
+			parser.in <- newPacket(append([]byte{}, buf[:num]...), raddr, conn)
 		}
 	}
 }
@@ -198,6 +203,7 @@ func (s *Server) ListenTCPServer(addr string) {
 	// defer tcp.Close()
 	// 保存 TCP 监听器到服务器结构体
 	s.tcpListener = tcp
+	close(s.tcpReady)
 	// 无限循环接受连接
 
 	for {
@@ -282,9 +288,7 @@ func (s *Server) ProcessTcpConn(conn net.Conn) {
 }
 
 func (s *Server) handlerListen(msgs chan Message) {
-	var msg Message
-	for {
-		msg = <-msgs
+	for msg := range msgs {
 		switch tmsg := msg.(type) {
 		case *Request:
 			req := tmsg
@@ -313,7 +317,7 @@ func (s *Server) handlerRequest(msg *Request) {
 	// logrus.Traceln("receive request from:", msg.Source(), ",method:", msg.Method(), "txKey:", tx.key, "message: \n", msg.String())
 
 	key := msg.Method()
-	if key == MethodMessage || key == MethodNotify {
+	if key == MethodMessage || (key == MethodNotify && len(msg.Body()) > 0) {
 
 		if l, ok := msg.ContentLength(); !ok || l.Equals(0) {
 			slog.Error("ContentLength is empty")
@@ -344,6 +348,25 @@ func (s *Server) handlerRequest(msg *Request) {
 	ctx.handlers = chain
 	ctx.From = s.From()
 	ctx.svr = s
+	// Preserve arrival order within a dialog. Starting independent goroutines
+	// could apply a later DEL before an earlier ADD, losing legitimate changes.
+	if msg.Method() == MethodNotify {
+		if id, ok := msg.CallID(); ok {
+			key := id.String()
+			done := make(chan struct{})
+			prev, queued := s.notifyTail.Swap(key, done)
+			go func() {
+				defer s.notifyTail.CompareAndDelete(key, done)
+				defer close(done)
+				defer tx.Close()
+				if queued {
+					<-prev.(chan struct{})
+				}
+				ctx.Next()
+			}()
+			return
+		}
+	}
 	go func() {
 		ctx.Next()
 		tx.Close()

@@ -20,3 +20,15 @@ func TestExtendedPTZBindsChannelAndPresetSeparately(t *testing.T) {
 		t.Fatalf("%d %+v %s", w.Code, got, w.Body.String())
 	}
 }
+
+func TestExtendedPTZRejectsMissingCruisePoint(t *testing.T) {
+	r := gin.New()
+	r.POST("/channels/:id/ptz/advanced", web.WrapH(IPCAPI{}.extendedPTZ))
+	req := httptest.NewRequest("POST", "/channels/ch123/ptz/advanced", strings.NewReader(`{"action":"cruise","operation":"remove","id":1}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "无效云台参数") {
+		t.Fatalf("invalid response: %d %s", w.Code, w.Body.String())
+	}
+}

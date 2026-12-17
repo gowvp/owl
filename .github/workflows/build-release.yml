@@ -1,6 +1,17 @@
 name: Build on Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to test (artifacts only, no publishing)
+        required: true
+        type: string
+      runner:
+        description: Simulator build runner
+        required: true
+        type: choice
+        options: [ubuntu-24.04, ubuntu-24.04-arm, windows-2022, macos-15, macos-26]
   release:
     types: [published]
 
@@ -9,6 +20,10 @@ permissions:
 
 jobs:
   build:
+    if: >-
+      github.event_name == 'release' &&
+      (!contains(github.event.release.assets.*.name, 'linux_amd64') ||
+       !contains(github.event.release.assets.*.name, 'linux_arm64'))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -22,7 +37,9 @@ jobs:
           go-version-file: go.mod
 
       - name: Build Linux binaries
-        run: make build/linux
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: make build/linux VERSION="$RELEASE_TAG"
 
       - name: Prepare release assets
         run: |
@@ -37,3 +54,54 @@ jobs:
             linux_arm64
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  simulator:
+    # Preserve complete packages already verified and attached to a draft.
+    if: >-
+      github.event_name != 'release' ||
+      !contains(github.event.release.assets.*.name, 'owl-simulator-linux-amd64.tar.gz') ||
+      !contains(github.event.release.assets.*.name, 'owl-simulator-linux-arm64.tar.gz') ||
+      !contains(github.event.release.assets.*.name, 'owl-simulator-windows-amd64.zip') ||
+      !contains(github.event.release.assets.*.name, 'owl-simulator-darwin-arm64.dmg')
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runner && format('["{0}"]', inputs.runner) || '["windows-2022","ubuntu-24.04","ubuntu-24.04-arm","macos-15"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux WebView prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+      - uses: ./.github/actions/ffmpeg
+        with:
+          profile: simulator
+      - name: Test SIP registration, catalog updates and MP4 playback
+        if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          sudo apt-get install -y ffmpeg
+          OWL_SIM_FFMPEG="$PWD/cmd/simulator/ffmpeg.bin" go test -count=1 ./internal/gbsim ./pkg/gbs/...
+      - name: Package standalone Wails simulator
+        env:
+          OWL_BUILD_VERSION: ${{ github.event.release.tag_name || inputs.tag }}
+        run: python cmd/simulator/package.py
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: owl-simulator-${{ matrix.runner }}
+          path: build/simulator/owl-simulator-*
+          if-no-files-found: error
+      - uses: softprops/action-gh-release@v2
+        if: github.event_name == 'release'
+        with:
+          fail_on_unmatched_files: true
+          files: build/simulator/owl-simulator-*

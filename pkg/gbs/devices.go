@@ -20,13 +20,18 @@ var svr *sip.Server
 type Device struct {
 	Channels conc.Map[string, *Channel]
 
+	catalogMu                  sync.Mutex
+	subscription               *catalogDialog
 	registerWithKeepaliveMutex sync.Mutex
 	// 播放互斥锁也可以移动到 channel 属性
 	playMutex sync.Mutex
+	// subStreams 保存选择了子码流的国标通道，由 playMutex 保护。
+	subStreams map[string]bool
 
-	IsOnline bool
-	Address  string
-	Password string
+	IsOnline   bool
+	Address    string
+	passwordMu sync.Mutex
+	Password   string
 	// 设备注册时 From 头的 SIP 域名，用于构造 INVITE To URI
 	region string
 
@@ -40,6 +45,19 @@ type Device struct {
 
 	keepaliveInterval uint16
 	keepaliveTimeout  uint16
+}
+
+// DeviceInfo updates can run concurrently with REGISTER and logout.
+func (d *Device) CachedPassword() string {
+	d.passwordMu.Lock()
+	defer d.passwordMu.Unlock()
+	return d.Password
+}
+
+func (d *Device) SetCachedPassword(password string) {
+	d.passwordMu.Lock()
+	defer d.passwordMu.Unlock()
+	d.Password = password
 }
 
 func NewDevice(conn sip.Connection, d *ipc.Device) *Device {

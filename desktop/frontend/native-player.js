@@ -6,6 +6,7 @@ const streams = new Map();
 const addresses = ["webrtc", "flv", "ws-flv", "hls", "rtsp", "rtmp"];
 const pending = new WeakMap();
 const defaultSelection = new WeakMap();
+const streamSwitches = new WeakMap();
 let active = null;
 let sequence = 0;
 
@@ -23,13 +24,14 @@ function isPlayRequest(method, url) {
 }
 
 function remember(payload, requestURL) {
-  const channel = new URL(requestURL,location.href).pathname.match(/channels\/([^/]+)\/play/)[1];
+  const request = new URL(requestURL, location.href);
+  const channel = request.pathname.match(/channels\/([^/]+)\/play/)[1];
   // Axios returns the response body's items directly; tolerate a wrapped body.
   const items = payload?.items ?? payload?.data?.items;
   if (!Array.isArray(items)) return;
   for (const row of items) {
     if (!row || typeof row !== "object") continue;
-    const item = {_channel:decodeURIComponent(channel)};
+    const item = {_channel:decodeURIComponent(channel), _number:request.searchParams.get("streamnumber")};
     for (const key of addresses)
       if (typeof row[key] === "string" && row[key]) item[key] = row[key];
     for (const key of addresses) if(item[key]) streams.set(item[key], item);
@@ -354,6 +356,7 @@ function selectDefaultProtocol() {
   for (const dialog of document.querySelectorAll('[role="dialog"]')) {
     if (dialog.dataset.state === "closed" || dialog.getClientRects().length === 0) {
       defaultSelection.delete(dialog);
+      streamSwitches.delete(dialog);
       continue;
     }
     const button = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent.trim() === "WS-FLV" && protocolGroup(b));
@@ -365,7 +368,18 @@ function selectDefaultProtocol() {
     // If protocol selection controls have not committed the new React state,
     // wait for the next pass instead of switching to a stale stream.
     if (button.disabled && item["ws-flv"]) continue;
+    const switching = streamSwitches.get(dialog);
+    streamSwitches.delete(dialog);
     defaultSelection.set(dialog, item);
+    if (switching && switching.channel === item._channel && switching.number === item._number) {
+      if (switching.name === "WebRTC" && item.webrtc) continue;
+      const url = item[protocols.get(switching.name)];
+      const selected = Array.from(context.group.querySelectorAll("button")).find(b => b.textContent.trim() === switching.name);
+      if (url && selected && !selected.disabled) {
+        start(selected, context, url);
+        continue;
+      }
+    }
     if (item["ws-flv"] && !button.disabled) start(button, context, item["ws-flv"]);
     // Missing WS-FLV leaves upstream WebRTC usable; manual FLV is available; HLS remains an upstream copy action.
   }
@@ -377,6 +391,22 @@ document.addEventListener("click", event => {
   const button = event.target instanceof Element ? event.target.closest("button") : null;
   if (!button || button.disabled) return;
   const name = button.textContent.trim();
+  // Let www own StopPlay, Play, the pending state and error messages. Stop
+  // native retries before StopPlay: both streams can share the same ZLM URL.
+  const label = button.getAttribute("aria-label");
+  if (label === "主码流" || label === "子码流") {
+    const dialog = button.closest('[role="dialog"]');
+    const previous = defaultSelection.get(dialog);
+    if (previous && button.getAttribute("aria-pressed") === "false") {
+      const session = active?.dialog === dialog ? active : null;
+      streamSwitches.set(dialog, {
+        channel:previous._channel, number:label === "主码流" ? "0" : "1",
+        name:session?.name ?? "WebRTC"
+      });
+      if (session) finish(session, false);
+    }
+    return;
+  }
   if (active && active.input.parentElement?.contains(button) && name === "" && button.querySelector("svg")) {
     // The explicit link-copy control remains a copy control; protocol buttons
     // do not copy. Keep the selected native stream address in the clipboard.
@@ -388,6 +418,7 @@ document.addEventListener("click", event => {
   const context = protocolGroup(button);
   if (!context) return;
   const item = streams.get(context.input.value);
+  streamSwitches.delete(context.dialog);
   if (item) defaultSelection.set(context.dialog, item);
   if (!protocols.has(name)) {
     if (active?.dialog === context.dialog) finish(active, false);

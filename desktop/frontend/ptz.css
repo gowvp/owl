@@ -1,0 +1,291 @@
+* {
+  box-sizing: border-box;
+}
+.panel {
+  display: block;
+  padding: 12px 16px 16px;
+  font:
+    13px -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    "Microsoft YaHei",
+    "Noto Sans CJK SC",
+    sans-serif;
+  color: #1d1d1f;
+  --blue: #066ad9;
+  --gray: #f5f5f7;
+  --line: #ededf0;
+}
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+  border: none;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+button,
+.flex {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+button {
+  justify-content: center;
+  border-radius: 8px;
+}
+button:hover {
+  color: var(--blue);
+  background: #eff6ff;
+}
+button:active {
+  opacity: 0.7;
+}
+svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+[hidden] {
+  display: none !important;
+}
+.card {
+  border-radius: 12px;
+  background: white;
+  overflow: hidden;
+}
+.motion > div:last-child,
+.line + .line {
+  border-top: 1px solid #0000000d;
+}
+.wheel {
+  width: 170px;
+  aspect-ratio: 1;
+  position: relative;
+  margin: 4px auto 11px;
+  border-radius: 50%;
+  background: linear-gradient(#fbfbfd, #eff0f4);
+  border: 1px solid #e6e7ed;
+  box-shadow:
+    0 2px 4px #1111,
+    inset 0 1px 1px white;
+}
+.wheel button {
+  width: 43px;
+  height: 43px;
+  border-radius: 50%;
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: #454a55;
+  transform: rotate(var(--a)) translateY(-62px);
+}
+.wheel svg {
+  height: 20px;
+  width: 20px;
+  stroke-width: 2.3;
+}
+.wheel button:hover,
+.lens button:hover {
+  color: var(--blue);
+  background: #e1eeff;
+}
+.wheel button:active,
+.lens button:active {
+  color: white;
+  background: var(--blue);
+}
+.wheel .stop {
+  width: 71px;
+  height: 71px;
+  background: white;
+  box-shadow: 0 2px 9px #17335a19;
+  border: 1px solid #eaeaf0;
+  transform: none;
+  color: #333b47;
+}
+.stop b {
+  width: 15px;
+  height: 15px;
+  border-radius: 3px;
+  background: currentColor;
+}
+.speed {
+  padding: 0 3px 12px;
+  gap: 12px;
+}
+.speed output {
+  color: #686970;
+  min-width: 22px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+input[type="range"] {
+  accent-color: var(--blue);
+  height: 5px;
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+.motion {
+  padding: 13px 14px 0;
+}
+.line {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.line > svg {
+  color: #636976;
+}
+.lens {
+  margin-left: auto;
+  background: var(--gray);
+  gap: 0;
+  border-radius: 9px;
+}
+.lens button {
+  width: 49px;
+  height: 29px;
+}
+.lens i {
+  width: 1px;
+  background: #dcdce1;
+  height: 14px;
+}
+.sub {
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  padding: 0 15px;
+}
+.sub button {
+  height: 42px;
+  width: 60px;
+  font-weight: 500;
+  border-radius: 0;
+  position: relative;
+}
+.sub .on {
+  color: var(--blue);
+}
+.sub .on:after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  background: var(--blue);
+  width: 29px;
+  height: 2px;
+  border-radius: 9px;
+}
+.tools {
+  margin-top: 13px;
+}
+.pane {
+  padding: 0 14px;
+}
+.pane button {
+  color: var(--blue);
+  font-size: 12px;
+  padding: 5px 2px;
+}
+.idx {
+  color: #777e8d;
+  font-size: 11px;
+  background: var(--gray);
+  padding: 3px 5px;
+  border-radius: 6px;
+}
+.line .more {
+  color: #676971;
+  padding-left: 4px;
+}
+.more svg {
+  width: 18px;
+}
+.pane .primary {
+  margin-left: auto;
+}
+.add {
+  justify-content: space-between;
+  color: var(--blue);
+  border-top: 1px solid var(--line);
+  padding: 6px 0;
+}
+.pane input[type="number"] {
+  margin-left: auto;
+  width: 99px;
+  background: var(--gray);
+  padding: 5px;
+  border-radius: 6px;
+}
+.pane .run {
+  margin: 13px 0;
+  width: 100%;
+  background: #edf5ff;
+  font-size: 13px;
+  padding: 8px;
+}
+@media (max-height: 790px) {
+  .wheel {
+    zoom: 0.85;
+  }
+  .line {
+    height: 39px;
+  }
+  .motion {
+    padding-top: 8px;
+  }
+  .tools {
+    margin-top: 9px;
+  }
+}
+button {
+  touch-action: none;
+  user-select: none;
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.pane .danger {
+  color: #c43734;
+}
+.pane .run {
+  flex: 1;
+}
+.pane input.point {
+  width: 68px;
+}
+.note {
+  color: #707078;
+  font-size: 12px;
+  padding: 11px 0;
+  overflow-wrap: anywhere;
+}
+.error {
+  color: #ba3131;
+}
+.wheel button.held,
+.lens button.held {
+  background: var(--blue);
+  color: white;
+}
+
+.more svg {
+  stroke-width: 3.5;
+}

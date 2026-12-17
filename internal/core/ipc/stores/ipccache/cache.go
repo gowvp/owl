@@ -120,7 +120,7 @@ func (c *Cache) Change(deviceID string, changeFn func(*ipc.Device) error, change
 	dev2.LastKeepaliveAt = dev.KeepaliveAt.Time
 	dev2.LastRegisterAt = dev.RegisteredAt.Time
 	dev2.Expires = dev.Expires
-	dev2.Password = dev.Password
+	dev2.SetCachedPassword(dev.Password)
 	dev2.Address = dev.Address
 	changeFn2(dev2)
 	if !dev2.IsOnline {

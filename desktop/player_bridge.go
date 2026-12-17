@@ -33,6 +33,9 @@ var nativePlayerAdapter string
 //go:embed frontend/ptz.js
 var nativePTZAdapter string
 
+//go:embed frontend/ptz.css
+var nativePTZCSS string
+
 //go:embed frontend/macos-titlebar.css
 var macTitleBarCSS string
 
@@ -197,6 +200,7 @@ func RemoteTitleBarJavaScript(origin string, height int) string {
 func (b *PlayerBridge) JavaScript(macTitleBarHeight int) string {
 	origin, _ := json.Marshal(b.origin)
 	token, _ := json.Marshal(b.token)
+	ptzCSS, _ := json.Marshal(nativePTZCSS)
 	titleBar := titleBarJavaScript(macTitleBarHeight)
 	endpoint := playerRoute
 	if b.endpoint != "" {
@@ -224,7 +228,9 @@ func (b *PlayerBridge) JavaScript(macTitleBarHeight int) string {
   }), configurable:false});
   %s
   %s
-})();`, origin, token, endpoint, titleBar, nativePlayerAdapter+"\n"+nativePTZAdapter)
+  const ptzCSS = %s;
+  %s
+})();`, origin, token, endpoint, titleBar, nativePlayerAdapter, ptzCSS, nativePTZAdapter)
 }
 
 var playerID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)

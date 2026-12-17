@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Owl · 国标设备模拟器</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#192338;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{background:white;border-bottom:1px solid #e1e6ec;padding:18px 30px}
+strong{font-size:20px;letter-spacing:-.6px}small,label,#empty{font-size:13px;color:#657489}small{margin-left:9px}
+main{max-width:1440px;margin:auto;display:grid;grid-template-columns:306px 1fr;gap:20px;padding:24px}
+section,dialog{background:white;border-radius:16px;padding:21px;border:1px solid #e1e6ed;box-shadow:0 3px 10px #233c5905}
+h2{font-size:16px;margin:0 0 14px}label{display:block;margin:14px 0}
+input,button{font:inherit;border-radius:8px;padding:8px 12px}
+input{width:100%;color:#273347;border:1px solid #d9e0ea;margin-top:5px;background:#fafbfd;outline-color:#3759c7}
+button{border:0;cursor:pointer;background:#edf2fc;color:#3051aa;font-weight:550}
+button:hover{filter:brightness(.94)}button:disabled{opacity:.48;cursor:default}
+.primary{background:#1e387c;color:white}.danger{background:#fff0ef;color:#b3423c}
+#control{width:100%;margin-top:5px}aside{display:grid;gap:18px;align-content:start;min-width:0}
+.tag{border-radius:20px;background:#edf1f5;color:#657489;padding:4px 10px;font-size:12px;white-space:nowrap}.on{background:#e2f7f0;color:#087959}
+pre{font:13px/1.9 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;background:#142035;border-radius:10px;color:#c7d8f4;padding:14px 17px;height:188px;margin:0}
+#rows{overflow:auto;min-height:133px;max-height:245px;margin-top:14px}
+.item{border-top:1px solid #eef1f5;padding:12px 0;display:flex;align-items:center;gap:8px}
+.item div{flex:1;min-width:0;overflow-wrap:anywhere}.item button{padding:5px 9px;font-size:13px}
+code{display:block;font-size:12px;color:#758297}
+#empty{text-align:center;padding:42px 0}
+dialog{width:380px}dialog::backdrop{background:#0a183b55}
+p{color:#758297;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13px;overflow-wrap:anywhere}
+</style>
+<header><div><strong>Owl · 设备模拟器</strong><small id="version"></small></div>
+<div class="row"><span id="reg" class="tag">未注册</span><span id="sub" class="tag">未订阅</span><span id="live" class="tag">0 路推流</span></div></header>
+<main>
+<section><div class="row"><h2>平台连接</h2><span class="tag">SIP / UDP</span></div>
+<form id="settings">
+<label>平台地址和端口<input name="Server" value="127.0.0.1:15060" required></label>
+<label>平台国标编号<input name="Platform" pattern="[0-9]{20}" value="34010000002000000001" required></label>
+<label>模拟设备编号<input name="Device" pattern="[0-9]{20}" value="34010000001110000001" required></label>
+<label>注册密码<input name="Password" type="password" autocomplete="off" placeholder="平台未设置密码时留空"></label>
+<button class="primary" id="control">注册设备</button></form>
+<div id="error" role="alert"></div>
+<p>使用测试设备编号，避免与真实设备冲突。密码仅保存在内存中。</p>
+</section>
+<aside>
+<section><div class="row"><h2 style="margin:0">推流视频源</h2><div class="row"><button id="reset" hidden>恢复测试图</button><button id="source">选择 MP4</button></div></div>
+<div id="clip" style="overflow-wrap:anywhere;margin-top:8px">内置测试图</div>
+<p>平台点播时循环推流。支持 H.264 / H.265 视频，切换后下次点播生效。</p></section>
+<section><div class="row"><strong style="font-size:16px">模拟通道 <small id="count"></small></strong><button id="add" disabled>＋ 添加通道</button></div>
+<div id="rows"></div><p>订阅生效后自动推送目录变化。测试图提供主子码流，MP4 使用原视频分辨率。</p></section>
+<section><h2>信令日志</h2><pre id="log"></pre></section>
+</aside></main>
+<dialog id="editor"><form id="edit"><h2 id="title"></h2>
+<label>国标通道编号<input name="ID" pattern="[0-9]{20}" required></label>
+<label>通道名称<input name="Name" maxlength="32" required></label>
+<div class="row"><button type="button" id="cancel">取消</button><button class="primary" id="save">保存</button></div></form></dialog>
+<script>
+const $=id=>document.getElementById(id),form=$('settings'),edit=$('edit')
+let current={},generation=0
+async function call(path,data={}){
+ const seq=++generation
+ try{
+ const result=await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Owl-Simulator':'1'},body:JSON.stringify(data)})
+ if(!result.ok)throw Error(await result.text())
+ const s=await result.json()
+ if(seq===generation)render(s)
+ if(path!=='state')$('error').textContent=''
+ return true
+ }catch(err){$('error').textContent=err.message;return false}
+}
+function tag(id,on,text){$(id).className='tag'+(on?' on':'');$(id).textContent=text}
+function render(s){
+ $('clip').textContent=s.Source
+ $('reset').hidden=!s.Custom
+ $('version').textContent='GB/T 28181 · '+s.Version
+ tag('reg',s.Registered,s.Registered?'已注册':s.Running?'等待注册':'未注册')
+ tag('sub',s.Subscribed,s.Subscribed?'目录已订阅':'目录未订阅')
+ tag('live',s.Streams>0,s.Streams+' 路推流')
+ for(const input of form.querySelectorAll('input'))input.disabled=s.Running
+ $('control').textContent=s.Running?'注销并停止':'注册设备'
+ $('control').className=s.Running?'danger':'primary'
+ $('add').disabled=!s.Running
+ const log=$('log'),text=(s.Log||[]).join('\n')||'等待连接平台…'
+ if(text!==log.textContent){log.textContent=text;log.scrollTop=log.scrollHeight}
+ if(JSON.stringify(s.Channels)!==JSON.stringify(current.Channels)){
+ const rows=$('rows');rows.replaceChildren()
+ $('count').textContent=(s.Channels||[]).length+' / 32'
+ if(!s.Channels?.length)rows.innerHTML='<div id="empty">暂无通道</div>'
+ for(const ch of s.Channels||[]){
+ const row=document.createElement('div');row.className='item'
+ row.innerHTML='<div><b></b><code></code></div><span></span>'
+ row.querySelector('b').textContent=ch.Name;row.querySelector('code').textContent=ch.ID
+ const badge=row.querySelector('span');badge.className=ch.Online?'tag on':'tag';badge.textContent=ch.Online?'在线':'离线'
+ for(const [label,action] of [['改名','UPDATE'],[ch.Online?'下线':'上线',ch.Online?'OFF':'ON'],['删除','DEL']]){
+ const btn=document.createElement('button');btn.textContent=label
+ if(action==='DEL')btn.className='danger'
+ btn.onclick=()=>['OFF','ON'].includes(action)?call('channel',{Event:action,...ch}):openEditor(action,ch)
+ row.append(btn)
+ }
+ rows.append(row)
+ }
+ }
+ current=s
+}
+function openEditor(action,ch){
+ edit.dataset.action=action
+ $('title').textContent={ADD:'添加通道',UPDATE:'通道改名',DEL:'确认删除通道？'}[action]
+ edit.elements.ID.readOnly=action!=='ADD'
+ edit.elements.Name.readOnly=action==='DEL'
+ edit.elements.ID.value=ch?.ID||''
+ edit.elements.Name.value=ch?.Name||''
+ $('save').textContent=action==='DEL'?'确认删除':'保存'
+ $('editor').showModal()
+}
+$('cancel').onclick=()=>$('editor').close()
+$('add').onclick=()=>openEditor('ADD')
+edit.onsubmit=async e=>{e.preventDefault();const data={Event:edit.dataset.action,...Object.fromEntries(new FormData(edit))};$('editor').close();await call('channel',data)}
+form.onsubmit=async e=>{e.preventDefault();$('control').disabled=true;await call(current.Running?'stop':'start',Object.fromEntries(new FormData(form)));$('control').disabled=false}
+let picking=false
+for(const key of ['source','reset'])$(key).onclick=async()=>{
+ picking=true
+ $('source').disabled=$('reset').disabled=true
+ await call(key)
+ $('source').disabled=$('reset').disabled=false
+ picking=false
+}
+async function poll(){if(!picking)await call('state');setTimeout(poll,900)}poll()
+</script></html>

@@ -104,8 +104,73 @@ func (l Layout) Prepare() (*conf.Bootstrap, error) {
 	return &bc, nil
 }
 
-// Write a complete initial set of overrides. ZLM fills in its other defaults.
-// Existing zlm.ini is never overwritten; it can be edited alongside config.toml.
+const snapshotCommand = `"%s" -i "%s" -y -f mjpeg -frames:v 1 -an "%s"`
+
+func snapshotBinary() string {
+	if runtime.GOOS == "windows" {
+		return "./ffmpeg-snap.exe"
+	}
+	return "./ffmpeg-snap"
+}
+
+// Only migrate stock ZLM values. Preserve custom executables and commands.
+func configureSnapshot(lines []string) []string {
+	section := ""
+	start, bin, snap := -1, -1, -1
+	for i, line := range lines {
+		text := strings.TrimSpace(line)
+		if strings.HasPrefix(text, "[") && strings.HasSuffix(text, "]") {
+			section = strings.ToLower(text)
+			if section == "[ffmpeg]" {
+				start = i
+			}
+			continue
+		}
+		if section != "[ffmpeg]" {
+			continue
+		}
+		key, _, ok := strings.Cut(text, "=")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(key) {
+		case "bin":
+			bin = i
+		case "snap":
+			snap = i
+		}
+	}
+	if start < 0 {
+		return append(lines, "[ffmpeg]", "bin="+snapshotBinary(), "snap="+snapshotCommand, "")
+	}
+	var add []string
+	if bin < 0 {
+		add = append(add, "bin="+snapshotBinary())
+	} else {
+		_, v, _ := strings.Cut(lines[bin], "=")
+		switch strings.TrimSpace(v) {
+		case "", "ffmpeg", "ffmpeg.exe", "./ffmpeg", "./ffmpeg.exe", "/usr/bin/ffmpeg":
+			lines[bin] = "bin=" + snapshotBinary()
+		default:
+			if strings.TrimSpace(v) != snapshotBinary() {
+				return lines
+			}
+		}
+	}
+	if snap < 0 {
+		add = append(add, "snap="+snapshotCommand)
+	} else {
+		_, v, _ := strings.Cut(lines[snap], "=")
+		if strings.TrimSpace(v) == "%s -i %s -y -f mjpeg -frames:v 1 -an %s" {
+			lines[snap] = "snap=" + snapshotCommand
+		}
+	}
+	if len(add) == 0 {
+		return lines
+	}
+	return append(lines[:start+1:start+1], append(add, lines[start+1:]...)...)
+}
+
 func (l Layout) prepareMedia(bc *conf.Bootstrap) error {
 	path := filepath.Join(bc.ConfigDir, "zlm.ini")
 	if _, err := os.Stat(path); err == nil {
@@ -131,6 +196,7 @@ func (l Layout) prepareMedia(bc *conf.Bootstrap) error {
 	// Store HLS/default recordings/snapshots outside the replaceable ZLM
 	// runtime directory (and outside the signed macOS application bundle).
 	content := fmt.Sprintf("[api]\nsecret=%s\nsnapRoot=%s/snap\n[http]\nport=%d\nsslport=0\nrootPath=%s\n[rtsp]\nport=18554\nsslport=0\n[rtmp]\nport=1935\nsslport=0\n[shell]\nport=0\n[rtc]\nport=%s\ntcpPort=%s\n[rtp_proxy]\nport=10000\nport_range=%s\n[protocol]\nhls_save_path=%s\nmp4_save_path=%s\n[hook]\nenable=0\n", bc.Media.Secret, root, bc.Media.HTTPPort, root, port, port, fmt.Sprintf("%d-%d", start+1, end), root, root)
+	content += "[ffmpeg]\nbin=" + snapshotBinary() + "\nsnap=" + snapshotCommand + "\n"
 	return os.WriteFile(path, []byte(content), 0600)
 }
 

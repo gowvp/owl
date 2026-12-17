@@ -1,8 +1,13 @@
 package gbs
 
 import (
+	"context"
 	"encoding/hex"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/gowvp/owl/pkg/gbs/sip"
 )
 
 func TestExtendedPTZWireCommands(t *testing.T) {
@@ -47,6 +52,7 @@ func TestExtendedPTZWireCommands(t *testing.T) {
 		}
 	}
 	for _, in := range []ExtendedPTZ{
+		{Action: "cruise", Operation: "remove", ID: 2}, {Action: "cruise", Operation: "remove", Point: 7},
 		{Action: "preset", Operation: "set", ID: 0}, {Action: "preset", Operation: "goto", ID: 256},
 		{Action: "focus", Operation: "unknown"}, {Action: "iris", Operation: "in", Value: 256},
 		{Action: "cruise", Operation: "speed", Value: 4096}, {Action: "scan", Operation: "speed", Value: 0},
@@ -59,29 +65,64 @@ func TestExtendedPTZWireCommands(t *testing.T) {
 }
 
 func TestPresetResponseCorrelation(t *testing.T) {
-	pending := &presetPending{device: "device1", channel: "channel1", responses: make(chan presetResponse, 2)}
-	presetQueries.Store(123, pending)
-	defer presetQueries.Delete(123)
-	msg := presetResponse{SN: 123, DeviceID: "channel1", SumNum: 2, Items: []Preset{{ID: "1", Name: "入口"}}}
-	if deliverPresetResponse("other", msg) {
-		t.Fatal("accepted another device")
+	var s Server
+	pending := &presetPending{device: "device1", channel: "channel1", responses: make(chan presetResponse, 3)}
+	s.presetQueries.Store(123, pending)
+	for i, item := range []string{"007", "7", "2"} {
+		xml := "<?xml version=\"1.0\" encoding=\"GB2312\"?><Response><CmdType>PresetQuery</CmdType><SN>123</SN><DeviceID>channel1</DeviceID><SumNum>2</SumNum><PresetList Num=\"1\"><Item><PresetID>" + item + "</PresetID><PresetName> 入口 </PresetName></Item></PresetList></Response>"
+		var msg presetResponse
+		if err := sip.XMLDecode([]byte(xml), &msg); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if s.deliverPresetResponse("other", msg) {
+				t.Fatal("wrong device")
+			}
+			msg.DeviceID = "other"
+			if s.deliverPresetResponse("device1", msg) {
+				t.Fatal("wrong channel")
+			}
+			msg.DeviceID = "channel1"
+		}
+		if !s.deliverPresetResponse("device1", msg) {
+			t.Fatal("valid response rejected")
+		}
 	}
-	msg.DeviceID = "other"
-	if deliverPresetResponse("device1", msg) {
-		t.Fatal("accepted another channel")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	items, err := pending.wait(ctx, nil)
+	if err != nil || len(items) != 2 || items[0].ID != "2" || items[1].ID != "7" || items[1].Name != "入口" {
+		t.Fatalf("%+v %v", items, err)
 	}
-	if len(pending.responses) != 0 {
-		t.Fatal("spoofed response queued")
+}
+
+func TestPresetQueryWire(t *testing.T) {
+	body, err := presetQueryXML(456, "channel1")
+	if err != nil || string(body) != "<?xml version=\"1.0\" encoding=\"GB2312\"?>\r\n<Query><CmdType>PresetQuery</CmdType><SN>456</SN><DeviceID>channel1</DeviceID></Query>" {
+		t.Fatalf("%s %v", body, err)
 	}
-	msg.DeviceID = "channel1"
-	if !deliverPresetResponse("device1", msg) {
-		t.Fatal("valid response rejected")
+	var msg presetResponse
+	if err := sip.XMLDecode([]byte(`<Response><PresetList Num="2"><Item><PresetID>1</PresetID></Item></PresetList></Response>`), &msg); err != nil {
+		t.Fatal(err)
 	}
-	msg.Items = []Preset{{ID: "2", Name: "出口"}}
-	if !deliverPresetResponse("device1", msg) {
-		t.Fatal("second packet rejected")
+	if n, err := msg.count(); err != nil || n != 2 {
+		t.Fatal(n, err)
 	}
-	if (<-pending.responses).Items[0].ID != "1" || (<-pending.responses).Items[0].ID != "2" {
-		t.Fatal("lost preset fragments")
+	pending := presetPending{responses: make(chan presetResponse, 1)}
+	acks := make(chan *sip.Response, 2)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	acks <- sip.NewResponse("", sip.DefaultSipVersion, 200, "OK", nil, nil)
+	acks <- sip.NewResponse("", sip.DefaultSipVersion, 403, "Forbidden", nil, nil)
+	if _, err := pending.wait(ctx, acks); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatal(err)
+	}
+	var empty presetResponse
+	if err := sip.XMLDecode([]byte(`<Response><SumNum>0</SumNum></Response>`), &empty); err != nil {
+		t.Fatal(err)
+	}
+	pending.responses <- empty
+	if items, err := pending.wait(ctx, nil); err != nil || len(items) != 0 {
+		t.Fatal(items, err)
 	}
 }

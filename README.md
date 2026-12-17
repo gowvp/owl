@@ -283,6 +283,10 @@ If you're a Go developer familiar with Docker, you can download the source code 
   - [x] Device registration with 7 connection methods
   - [x] UDP and TCP signaling transport modes
   - [x] Device time synchronization
+  - [x] Remote device reboot
+  - [x] Main and sub stream switching
+  - [x] Automatic catalog subscription after registration, renewal and incremental channel and status updates
+  - [x] [GB28181 device simulator](cmd/simulator/README.md) (Wails 3, released alongside the server)
   - [x] PTZ control support
   - [x] Information queries support
     - [x] Device catalog query
@@ -308,8 +312,6 @@ If you're a Go developer familiar with Docker, you can download the source code 
 - [x] Multi-screen split preview
 - [x] Multi-screen SD card recording playback (camera built-in recording)
 - [x] Recording file download
-- [x] Remote device reboot
-- [x] Main and sub stream switching
 - [x] Proprietary owl player with broad H265 stream playback compatibility (FLV only)
 
 ## ONVIF Virtual Device (Server)
