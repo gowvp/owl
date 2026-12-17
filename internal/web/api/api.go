@@ -46,6 +46,7 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 			web.IgnorePrefix("/events/image"),
 			web.IgnorePrefix("/recordings/channels"), // m3u8 播放列表
 			web.IgnorePrefix("/static/recordings"),   // 录像文件
+			web.IgnorePrefix("/proxy/sms"),           // 媒体代理 query 含播放 token，不写日志
 		),
 		web.LoggerWithBody(
 			web.DefaultBodyLimit,
@@ -70,10 +71,16 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 			"Dnt", "X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host",
 			"X-Real-IP", "X-Request-ID", "X-Request-Start", "X-Request-Time",
 		},
-		AllowCredentials: true,
+		// 安全审计：本平台鉴权走 Authorization 头 / 播放 token（非 Cookie），关闭跨源携带凭证；
+		// 允许来源收紧为同源（Origin host 与请求 Host 一致）与本机（桌面端桥）。
+		AllowCredentials: false,
 		MaxAge:           12 * time.Hour,
-		AllowOriginFunc: func(_ string) bool {
-			return true
+		AllowOriginWithContextFunc: func(c *gin.Context, origin string) bool {
+			u, err := url.Parse(origin)
+			if err != nil || u.Host == "" {
+				return false
+			}
+			return u.Host == c.Request.Host || u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"
 		},
 	}))
 

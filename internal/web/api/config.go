@@ -72,12 +72,18 @@ func (a ConfigAPI) deleteConfig(c *gin.Context, in *configIDInput) (any, error) 
 }
 
 type getConfigInfoOutput struct {
-	SIP conf.SIP `json:"sip"`
+	SIP         conf.SIP `json:"sip"`
+	PasswordSet bool     `json:"password_set"` // SIP 密码是否已设置（密码本身永不回显）
 }
 
 func (a ConfigAPI) getConfigInfo(c *gin.Context, _ *struct{}) (*getConfigInfoOutput, error) {
+	sip := a.conf.Snapshot().Sip
+	// 安全：永不回显 SIP 注册密码（仅告知是否已设置）
+	passwordSet := sip.Password != ""
+	sip.Password = ""
 	return &getConfigInfoOutput{
-		SIP: a.conf.Snapshot().Sip,
+		SIP:         sip,
+		PasswordSet: passwordSet,
 	}, nil
 }
 

@@ -76,8 +76,8 @@ func AuthMiddleware(jwtSecret string, apiSecret string, authURL string, defaultA
 		}
 		// JWT 解析失败，继续尝试 authURL
 
-		// 3. 平台 API 令牌（集成凭证）：仅接受 Authorization 请求头携带（集成接口约定），
-		// 不接受 ?token= 查询参数——查询参数通道仅供浏览器登录 JWT / APISecret 直链使用。
+		// 3. 平台 API 令牌（集成凭证）：强制仅接受 Authorization 请求头携带，
+		// 不接受 ?token= 查询参数（不允许兜底；下游需使用 Authorization: Bearer <token>）。
 		// 令牌按 scopes 操作类别控权，默认不等同管理员（is_admin=false，不可管理令牌/升级）。
 		if c.Request.Header.Get("Authorization") != "" {
 			if scopes, ok := lookupAPIToken(tokenStr); ok {
