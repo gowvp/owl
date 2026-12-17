@@ -40,22 +40,29 @@ func NewGBAlarmCore(db *gorm.DB, bc *conf.Bootstrap) gbalarm.Core {
 			did = dev.ID
 		}
 		alarm, err := core.CreateGBAlarm(context.Background(), &gbalarm.CreateGBAlarmInput{
-			DID:            did,
-			DeviceID:       ev.DeviceID,
-			AlarmPriority:  ev.AlarmPriority,
-			AlarmTime:      ev.AlarmTime,
-			AlarmMethod:    ev.AlarmMethod,
-			Longitude:      ev.Longitude,
-			Latitude:       ev.Latitude,
-			AlarmType:      ev.AlarmType,
-			AlarmTypeParam: ev.AlarmTypeParam,
-			SN:             ev.SN,
+			DID:              did,
+			DeviceID:         ev.DeviceID,
+			AlarmPriority:    ev.AlarmPriority,
+			AlarmTime:        ev.AlarmTime,
+			AlarmMethod:      ev.AlarmMethod,
+			AlarmDescription: ev.AlarmDescription,
+			Longitude:        ev.Longitude,
+			Latitude:         ev.Latitude,
+			AlarmType:        ev.AlarmType,
+			AlarmTypeParam:   ev.AlarmTypeParam,
+			SN:               ev.SN,
 		})
 		if err != nil {
 			return err
 		}
+		level := alarmPriorityNames[alarm.AlarmPriority]
+		if level == "" {
+			level = alarm.AlarmPriority
+		}
 		notify.IPCInfo(fmt.Sprintf("报警事件：设备 %s 级别 %s 方式 %s 时间 %s",
-			alarm.DeviceID, alarm.AlarmPriority, alarm.AlarmMethod, alarm.AlarmTime), alarm.DeviceID, "")
+			alarm.DeviceID, level,
+			alarmDisplayName(alarm.AlarmMethod, alarm.AlarmType, alarm.AlarmTypeParam, alarm.AlarmDescription),
+			alarm.AlarmTime), alarm.DeviceID, "")
 		return nil
 	})
 	return core
