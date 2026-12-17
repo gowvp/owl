@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/ixugo/goddd/pkg/reason"
+	"github.com/ixugo/goddd/pkg/web"
 	"gorm.io/gorm"
 )
 
@@ -52,67 +54,80 @@ func lookupAPIToken(token string) bool {
 	return true
 }
 
-// listAPITokensGin 令牌列表（掩码 + 调用量 + 最后使用）
-func (uc *Usecase) listAPITokensGin(c *gin.Context) {
-	if apitokenDB == nil {
-		c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"items": []any{}}, "msg": ""})
-		return
+type createTokenInput struct {
+	Name string `json:"name"`
+}
+type tokenIDInput struct {
+	ID int64 `uri:"id" json:"-" binding:"gt=0"`
+}
+
+func tokenStoreError() error {
+	return reason.ErrDB.WithHTTPStatus(http.StatusInternalServerError).WithMsg("令牌存储操作失败")
+}
+func (uc *Usecase) listAPITokens(c *gin.Context, _ *struct{}) (any, error) {
+	if uc.DB == nil {
+		return nil, tokenStoreError()
 	}
 	var rows []APIToken
-	apitokenDB.Order("id DESC").Find(&rows)
+	if err := uc.DB.WithContext(c.Request.Context()).Order("id DESC").Find(&rows).Error; err != nil {
+		return nil, tokenStoreError()
+	}
 	items := make([]gin.H, 0, len(rows))
 	for _, t := range rows {
-		masked := t.Token
-		if len(masked) > 12 {
-			masked = masked[:8] + "****" + masked[len(masked)-4:]
+		masked := "****"
+		if len(t.Token) > 12 {
+			masked = t.Token[:8] + "****" + t.Token[len(t.Token)-4:]
 		}
-		items = append(items, gin.H{
-			"id": t.ID, "name": t.Name, "token_masked": masked,
-			"call_count": t.CallCount, "last_used_at": t.LastUsedAt,
-			"created_at": t.CreatedAt, "revoked": t.RevokedAt != nil,
-		})
+		items = append(items, gin.H{"id": t.ID, "name": t.Name, "token_masked": masked, "call_count": t.CallCount, "last_used_at": t.LastUsedAt, "created_at": t.CreatedAt, "revoked": t.RevokedAt != nil})
 	}
-	c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"items": items}, "msg": ""})
+	return web.PageOutput[gin.H]{Items: items, Total: int64(len(items))}, nil
 }
-
-// createAPITokenGin 创建令牌（明文仅本次返回）
-func (uc *Usecase) createAPITokenGin(c *gin.Context) {
-	var in struct {
-		Name string `json:"name"`
+func (uc *Usecase) createAPIToken(c *gin.Context, in *createTokenInput) (any, error) {
+	if uc.DB == nil {
+		return nil, tokenStoreError()
 	}
-	_ = c.BindJSON(&in)
 	buf := make([]byte, 24)
 	if _, err := rand.Read(buf); err != nil {
-		c.JSON(http.StatusOK, gin.H{"code": 500, "msg": "rand failed"})
-		return
+		return nil, reason.ErrServer.WithHTTPStatus(http.StatusInternalServerError)
 	}
 	t := APIToken{Name: in.Name, Token: "owl-" + hex.EncodeToString(buf)}
-	if apitokenDB == nil {
-		c.JSON(http.StatusOK, gin.H{"code": 500, "msg": "db unavailable"})
-		return
+	if err := uc.DB.WithContext(c.Request.Context()).Create(&t).Error; err != nil {
+		return nil, tokenStoreError()
 	}
-	apitokenDB.Create(&t)
-	c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"id": t.ID, "name": t.Name, "token": t.Token}, "msg": ""})
+	c.Header("Cache-Control", "no-store")
+	return gin.H{"id": t.ID, "name": t.Name, "token": t.Token}, nil
 }
-
-// revokeAPITokenGin 作废令牌（保留行以留存统计）
-func (uc *Usecase) revokeAPITokenGin(c *gin.Context) {
-	id := c.Param("id")
-	now := time.Now()
-	if apitokenDB != nil {
-		apitokenDB.Model(&APIToken{}).Where("id = ?", id).Update("revoked_at", now)
+func (uc *Usecase) revokeAPIToken(c *gin.Context, in *tokenIDInput) (any, error) {
+	if uc.DB == nil {
+		return nil, tokenStoreError()
 	}
-	c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"id": id}, "msg": ""})
+	result := uc.DB.WithContext(c.Request.Context()).Model(&APIToken{}).Where("id = ? AND revoked_at IS NULL", in.ID).Update("revoked_at", time.Now())
+	if result.Error != nil {
+		return nil, tokenStoreError()
+	}
+	if result.RowsAffected == 0 {
+		return nil, reason.ErrNotFound.WithHTTPStatus(http.StatusNotFound).WithMsg("有效令牌不存在")
+	}
+	return gin.H{"id": c.Param("id")}, nil
 }
-
-// deleteAPITokenGin 永久删除令牌行（仅对已作废令牌开放，清理统计）
-func (uc *Usecase) deleteAPITokenGin(c *gin.Context) {
-	id := c.Param("id")
-	if apitokenDB != nil {
-		var t APIToken
-		if err := apitokenDB.Where("id = ?", id).First(&t).Error; err == nil && t.RevokedAt != nil {
-			apitokenDB.Where("id = ?", id).Delete(&APIToken{})
+func (uc *Usecase) deleteAPIToken(c *gin.Context, in *tokenIDInput) (any, error) {
+	if uc.DB == nil {
+		return nil, tokenStoreError()
+	}
+	db := uc.DB.WithContext(c.Request.Context())
+	result := db.Where("id = ? AND revoked_at IS NOT NULL", in.ID).Delete(&APIToken{})
+	if result.Error != nil {
+		return nil, tokenStoreError()
+	}
+	if result.RowsAffected == 0 {
+		var n int64
+		if err := db.Model(&APIToken{}).Where("id = ?", in.ID).Count(&n).Error; err != nil {
+			return nil, tokenStoreError()
 		}
+		if n == 0 {
+			return nil, reason.ErrNotFound.WithHTTPStatus(http.StatusNotFound)
+		}
+		return nil, reason.ErrUsedLogic.WithHTTPStatus(http.StatusConflict).WithMsg("请先作废令牌")
 	}
-	c.JSON(http.StatusOK, gin.H{"code": 0, "data": gin.H{"id": id}, "msg": ""})
+	return gin.H{"id": c.Param("id")}, nil
 }

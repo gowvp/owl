@@ -197,7 +197,7 @@ class PlayerBundleTests(unittest.TestCase):
             self.assertEqual(names, {"www/index.html", "zlm/MediaServer"})
             build.assert_clean_package(package)
             for notice in ("root notice", "SDL notice", "build manifest", "web notice",
-                           "upstream notice", "GNU GENERAL PUBLIC LICENSE"):
+                           "upstream notice", "MIT License"):
                 self.assertIn(notice, data)
             self.assertNotIn("obsolete manifest", data)
 

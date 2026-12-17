@@ -1,0 +1,165 @@
+openapi: 3.1.0
+info:
+  title: 平台录像
+  version: 1.6.0
+  description: 2026-12-16 更新。成功直接返回实体，失败使用 HTTP 状态码、reason、msg 和可选 trace_id。
+paths:
+  /recordings:
+    get:
+      tags:
+      - admin/平台录像
+      summary: 平台录像列表
+      responses:
+        '200':
+          description: 成功
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      parameters:
+      - name: start_at
+        in: query
+        schema:
+          oneOf:
+          - type: integer
+            format: int64
+          - type: string
+          description: Unix 秒、毫秒或日期时间字符串
+        deprecated: false
+      - name: end_at
+        in: query
+        schema:
+          oneOf:
+          - type: integer
+            format: int64
+          - type: string
+          description: Unix 秒、毫秒或日期时间字符串
+        deprecated: false
+      - name: start_ms
+        in: query
+        schema:
+          oneOf:
+          - type: integer
+            format: int64
+          - type: string
+          deprecated: true
+          description: v1.6.0 起弃用，仍可使用。请改为 start_at
+        deprecated: true
+      - name: end_ms
+        in: query
+        schema:
+          oneOf:
+          - type: integer
+            format: int64
+          - type: string
+          deprecated: true
+          description: v1.6.0 起弃用，仍可使用。请改为 end_at
+        deprecated: true
+  /recordings/timeline:
+    get:
+      tags:
+      - admin/平台录像
+      summary: 录像时间轴
+      responses:
+        '200':
+          description: 成功
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      parameters:
+      - name: cid
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: start_at
+        in: query
+        schema:
+          oneOf:
+          - type: integer
+            format: int64
+          - type: string
+          description: Unix 秒、毫秒或日期时间字符串
+        deprecated: false
+      - name: end_at
+        in: query
+        schema:
+          oneOf:
+          - type: integer
+            format: int64
+          - type: string
+          description: Unix 秒、毫秒或日期时间字符串
+        deprecated: false
+      - name: start_ms
+        in: query
+        schema:
+          oneOf:
+          - type: integer
+            format: int64
+          - type: string
+          deprecated: true
+          description: v1.6.0 起弃用，仍可使用。请改为 start_at
+        deprecated: true
+      - name: end_ms
+        in: query
+        schema:
+          oneOf:
+          - type: integer
+            format: int64
+          - type: string
+          deprecated: true
+          description: v1.6.0 起弃用，仍可使用。请改为 end_at
+        deprecated: true
+      description: 必须提供起止时间，兼容旧毫秒字段
+  /recordings/channels/{cid}/index.m3u8:
+    get:
+      tags:
+      - admin/平台录像
+      summary: 录像播放列表
+      responses:
+        '200':
+          description: 成功
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      parameters:
+      - name: cid
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: start_at
+        in: query
+        schema:
+          oneOf:
+          - type: integer
+            format: int64
+          - type: string
+          description: Unix 秒、毫秒或日期时间字符串
+        deprecated: false
+      - name: end_at
+        in: query
+        schema:
+          oneOf:
+          - type: integer
+            format: int64
+          - type: string
+          description: Unix 秒、毫秒或日期时间字符串
+        deprecated: false
+      - name: start_ms
+        in: query
+        schema:
+          oneOf:
+          - type: integer
+            format: int64
+          - type: string
+          deprecated: true
+          description: v1.6.0 起弃用，仍可使用。请改为 start_at
+        deprecated: true
+      - name: end_ms
+        in: query
+        schema:
+          oneOf:
+          - type: integer
+            format: int64
+          - type: string
+          deprecated: true
+          description: v1.6.0 起弃用，仍可使用。请改为 end_at
+        deprecated: true
+      description: 必须提供起止时间，兼容旧毫秒字段

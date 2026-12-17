@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/ixugo/goddd/pkg/reason"
 	"github.com/ixugo/goddd/pkg/web"
 )
 
@@ -39,16 +40,16 @@ func (uc *Usecase) desktopUpdateAdmin(c *gin.Context) bool {
 
 func (uc *Usecase) checkDesktopVersion(c *gin.Context) {
 	if !uc.desktopUpdateAdmin(c) {
-		c.JSON(http.StatusForbidden, gin.H{"msg": "仅管理员可以升级桌面端"})
+		web.Fail(c, reason.ErrPermissionDenied.WithHTTPStatus(http.StatusForbidden).WithMsg("仅管理员可以升级桌面端"))
 		return
 	}
 	if uc.Conf.DesktopCheckUpdate == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"msg": "桌面升级服务尚未启动"})
+		web.Fail(c, reason.ErrServiceUnavailable.WithHTTPStatus(http.StatusServiceUnavailable).WithMsg("桌面升级服务尚未启动"))
 		return
 	}
 	version, description, err := uc.Conf.DesktopCheckUpdate(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"msg": err.Error()})
+		web.Fail(c, reason.ErrServer.WithHTTPStatus(http.StatusBadGateway).WithMsg(err.Error()))
 		return
 	}
 	c.JSON(http.StatusOK, checkVersionOutput{HasNewVersion: version != "", CurrentVersion: uc.Conf.BuildVersion, NewVersion: version, Description: description})
@@ -56,11 +57,11 @@ func (uc *Usecase) checkDesktopVersion(c *gin.Context) {
 
 func (uc *Usecase) upgradeApp(c *gin.Context) {
 	if !uc.desktopUpdateAdmin(c) {
-		c.JSON(http.StatusForbidden, gin.H{"msg": "仅管理员可以升级桌面端"})
+		web.Fail(c, reason.ErrPermissionDenied.WithHTTPStatus(http.StatusForbidden).WithMsg("仅管理员可以升级桌面端"))
 		return
 	}
 	if uc.Conf.DesktopPrepareUpdate == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"msg": "桌面升级服务尚未启动"})
+		web.Fail(c, reason.ErrServiceUnavailable.WithHTTPStatus(http.StatusServiceUnavailable).WithMsg("桌面升级服务尚未启动"))
 		return
 	}
 	var in struct {
@@ -69,12 +70,12 @@ func (uc *Usecase) upgradeApp(c *gin.Context) {
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&in); err != nil || in.Version == "" || decoder.Decode(new(any)) != io.EOF {
-		c.JSON(http.StatusBadRequest, gin.H{"msg": "请确认要升级的版本"})
+		web.Fail(c, reason.ErrBadRequest.WithHTTPStatus(http.StatusBadRequest).WithMsg("请确认要升级的版本"))
 		return
 	}
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
-		c.JSON(http.StatusInternalServerError, gin.H{"msg": "不支持 SSE"})
+		web.Fail(c, reason.ErrServer.WithHTTPStatus(http.StatusInternalServerError).WithMsg("不支持 SSE"))
 		return
 	}
 	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(12 * time.Minute))

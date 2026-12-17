@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-    <a href="https://github.com/gowvp/owl/releases"><img src="https://img.shields.io/github/v/release/ixugo/goddd?include_prereleases" alt="Version"/></a>
+    <a href="https://github.com/gowvp/owl/releases"><img src="https://img.shields.io/github/v/release/gowvp/owl?include_prereleases" alt="Version"/></a>
 </p>
 
 # Out-of-the-Box Video Surveillance Platform
@@ -74,8 +74,6 @@ Two streaming media servers are supported:
   - G711 (G711A/G711U) to AAC transcoding support
 
 Project framework based on @ixugo's [goddd](https://github.com/ixugo/goddd)
-
-For commercial licensing, please contact WeChat: **golangxx**. Unauthorized modifications must open-source both frontend and backend source code under the GPL license.
 
 ## FAQ
 
@@ -342,6 +340,12 @@ Authentication uses independent `ONVIF.Username` / `ONVIF.Password` in `configs/
 
 **Not the same as** `GET /onvif/discover`: that API lets GoWVP **scan the LAN for external ONVIF cameras** (client role).
 
+## Device status notifications
+
+In **Settings → Webhook**, choose online and/or offline events, paste a group robot URL for WeCom, DingTalk or Feishu, and save. DingTalk and Feishu also support signing secrets. If a bot requires a keyword, allow `Owl`. Use **Send test** to check each saved destination.
+
+The server stores credentials in `[DevicePush]` in `configs/config.toml`. Protect this file. Only administrators can manage these settings. GB28181 and ONVIF device transitions use the same events as WebSocket notifications. Each bot has a bounded in-memory queue. No delivery records are stored in the database. Failed deliveries and excess events are dropped without retries. The separate alarm webhook settings below are unchanged.
+
 ## Webhook Alert Push & Receive
 
 GoWVP supports pushing alert events to external systems via HTTP Webhook, and receiving pushes from other GoWVP instances for **master-slave cascading** deployments.
@@ -438,13 +442,6 @@ Thanks to our sponsors (in no particular order):
 
 ## License
 
-This project is licensed under the **[GNU General Public License v3.0 (GPL-3.0)](https://www.gnu.org/licenses/gpl-3.0.html)**.
+Owl’s own code is available under the [MIT License](./LICENSE). You may use, modify, distribute and sell it, including in closed-source products. Keep the copyright and permission notices in all copies or substantial portions of the software.
 
-- **You are free to use, modify, and distribute** the code of this project, subject to the following conditions:
-- **Open Source Requirement**: Any derivative works based on this project (including modified code or software integrating this project) **must also be open-sourced under GPL-3.0**.
-- **Retain License & Copyright Notice**: Derivative works must include the original project's `LICENSE` file and copyright notices.
-- **Document Modifications**: If you modify the code, you must indicate the changes in the files.
-
-⚠ **Note**: If using this project for commercial closed-source software or SaaS services, you must comply with GPL-3.0's copyleft provisions (i.e., related code must be open-sourced).
-
-For the complete license text, see the [LICENSE](./LICENSE) file.
+Third-party components and separately licensed code retain their own licenses. Check their requirements before distribution. For older releases, consult the license shipped with each version.

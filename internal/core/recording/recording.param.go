@@ -9,10 +9,11 @@ import (
 
 type FindRecordingInput struct {
 	web.PagerFilter
-	web.DateFilter
-	CID    string `form:"cid"`    // 通道 ID (channel.ID)
-	App    string `form:"app"`    // ZLM 应用名
-	Stream string `form:"stream"` // ZLM 流 ID
+	StartAt orm.Time `form:"-"`
+	EndAt   orm.Time `form:"-"`
+	CID     string   `form:"cid"`    // 通道 ID (channel.ID)
+	App     string   `form:"app"`    // ZLM 应用名
+	Stream  string   `form:"stream"` // ZLM 流 ID
 
 	// 以下为内部字段，API 层不暴露，供 cleanup/timeline 使用
 	StartedAtBefore *time.Time `form:"-"` // started_at < value
@@ -39,8 +40,9 @@ type AddRecordingInput struct {
 
 // TimelineInput 时间轴查询参数
 type TimelineInput struct {
-	web.DateFilter
-	CID string `form:"cid"` // 通道 ID
+	StartAt orm.Time `form:"-"`
+	EndAt   orm.Time `form:"-"`
+	CID     string   `form:"cid"` // 通道 ID
 }
 
 // MonthlyStatsInput 月度统计查询参数
