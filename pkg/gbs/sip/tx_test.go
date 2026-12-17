@@ -97,3 +97,25 @@ func TestReceiveResponseDropsWhenBufferFull(t *testing.T) {
 		t.Fatal("receiveResponse 在 resp 缓冲满时阻塞")
 	}
 }
+
+// TestSetIdleTimeoutExtendsTransaction 验证 SetIdleTimeout 让事务在默认 20s 之外
+// 按自定义超时存活（慢设备回放 INVITE 需要 60s 等待）。用短超时快速验证语义。
+func TestSetIdleTimeoutExtendsTransaction(t *testing.T) {
+	ensureActiveTX()
+	tx := NewTransaction("idle-timeout-test", nopConn{})
+	defer tx.Close()
+	tx.SetIdleTimeout(300 * time.Millisecond)
+	time.Sleep(120 * time.Millisecond)
+	if tx.GotResponse() {
+		t.Fatal("无响应时 GotResponse 应为 false")
+	}
+	select {
+	case <-tx.resp:
+		t.Fatal("未到自定义超时不应关闭事务")
+	default:
+	}
+	time.Sleep(260 * time.Millisecond)
+	if res := tx.GetResponse(); res != nil {
+		t.Fatal("超时后事务应已关闭")
+	}
+}

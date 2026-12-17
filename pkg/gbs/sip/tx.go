@@ -57,6 +57,9 @@ type Transaction struct {
 	// gotResp 标记是否已收到过任意响应（含 100 Trying）。
 	// 用于 UDP 重传判定：已收到响应则不再重传请求。
 	gotResp atomic.Bool
+	// customIdle 覆盖本事务的空闲超时（纳秒；0=用默认 txIdleTimeout）。
+	// 慢设备（如 NVR 被目录查询占住时 200 OK 要 40s+）可在发送后调用 SetIdleTimeout 放宽。
+	customIdle atomic.Int64
 }
 
 // NewTransaction NewTransaction
@@ -72,8 +75,26 @@ func (tx *Transaction) Key() string {
 	return tx.key
 }
 
+// idleTimeout 当前事务的空闲超时（自定义优先）
+func (tx *Transaction) idleTimeout() time.Duration {
+	if d := tx.customIdle.Load(); d > 0 {
+		return time.Duration(d)
+	}
+	return txIdleTimeout
+}
+
+// SetIdleTimeout 放宽/缩短本事务的空闲超时（对已运行 watch 立即生效）。
+// 供慢设备回放/下载 INVITE 使用：收到 100 Trying 后放宽到 60s 以接住设备忙碌时的迟到 200 OK。
+func (tx *Transaction) SetIdleTimeout(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	tx.customIdle.Store(int64(d))
+	tx.sendActive(1) // 重置 watch 计时器，使其按新超时重新计时
+}
+
 func (tx *Transaction) watch() {
-	timer := time.NewTimer(txIdleTimeout)
+	timer := time.NewTimer(tx.idleTimeout())
 	defer timer.Stop()
 	for {
 		select {
@@ -89,7 +110,7 @@ func (tx *Transaction) watch() {
 				default:
 				}
 			}
-			timer.Reset(txIdleTimeout)
+			timer.Reset(tx.idleTimeout())
 		case <-timer.C:
 			tx.Close()
 			return

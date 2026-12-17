@@ -29,6 +29,12 @@ const (
 	// 见 sipPlayPush2）+ 余量：超过该窗口仍无应答的 INVITE 视为失败，streams 条目成为
 	// 僵尸，下一次 Play 清理后重拉。
 	playInviteWaitWindow = 25 * time.Second
+	// playbackInviteWaitWindow 回放/下载（T>=1）的 INVITE 等待窗口。
+	// 为什么比实时长：慢设备（NVR 被 RecordInfo/Catalog 占住）实测 44s 才回 200 OK，
+	// 见 sipPlayPush2 中 T>=1 的 SetIdleTimeout；窗口须略大于该放宽后的超时。
+	playbackInviteWaitWindow = 65 * time.Second
+	// playbackInviteIdleTimeout 回放/下载 INVITE 等待 200 OK 的事务空闲超时。
+	playbackInviteIdleTimeout = 60 * time.Second
 	// playMediaGraceWindow 设备应答 200 OK 后，给设备建立媒体连接（TCP 被动模式下
 	// 设备→平台拨号 + PS 流启动可能耗时数秒）留出时间；窗口内认为设备正在推流，
 	// 并发 Play 直接复用。窗口后 ZLM 仍未收到流（Stream 未置位）则按僵尸处理，允许重拉。
@@ -47,7 +53,13 @@ func playReusable(s *Streams, now time.Time) bool {
 		return age < playMediaGraceWindow || s.Stream
 	}
 	// 未应答：INVITE 仍在进行中（SIP 事务窗口内）
-	return age < playInviteWaitWindow
+	// 回放/下载放宽了事务等待窗口，僵尸判定同步放宽（否则并发 Play 会在 25s 时
+	// 把仍在等慢设备 200 OK 的回放流当成僵尸停掉重拉）。
+	window := playInviteWaitWindow
+	if s.T >= 1 {
+		window = playbackInviteWaitWindow
+	}
+	return age < window
 }
 
 type PlayInput struct {
@@ -197,9 +209,33 @@ func IsHistoricalStream(streamID string) bool {
 		strings.HasSuffix(streamID, downloadStreamSuffix)
 }
 
+// memoryChannel 从内存取通道；内存缺通道目录时（重启后 Catalog 未到/过期被丢，
+// 真机 10:10 实测 20 页 Catalog 晚 2.5 分钟到齐、全被 10s 窗口丢弃），用请求携带的
+// 数据库通道现场构造并缓存回设备内存，避免误报 channel not exist / 无法回放。
+func (g *GB28181API) memoryChannel(channelID string, fallback *ipc.Channel) (*Channel, bool) {
+	if ch, ok := g.svr.memoryStorer.GetChannel(fallback.DeviceID, channelID); ok {
+		return ch, true
+	}
+	dev, ok := g.svr.memoryStorer.Load(fallback.DeviceID)
+	if !ok || dev == nil {
+		return nil, false
+	}
+	ch := &Channel{ChannelID: channelID, device: dev}
+	domain := dev.region
+	if domain == "" {
+		cfg := g.sipConfig()
+		domain = cfg.GetDomain()
+	}
+	ch.init(domain)
+	dev.Channels.Store(channelID, ch)
+	slog.Warn("内存通道目录缺失，已用数据库通道现场补载",
+		"device_id", fallback.DeviceID, "channel_id", channelID)
+	return ch, true
+}
+
 // StopPlay 加锁的停止播放
 func (g *GB28181API) StopPlay(ctx context.Context, in *StopPlayInput) error {
-	ch, ok := g.svr.memoryStorer.GetChannel(in.Channel.DeviceID, in.Channel.ChannelID)
+	ch, ok := g.memoryChannel(in.Channel.ChannelID, in.Channel)
 	if !ok {
 		return ErrDeviceNotExist
 	}
@@ -224,7 +260,7 @@ func (g *GB28181API) StopPlay(ctx context.Context, in *StopPlayInput) error {
 // 也不清除通道"播放中"标记。供下载两级回退重试时清理上一条残留流：既要精准停掉目标流
 // （in.T 指定类型，避免 Play 的 T=nil 全量清理误伤实时预览），又不能把任务误标成 stopped。
 func (g *GB28181API) stopPlayStreamOnly(in *StopPlayInput) error {
-	ch, ok := g.svr.memoryStorer.GetChannel(in.Channel.DeviceID, in.Channel.ChannelID)
+	ch, ok := g.memoryChannel(in.Channel.ChannelID, in.Channel)
 	if !ok {
 		return ErrDeviceNotExist
 	}
@@ -237,6 +273,9 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	if in.T >= 1 && in.EndTime <= in.StartTime {
 		return ErrRecordRangeInvalid
 	}
+	if in.Channel == nil {
+		return ErrChannelNotExist
+	}
 	if in.T >= 1 {
 		// 回放/下载检索信令按设备串行（NVR 单应答），排队防并发丢响应
 		release, _, qerr := acquireDeviceOp(in.Channel.DeviceID)
@@ -247,7 +286,8 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	}
 	log := slog.With("deviceID", in.Channel.DeviceID, "channelID", in.Channel.ChannelID, "type", in.T)
 	log.Info("开始播放流程")
-	ch, ok := g.svr.memoryStorer.GetChannel(in.Channel.DeviceID, in.Channel.ChannelID)
+	// 内存通道目录缺项时用数据库通道补载（重启后 Catalog 慢/丢不再是硬失败）
+	ch, ok := g.memoryChannel(in.Channel.ChannelID, in.Channel)
 	if !ok {
 		log.Error("通道不存在")
 		wsnotify.IPCWarn("通道不存在，请等待设备注册或心跳后再试", in.Channel.DeviceID, in.Channel.ChannelID)
@@ -646,11 +686,18 @@ func (g *GB28181API) sipPlayPush2(ch *Channel, in *PlayInput, port int, stream *
 		slog.Error("INVITE 发送失败", "channelID", ch.ChannelID, "ssrc", ssrc, "err", err)
 		return err
 	}
-	// 回退到原始 INVITE 等待行为：sipResponse/GetResponse 单次发送、靠 SIP 事务 20s
+	// 回退到原始 INVITE 等待行为：sipResponse/GetResponse 单次发送、靠 SIP 事务
 	// idle timeout 兜底、不做应用层重传。此前引入的"1s 重传 + 10s 总预算"在部分 NVR
 	// （如 gbr6res）上适得其反——设备对重复 INVITE 不应答、或应答慢于 10s，导致
 	// context deadline exceeded、实时视频完全拉不起来。先恢复已知可用行为，重传策略
 	// 待拿到设备侧抓包后再稳妥评估。
+	//
+	// 仅回放/下载（T>=1）放宽事务空闲超时到 60s：真机实测三楼 NVR 被 RecordInfo 大
+	// XML 占住时 200 OK 要 44s 才回（10:17 那次），20s 默认超时直接判失败。实时（T=0）
+	// 保持 20s 不变，避免改动已验证的实时链路行为。
+	if in.T >= 1 {
+		tx.SetIdleTimeout(playbackInviteIdleTimeout)
+	}
 	resp, err := sipResponse(tx)
 	if err != nil {
 		slog.Error("INVITE 等待响应失败", "channelID", ch.ChannelID, "ssrc", ssrc, "err", err)

@@ -66,6 +66,11 @@ func (c *Collector[T]) Wait(key string) {
 }
 
 // Start 启动定时任务检查和保存数据
+// CollectorExpire 收集窗口：设备首包到达后多久仍接收后续分页。
+// 为什么 60s：原 10s 窗口在真机实测中被 NVR 慢响应击穿（重启后首次 Catalog 2.5 分钟后才回，
+// 全部分页被当作过期丢弃，内存通道表为空导致通道回放报 channel not exist）。
+const CollectorExpire = 60 * time.Second
+
 func (c *Collector[T]) Start(save func(string, []*T)) {
 	fn := func(k string, data []*T) {
 		save(k, data)
@@ -78,7 +83,7 @@ func (c *Collector[T]) Start(save func(string, []*T)) {
 		select {
 		case <-check.C:
 			for k, v := range c.data {
-				if time.Since(v.lastUpdateAt) > 10*time.Second {
+				if time.Since(v.lastUpdateAt) > CollectorExpire {
 					fn(k, v.data)
 					delete(c.data, k)
 					continue
