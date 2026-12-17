@@ -327,9 +327,9 @@ func TestRewriteM3U8WithToken(t *testing.T) {
 	got, _ := io.ReadAll(resp.Body)
 	gotStr := string(got)
 
-	// 标签行不应带 token
-	if strings.Contains("#EXT-X-MAP:URI=\"init.mp4\"?token=", gotStr) && !strings.Contains(gotStr, `#EXT-X-MAP:URI="init.mp4"?token=tok123`) {
-		// EXT-X-MAP 的 URI 属性是标签行，当前实现不处理（切片行才拼），此处仅校验切片行
+	// #80: fMP4 初始化段（EXT-X-MAP）必须有鉴权 token，否则 init.mp4 被 403
+	if !strings.Contains(gotStr, `#EXT-X-MAP:URI="init.mp4?token=tok123"`) {
+		t.Errorf("EXT-X-MAP 初始化段未拼 token:\n%s", gotStr)
 	}
 
 	// 切片行必须带 token
