@@ -320,7 +320,7 @@ func TestRewriteM3U8WithToken(t *testing.T) {
 		t.Fatal("应识别为 m3u8 响应")
 	}
 
-	if err := rewriteM3U8WithToken(resp, "tok123"); err != nil {
+	if err := rewriteM3U8WithToken(resp, "tok123", req.Host); err != nil {
 		t.Fatalf("重写失败: %v", err)
 	}
 
@@ -345,6 +345,40 @@ func TestRewriteM3U8WithToken(t *testing.T) {
 	}
 }
 
+// TestRewriteM3U8URI 验证 #80：URL 解析式改写——相对切片与同源绝对 URI 追加 token，
+// 外部地址不改写，已含参数/片段/重复 token 均保留。
+func TestRewriteM3U8URI(t *testing.T) {
+	cases := []struct {
+		name string
+		uri  string
+		host string
+		want string
+	}{
+		{name: "相对切片拼 token", uri: "seg1.mp4", host: "owl.example.com", want: "seg1.mp4?token=tok"},
+		{name: "相对切片已有参数保留", uri: "seg1.mp4?foo=1", host: "owl.example.com", want: "seg1.mp4?foo=1&token=tok"},
+		{name: "已含 token 不重复", uri: "seg1.mp4?token=old", host: "owl.example.com", want: "seg1.mp4?token=old"},
+		{name: "同源绝对地址改写", uri: "http://owl.example.com/proxy/sms/rtp/s/seg1.mp4", host: "owl.example.com", want: "http://owl.example.com/proxy/sms/rtp/s/seg1.mp4?token=tok"},
+		{name: "外部域名不动", uri: "https://cdn.example.net/seg1.mp4", host: "owl.example.com", want: "https://cdn.example.net/seg1.mp4"},
+		{name: "外部域名带参数不动", uri: "https://cdn.example.net/seg1.mp4?foo=1", host: "owl.example.com", want: "https://cdn.example.net/seg1.mp4?foo=1"},
+		{name: "片段保留", uri: "seg1.mp4#frag", host: "owl.example.com", want: "seg1.mp4?token=tok#frag"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := rewriteM3U8URI(c.uri, "tok", c.host); got != c.want {
+				t.Errorf("rewriteM3U8URI(%q) = %q, want %q", c.uri, got, c.want)
+			}
+		})
+	}
+	// 指令行 EXT-X-MAP 的 URI 也走同一解析逻辑
+	if got := rewriteM3U8URIDirective("#EXT-X-MAP:URI=\"init.mp4\"", "tok", "owl.example.com"); got != "#EXT-X-MAP:URI=\"init.mp4?token=tok\"" {
+		t.Errorf("EXT-X-MAP 改写 = %q", got)
+	}
+	// 外部 URI 的指令行不改
+	if got := rewriteM3U8URIDirective("#EXT-X-KEY:METHOD=NONE,URI=\"https://cdn.example.net/k\"", "tok", "owl.example.com"); got != "#EXT-X-KEY:METHOD=NONE,URI=\"https://cdn.example.net/k\"" {
+		t.Errorf("外部 URI 指令行被误改: %q", got)
+	}
+}
+
 // TestRewriteM3U8WithToken_EmptyToken 空 token 时不改写
 func TestRewriteM3U8WithToken_EmptyToken(t *testing.T) {
 	m3u8Body := "#EXTM3U\nseg.m4s\n"
@@ -352,7 +386,7 @@ func TestRewriteM3U8WithToken_EmptyToken(t *testing.T) {
 		Header: http.Header{"Content-Type": []string{"application/vnd.apple.mpegurl"}},
 		Body:   io.NopCloser(strings.NewReader(m3u8Body)),
 	}
-	if err := rewriteM3U8WithToken(resp, ""); err != nil {
+	if err := rewriteM3U8WithToken(resp, "", ""); err != nil {
 		t.Fatalf("空 token 不应报错: %v", err)
 	}
 	got, _ := io.ReadAll(resp.Body)

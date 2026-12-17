@@ -76,23 +76,27 @@ func AuthMiddleware(jwtSecret string, apiSecret string, authURL string, defaultA
 		}
 		// JWT 解析失败，继续尝试 authURL
 
-		// 3. 平台 API 令牌（独立于登录 JWT；scopes 操作类别控权；累计调用量与最后使用）
-		if scopes, ok := lookupAPIToken(tokenStr); ok {
-			if !tokenScopeAllowed(c, scopes) {
-				c.JSON(http.StatusForbidden, gin.H{
-					"code": 403,
-					"msg":  "insufficient token scope: requires " + classOf(c.Request.Method, c.Request.URL.Path),
-				})
-				c.Abort()
+		// 3. 平台 API 令牌（集成凭证）：仅接受 Authorization 请求头携带（集成接口约定），
+		// 不接受 ?token= 查询参数——查询参数通道仅供浏览器登录 JWT / APISecret 直链使用。
+		// 令牌按 scopes 操作类别控权，默认不等同管理员（is_admin=false，不可管理令牌/升级）。
+		if c.Request.Header.Get("Authorization") != "" {
+			if scopes, ok := lookupAPIToken(tokenStr); ok {
+				if !tokenScopeAllowed(c, scopes) {
+					c.JSON(http.StatusForbidden, gin.H{
+						"code": 403,
+						"msg":  "insufficient token scope: requires " + classOf(c.Request.Method, c.Request.URL.Path),
+					})
+					c.Abort()
+					return
+				}
+				c.Set(web.KeyTokenString, auth)
+				c.Set("username", "api-token")
+				c.Set("role", "integration")
+				c.Set("is_admin", false)
+				c.Set("auth_type", "api_token")
+				c.Next()
 				return
 			}
-			c.Set(web.KeyTokenString, auth)
-			c.Set("username", defaultAdmin)
-			c.Set("role", "admin")
-			c.Set("is_admin", true)
-			c.Set("auth_type", "api_token")
-			c.Next()
-			return
 		}
 
 		// 无有效 token，检查是否配置了 authURL

@@ -112,7 +112,16 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 
 	auth := uc.UserAPI.requireInitialized(AuthMiddleware(uc.Conf.Server.HTTP.JwtSecret, uc.Conf.Server.HTTP.APISecret, uc.Conf.Server.HTTP.AuthURL, uc.Conf.Server.Username))
 	setAPITokenDB(uc.DB)
-	atGroup := r.Group("/api_tokens", auth)
+	// 令牌管理只允许已登录管理员会话（JWT 登录 / APISecret），集成令牌不可自管理
+	adminSession := func(c *gin.Context) {
+		if c.GetString("auth_type") == "api_token" {
+			c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "令牌管理仅限管理员登录会话"})
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+	atGroup := r.Group("/api_tokens", auth, adminSession)
 	atGroup.GET("", uc.listAPITokensGin)
 	atGroup.POST("", uc.createAPITokenGin)
 	atGroup.POST("/:id/revoke", uc.revokeAPITokenGin)
@@ -236,7 +245,7 @@ func (uc *Usecase) proxySMS(c *gin.Context) {
 		// P2：m3u8 响应重写，给切片 URL 拼上 token，使切片请求也受 playToken 约束
 		// 为什么: 原实现豁免 .mp4/.m4s/.ts 后缀，导致 HLS 切片无鉴权永久可拉，token 过期机制失效
 		if isM3U8Response(r) {
-			return rewriteM3U8WithToken(r, c.Query("token"))
+			return rewriteM3U8WithToken(r, c.Query("token"), c.GetHeader("Host"))
 		}
 		return nil
 	}
@@ -348,7 +357,7 @@ func isM3U8Response(r *http.Response) bool {
 // rewriteM3U8WithToken 改写 m3u8 body，给每个切片 URL 拼上 token
 // m3u8 中以 # 开头的是标签行，其余为切片相对路径；播放器基于 m3u8 URL 解析相对路径时会丢弃原 query，
 // 故必须把 token 写进每行切片 URL，否则切片请求无法通过 verifyPlayToken
-func rewriteM3U8WithToken(r *http.Response, token string) error {
+func rewriteM3U8WithToken(r *http.Response, token string, requestHost string) error {
 	if token == "" {
 		return nil
 	}
@@ -371,15 +380,11 @@ func rewriteM3U8WithToken(r *http.Response, token string) error {
 			if !strings.Contains(trimmed, "URI=\"") {
 				continue
 			}
-			lines[i] = rewriteM3U8URIDirective(trimmed, token)
+			lines[i] = rewriteM3U8URIDirective(trimmed, token, requestHost)
 			continue
 		}
-		// 切片行：拼 token（已含 query 时用 & 连接）
-		sep := "?"
-		if strings.Contains(trimmed, "?") {
-			sep = "&"
-		}
-		lines[i] = trimmed + sep + "token=" + token
+		// 切片行：URL 解析后仅改写本平台资源（相对/本平台同源），保留原有参数与片段
+		lines[i] = rewriteM3U8URI(trimmed, token, requestHost)
 	}
 	newBody := strings.Join(lines, "\n")
 
@@ -389,9 +394,38 @@ func rewriteM3U8WithToken(r *http.Response, token string) error {
 	return nil
 }
 
-// rewriteM3U8URIDirective 给指令行中 URI="..." 的值拼上 token（保持引号结构不变）。
-// 已含 token 的 URI 不重复拼接。
-func rewriteM3U8URIDirective(line string, token string) string {
+// rewriteM3U8URI 给单个 m3u8 URI 追加 token（URL 解析方式）：
+//   - 相对路径（本平台切片/init 段）→ 解析为 path，追加 token 查询参数，保留原有参数与 #片段；
+//   - 绝对地址 → 仅本平台同源（scheme 与 host 匹配请求/未给基准时按相对解析）才改写；
+//     外部地址（其他域名/协议）原样返回，不为外部资源附加本平台凭证；
+//   - 已含 token 参数不重复追加。
+func rewriteM3U8URI(uri string, token string, requestHost string) string {
+	if token == "" || uri == "" {
+		return uri
+	}
+	u, err := url.Parse(uri)
+	if err != nil {
+		return uri
+	}
+	// 绝对地址：仅本平台同源（Host 与当前请求 Host 一致）才改写；
+	// 外部域名/其他协议地址原样返回，不为外部资源附加本平台凭证。
+	if u.IsAbs() && u.Host != "" {
+		if requestHost == "" || !strings.EqualFold(u.Host, requestHost) {
+			return uri
+		}
+	}
+	q := u.Query()
+	if q.Get("token") != "" {
+		return uri // 已含 token，不重复追加
+	}
+	q.Set("token", token)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// rewriteM3U8URIDirective 给指令行中 URI="..." 的值追加 token（URL 解析方式，
+// 保持引号结构不变；保留 URI 原有参数、片段与重复鉴权参数判断）。
+func rewriteM3U8URIDirective(line string, token string, requestHost string) string {
 	idx := strings.Index(line, "URI=\"")
 	if idx < 0 {
 		return line
@@ -402,14 +436,11 @@ func rewriteM3U8URIDirective(line string, token string) string {
 		return line
 	}
 	uri := line[start : start+end]
-	if strings.Contains(uri, "token=") {
+	newURI := rewriteM3U8URI(uri, token, requestHost)
+	if newURI == uri {
 		return line
 	}
-	sep := "?"
-	if strings.Contains(uri, "?") {
-		sep = "&"
-	}
-	return line[:start] + uri + sep + "token=" + token + line[start+end:]
+	return line[:start] + newURI + line[start+end:]
 }
 
 // compareVersion 比较两个版本号
