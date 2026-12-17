@@ -39,8 +39,8 @@ func (m *memStorer) Store(deviceID string, value *Device) { m.devs[deviceID] = v
 // TestMemoryChannelFallback 重启后内存通道目录缺失（Catalog 未到/过期被丢）时，
 // 必须用请求携带的数据库通道现场补载，而不是直接 channel not exist。
 func TestMemoryChannelFallback(t *testing.T) {
-	const devID, chID = "32010200001200000001", "32010200001200000104"
-	dev := &Device{region: "3201020000"}
+	const devID, chID = "34020000001320000001", "34020000001320000002"
+	dev := &Device{region: "3402000000"}
 	st := &memStorer{devs: map[string]*Device{devID: dev}}
 	api := &GB28181API{svr: &Server{memoryStorer: st}}
 
