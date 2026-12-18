@@ -15,7 +15,7 @@ function mountPTZ() {
       },
     );
     const data = await res.json().catch(() => null);
-    if (!res.ok || !data || (data.code && data.code !== 0))
+    if (!res.ok || !data)
       throw Error(
         data?.msg ||
           data?.message ||

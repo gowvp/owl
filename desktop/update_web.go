@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/gowvp/owl/internal/webui"
 )
 
 //go:embed frontend/web-update.js
@@ -23,6 +25,7 @@ func WebUpdateHandler(assets string, next http.Handler) http.Handler {
 	if err != nil {
 		return next
 	}
+	original = webui.WithSettings(original)
 	script := []byte("<script defer src=\"" + scriptPath + "\"></script>")
 	html := bytes.Replace(original, []byte("</body>"), append(script, []byte("</body>")...), 1)
 	if bytes.Equal(original, html) {

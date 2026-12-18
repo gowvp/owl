@@ -61,6 +61,9 @@ func RegisterEvent(g gin.IRouter, api EventAPI, handler ...gin.HandlerFunc) {
 
 // listEvents 分页查询事件列表
 func (a EventAPI) listEvents(c *gin.Context, in *event.ListEventInput) (any, error) {
+	if err := bindRange(c, &in.StartAt, &in.EndAt, false); err != nil {
+		return nil, err
+	}
 	ctx := web.WithContext(c.Request)
 	items, total, err := a.eventCore.ListEvents(ctx, in)
 	return gin.H{"items": items, "total": total}, err

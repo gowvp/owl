@@ -35,6 +35,7 @@ func (b *Bootstrap) Update(change func(*Bootstrap) error) error {
 	}
 	// Publish only editable sections; running services keep pointers into Bootstrap.
 	b.Server.Username, b.Server.Password = next.Server.Username, next.Server.Password
+	b.DevicePush = next.DevicePush
 	if b.Sip != next.Sip {
 		b.Sip = next.Sip
 	}

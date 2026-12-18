@@ -10,7 +10,8 @@ import (
 // ListEventInput 分页查询参数
 type ListEventInput struct {
 	web.PagerFilter
-	web.DateFilter
+	StartAt  orm.Time  `form:"-"`
+	EndAt    orm.Time  `form:"-"`
 	DID      string    `form:"did"`   // 设备 ID
 	CID      string    `form:"cid"`   // 通道 ID
 	Label    string    `form:"label"` // 检测标签

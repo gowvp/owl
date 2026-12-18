@@ -1,0 +1,76 @@
+openapi: 3.1.0
+info:
+  title: 令牌管理
+  version: 1.6.0
+  description: 2026-12-16 更新。成功直接返回实体，失败使用 HTTP 状态码、reason、msg 和可选 trace_id。
+paths:
+  /api_tokens:
+    get:
+      tags:
+      - admin/令牌管理
+      summary: 令牌列表
+      responses:
+        '200':
+          description: 返回 items 和 total，仅返回令牌掩码
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+    post:
+      tags:
+      - admin/令牌管理
+      summary: 创建令牌
+      responses:
+        '200':
+          description: 直接返回 id、name、token，明文仅返回一次
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                scopes:
+                  type: array
+                  items:
+                    type: string
+                  enum:
+                  - read
+                  - write
+                  - delete
+                  - action
+                  description: 操作类别，默认 read；留空令牌仍兼容全量访问
+  /api_tokens/{id}/revoke:
+    post:
+      tags:
+      - admin/令牌管理
+      summary: 作废令牌
+      responses:
+        '200':
+          description: 直接返回 id
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+  /api_tokens/{id}:
+    delete:
+      tags:
+      - admin/令牌管理
+      summary: 删除已作废令牌
+      responses:
+        '200':
+          description: 直接返回 id，未作废返回 409
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string

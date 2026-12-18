@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gowvp/owl/internal/core/event"
 	"github.com/ixugo/goddd/pkg/orm"
+	"github.com/ixugo/goddd/pkg/reason"
 	"github.com/ixugo/goddd/pkg/system"
 	"github.com/ixugo/goddd/pkg/web"
 )
@@ -29,7 +30,7 @@ func (w WebHookAPI) onWebhookEvents(c *gin.Context) {
 
 	secret := w.resolveSecret(c)
 	if !w.validateSecret(secret) {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": 1, "msg": "unauthorized"})
+		web.Fail(c, reason.ErrUnauthorized)
 		return
 	}
 
@@ -40,7 +41,7 @@ func (w WebHookAPI) onWebhookEvents(c *gin.Context) {
 
 	var in webhookForwardInput
 	if err := c.ShouldBindJSON(&in); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": err.Error()})
+		web.Fail(c, reason.ErrBadRequest.WithMsg("事件格式错误"))
 		return
 	}
 
@@ -70,11 +71,11 @@ func (w WebHookAPI) onWebhookEvents(c *gin.Context) {
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "webhook forward event save failed", "err", err)
-		c.JSON(http.StatusOK, gin.H{"code": 1, "msg": err.Error()})
+		web.Fail(c, reason.ErrDB.WithHTTPStatus(http.StatusInternalServerError).WithMsg("事件保存失败"))
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "ok"})
+	web.Success(c, web.ResponseMsg{Msg: "ok"})
 }
 
 // resolveSecret 从请求中提取 secret：优先 Secret header，其次 query 参数 ?secret=
@@ -97,7 +98,7 @@ func (w WebHookAPI) handleAIEvents(c *gin.Context) {
 
 	var in AIDetectionInput
 	if err := c.ShouldBindJSON(&in); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": err.Error()})
+		web.Fail(c, reason.ErrBadRequest.WithMsg("事件格式错误"))
 		return
 	}
 
@@ -138,7 +139,7 @@ func (w WebHookAPI) handleAIEvents(c *gin.Context) {
 		}
 	}
 
-	c.JSON(http.StatusOK, newDefaultOutputOK())
+	web.Success(c, newAIWebhookOutputOK())
 }
 
 // webhookForwardInput 接收来自其他 gowvp 实例的告警事件 payload

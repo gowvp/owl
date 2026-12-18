@@ -5,9 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,7 +26,6 @@ import (
 	"github.com/gowvp/owl/pkg/gbs"
 	"github.com/gowvp/owl/pkg/zlm"
 	"github.com/ixugo/goddd/pkg/hook"
-	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
 	"github.com/ixugo/goddd/pkg/web"
 )
@@ -134,40 +133,9 @@ type ptzControlWithIDInput struct {
 	ptzControlInput
 }
 
-// queryRecordsWithIDInput 设备录像目录查询的请求参数（通道 ID + 时间范围 + 录像类型）
-type queryRecordsWithIDInput struct {
-	ID    string `uri:"id" binding:"required"`
-	Start int64  `json:"start" binding:"required"` // 起始时间，Unix 秒
-	End   int64  `json:"end" binding:"required"`   // 结束时间，Unix 秒
-	Type  string `json:"type"`                     // time=定时录像 event=事件录像，默认 time
-}
-
-// playbackWithIDInput 设备录像回放的请求参数（通道 ID + 回放时段）
-type playbackWithIDInput struct {
-	ID        string `uri:"id" binding:"required"`
-	StartTime int64  `json:"start_time" binding:"required"` // 回放起始时间，Unix 秒
-	EndTime   int64  `json:"end_time" binding:"required"`   // 回放结束时间，Unix 秒
-}
-
-// downloadWithIDInput 设备录像下载的请求参数（通道 ID + 录像时段）
-type downloadWithIDInput struct {
-	ID        string `uri:"id" binding:"required"`
-	StartTime int64  `json:"start_time" binding:"required"` // 录像起始时间，Unix 秒
-	EndTime   int64  `json:"end_time" binding:"required"`   // 录像结束时间，Unix 秒
-}
-
 func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 	// GB28181 协议特有的回调接口
-	g.Any("/gb28181/snapshot", func(c *gin.Context) {
-		b, err := io.ReadAll(c.Request.Body)
-		if err != nil {
-			panic(err)
-		}
-		if err := os.WriteFile(orm.GenerateRandomString(10)+".jpg", b, 0o644); err != nil {
-			slog.ErrorContext(c.Request.Context(), "write cover", "err", err)
-		}
-		c.JSON(200, gin.H{"msg": "ok"})
-	})
+	g.Group("/gb28181", handler...).POST("/snapshot", uploadSnapshot)
 
 	// 统一的设备管理 API（支持所有协议）
 	{
@@ -346,7 +314,11 @@ func (a IPCAPI) recordsProgress(c *gin.Context, in *recordsProgressInput) (any, 
 	return p, nil
 }
 
-func (a IPCAPI) queryRecords(c *gin.Context, in *queryRecordsWithIDInput) (any, error) {
+
+func (a IPCAPI) queryRecords(c *gin.Context, in *deviceRangeInput) (any, error) {
+	if err := in.validate(); err != nil {
+		return nil, err
+	}
 	ch, err := a.ipc.GetChannel(c.Request.Context(), in.ID)
 	if err != nil {
 		return nil, err
@@ -364,7 +336,7 @@ func (a IPCAPI) queryRecords(c *gin.Context, in *queryRecordsWithIDInput) (any, 
 	if a.uc.SipServer == nil {
 		return nil, reason.ErrUsedLogic.WithMsg("GB28181 服务未启用")
 	}
-	records, err := a.uc.SipServer.QueryRecordInfo(ch.ID, ch.DeviceID, targetID, in.Start, in.End, in.Type)
+	records, err := a.uc.SipServer.QueryRecordInfo(ch.ID, ch.DeviceID, targetID, in.StartAt.Unix(), in.EndAt.Unix(), in.Type)
 	if err != nil {
 		return nil, err
 	}
@@ -375,13 +347,13 @@ func (a IPCAPI) queryRecords(c *gin.Context, in *queryRecordsWithIDInput) (any, 
 // 与实时播放的懒触发不同（实时播放由 ZLM stream-not-found 钩子 → OnStreamNotFound 触发，
 // 不携带时间参数），回放必须带时段，因此这里立即发出 INVITE；
 // 停止回放复用 POST /channels/:id/stop（同一 streams key，BYE 逻辑通用）。
-func (a IPCAPI) playback(c *gin.Context, in *playbackWithIDInput) (*playOutput, error) {
+func (a IPCAPI) playback(c *gin.Context, in *deviceRangeInput) (*playOutput, error) {
+	if err := in.validate(); err != nil {
+		return nil, err
+	}
 	channelID := in.ID
 	if !bz.IsGB28181(channelID) {
 		return nil, reason.ErrUsedLogic.WithMsg("回放仅支持 GB28181 通道")
-	}
-	if in.EndTime <= in.StartTime {
-		return nil, reason.ErrUsedLogic.WithMsg("回放结束时间必须大于起始时间")
 	}
 	// 防止错误的配置，无法收到流
 	if a.uc.Conf.MediaSnapshot().SDPIP == "127.0.0.1" {
@@ -411,8 +383,8 @@ func (a IPCAPI) playback(c *gin.Context, in *playbackWithIDInput) (*playOutput, 
 		SMS:        svr,
 		StreamMode: dev.StreamMode,
 		T:          1,
-		StartTime:  in.StartTime,
-		EndTime:    in.EndTime,
+		StartTime:  in.StartAt.Unix(),
+		EndTime:    in.EndAt.Unix(),
 	}); err != nil {
 		return nil, err
 	}
@@ -458,13 +430,13 @@ func (a IPCAPI) playback(c *gin.Context, in *playbackWithIDInput) (*playOutput, 
 // 设备收到 Download INVITE 后尽速推送录像文件，ZLM 录制为 mp4 存至录制目录/download；
 // 设备 BYE 结束后任务标记 completed；停止复用 POST /channels/:id/stop；
 // 任务状态查询 GET /channels/:id/download。
-func (a IPCAPI) download(c *gin.Context, in *downloadWithIDInput) (any, error) {
+func (a IPCAPI) download(c *gin.Context, in *deviceRangeInput) (any, error) {
+	if err := in.validate(); err != nil {
+		return nil, err
+	}
 	channelID := in.ID
 	if !bz.IsGB28181(channelID) {
 		return nil, reason.ErrUsedLogic.WithMsg("下载仅支持 GB28181 通道")
-	}
-	if in.EndTime <= in.StartTime {
-		return nil, reason.ErrUsedLogic.WithMsg("录像结束时间必须大于起始时间")
 	}
 	// 防止错误的配置，无法收到流
 	if a.uc.Conf.MediaSnapshot().SDPIP == "127.0.0.1" {
@@ -492,8 +464,8 @@ func (a IPCAPI) download(c *gin.Context, in *downloadWithIDInput) (any, error) {
 		Channel:    ch,
 		SMS:        svr,
 		StreamMode: dev.StreamMode,
-		StartTime:  in.StartTime,
-		EndTime:    in.EndTime,
+		StartTime:  in.StartAt.Unix(),
+		EndTime:    in.EndAt.Unix(),
 	}); err != nil {
 		return nil, err
 	}
@@ -548,10 +520,10 @@ func (a IPCAPI) serveDownloadFile(c *gin.Context) {
 	abs, err := a.uc.SipServer.ResolveDownloadFile(gbs.PlayStreamID(channelID, 2), name)
 	if err != nil {
 		if errors.Is(err, gbs.ErrDownloadFileInvalid) {
-			c.JSON(http.StatusBadRequest, gin.H{"msg": "文件名非法"})
+			web.Fail(c, reason.ErrBadRequest.WithHTTPStatus(http.StatusBadRequest).WithMsg("文件名非法"))
 			return
 		}
-		c.JSON(http.StatusNotFound, gin.H{"msg": "文件不存在"})
+		web.Fail(c, reason.ErrNotFound.WithHTTPStatus(http.StatusNotFound).WithMsg("文件不存在"))
 		return
 	}
 	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
@@ -1005,6 +977,10 @@ type refreshSnapshotInput struct {
 	URL string `json:"url"`
 }
 
+func snapshotLink(prefix, channelID, token string) string {
+	return fmt.Sprintf("%s/channels/%s/snapshot?token=%s", prefix, url.PathEscape(channelID), url.QueryEscape(token))
+}
+
 func (a IPCAPI) refreshSnapshot(c *gin.Context, in *refreshSnapshotWithIDInput) (any, error) {
 	channelID := in.ID
 
@@ -1021,7 +997,7 @@ func (a IPCAPI) refreshSnapshot(c *gin.Context, in *refreshSnapshotWithIDInput) 
 	fileInfo, err := os.Stat(path)
 	if err == nil {
 		if fileInfo.ModTime().Unix() > time.Now().Unix()-in.WithinSeconds {
-			return gin.H{"link": fmt.Sprintf("%s/channels/%s/snapshot?token=%s", prefix, channelID, token)}, nil
+			return gin.H{"link": snapshotLink(prefix, channelID, token)}, nil
 		}
 	}
 
@@ -1048,7 +1024,7 @@ func (a IPCAPI) refreshSnapshot(c *gin.Context, in *refreshSnapshotWithIDInput) 
 		}
 	}
 
-	return gin.H{"link": fmt.Sprintf("%s/channels/%s/snapshot?token=%s", prefix, channelID, token)}, nil
+	return gin.H{"link": snapshotLink(prefix, channelID, token)}, nil
 }
 
 func (a IPCAPI) addZone(c *gin.Context, in *addZoneWithIDInput) (gin.H, error) {

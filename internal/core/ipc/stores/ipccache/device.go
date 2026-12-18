@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/gowvp/owl/internal/core/ipc"
+	"github.com/gowvp/owl/internal/notify"
 	"github.com/gowvp/owl/pkg/gbs"
 	"github.com/ixugo/goddd/pkg/orm"
 )
@@ -40,6 +41,9 @@ func (d *DeviceCache) Create(ctx context.Context, dev *ipc.Device) error {
 	if d.inTx {
 		return nil
 	}
+	if dev.IsOnvif() && dev.IsOnline {
+		notify.DeviceStatus(dev.DeviceID, dev.GetName(), true)
+	}
 	d.cache.devices.LoadOrStore(dev.GetGB28181DeviceID(), gbs.NewDevice(nil, dev))
 	return nil
 }
@@ -58,6 +62,9 @@ func (d *DeviceCache) Delete(ctx context.Context, dev *ipc.Device) error {
 // Update implements ipc.DeviceStorer.
 // 事务副本内仅失效内存条目，不写运行时状态，回滚不残留脏数据
 func (d *DeviceCache) Update(ctx context.Context, dev *ipc.Device, changeFn func(*ipc.Device) error) error {
+	if !d.inTx && dev.IsOnvif() {
+		return updateStatus(ctx, d.store, dev, changeFn)
+	}
 	if err := d.store.Update(ctx, dev, changeFn); err != nil {
 		return err
 	}

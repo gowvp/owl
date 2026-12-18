@@ -1,0 +1,73 @@
+openapi: 3.1.0
+info:
+  title: 设备状态推送
+  version: 1.6.0
+  description: 2026-12-16 更新。成功直接返回实体，失败使用 HTTP 状态码、reason、msg 和可选 trace_id。
+paths:
+  /configs/device-push:
+    get:
+      tags:
+      - admin/设备状态推送
+      summary: 读取推送配置
+      responses:
+        '200':
+          description: 地址与密钥已脱敏
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+    put:
+      tags:
+      - admin/设备状态推送
+      summary: 保存推送配置
+      responses:
+        '200':
+          description: 成功
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                online:
+                  type: boolean
+                offline:
+                  type: boolean
+                wecom:
+                  type: object
+                  properties:
+                    url:
+                      type: string
+                    secret:
+                      type: string
+                dingtalk:
+                  type: object
+                  properties:
+                    url:
+                      type: string
+                    secret:
+                      type: string
+                feishu:
+                  type: object
+                  properties:
+                    url:
+                      type: string
+                    secret:
+                      type: string
+  /configs/device-push/test/{platform}:
+    post:
+      tags:
+      - admin/设备状态推送
+      summary: 测试已保存的机器人
+      responses:
+        '200':
+          description: 成功
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      parameters:
+      - name: platform
+        in: path
+        required: true
+        schema:
+          type: string
