@@ -121,23 +121,40 @@ func TestAlarmPolicyStoreReadsMetadata(t *testing.T) {
 	}
 }
 
-// 未配置策略时回落默认（不报错）
+// 未配置策略时回落默认（不报错）；默认不启用历史告警清理
 func TestAlarmPolicyStoreDefault(t *testing.T) {
 	db := alarmTestDB(t)
 	s := newAlarmPolicyStore(db, time.Minute)
-	if p := s.Get(); !p.Enabled || p.RetainDays != 30 {
-		t.Fatalf("未配置应回落默认策略，实际 %+v", p)
+	p := s.Get()
+	if !p.Enabled || p.RetentionEnabled || p.RetainDays != 30 {
+		t.Fatalf("未配置应回落默认策略（清理关闭），实际 %+v", p)
+	}
+	if _, enabled := p.ShouldCleanup(); enabled {
+		t.Fatal("默认不得启用清理")
 	}
 }
 
-// 队列满时 enqueue 返回 false；正常时按序消费
+// 队列满时 enqueue 返回错误（调用方回送 ERROR 让设备重发）
 func TestAlarmPersistQueueFull(t *testing.T) {
-	q := &alarmPersistQueue{ch: make(chan *gbs.AlarmEvent, 1)}
-	if !q.enqueue(&gbs.AlarmEvent{DeviceID: "d1"}) {
-		t.Fatal("队列未满应入队成功")
+	db := alarmTestDB(t)
+	core := gbalarm.NewCore(gbalarmdb.NewDB(db))
+	q := &alarmPersistQueue{
+		ch:   make(chan alarmPersistItem, 1),
+		core: core, db: db,
+		notifier: newAlarmNotifier(func() gbalarm.NotifyPolicy { return gbalarm.DefaultNotifyPolicy() }, func(string, string, string) {}),
+		done:     make(chan struct{}),
 	}
-	if q.enqueue(&gbs.AlarmEvent{DeviceID: "d2"}) {
-		t.Fatal("队列满应返回 false（回送 ERROR 让设备重发）")
+	// 未启动 worker：第一项进入缓冲，第二项满
+	q.mu.RLock()
+	select {
+	case q.ch <- alarmPersistItem{ev: &gbs.AlarmEvent{DeviceID: "d1"}, ack: make(chan error, 1)}:
+	default:
+		q.mu.RUnlock()
+		t.Fatal("测试前提错误：缓冲应能容纳第一项")
+	}
+	q.mu.RUnlock()
+	if err := q.enqueue(&gbs.AlarmEvent{DeviceID: "d2"}); err == nil {
+		t.Fatal("队列满应返回错误（回送 ERROR 让设备重发）")
 	}
 }
 
@@ -179,9 +196,12 @@ func TestAlarmPersistQueueProcess(t *testing.T) {
 		func() gbalarm.NotifyPolicy { return gbalarm.DefaultNotifyPolicy() },
 		func(msg, deviceID, name string) { sent = append(sent, msg) },
 	)
-	q := &alarmPersistQueue{ch: make(chan *gbs.AlarmEvent, 4), core: core, db: db, notifier: n}
+	q := newAlarmPersistQueue(core, db, n, 8)
+	defer q.Close()
 	ev := &gbs.AlarmEvent{DeviceID: "34020000001320000005", AlarmPriority: "4", AlarmMethod: "5", AlarmTime: "2026-12-17T15:09:48", AlarmType: "2", AlarmTypeParam: "Motion", AlarmDescription: "Local Channel05 Motion"}
-	q.process(ev)
+	if err := q.process(ev); err != nil {
+		t.Fatalf("写库应成功: %v", err)
+	}
 	var count int64
 	db.Model(&gbalarm.GBAlarm{}).Count(&count)
 	if count != 1 {
@@ -191,7 +211,9 @@ func TestAlarmPersistQueueProcess(t *testing.T) {
 		t.Fatalf("应发出 1 条含类型的通知，实际 %v", sent)
 	}
 	// 同一窗口内第二条应被合并（不新增通知）
-	q.process(ev)
+	if err := q.process(ev); err != nil {
+		t.Fatal(err)
+	}
 	if len(sent) != 1 {
 		t.Fatalf("窗口内第二条应合并，实际 %d 条通知", len(sent))
 	}

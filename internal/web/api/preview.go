@@ -37,7 +37,12 @@ type previewHTTPHandler struct {
 	preview *previewManager
 }
 
-func (h *previewHTTPHandler) Close() { h.preview.close() }
+func (h *previewHTTPHandler) Close() {
+	// 停机顺序：先排空报警入库队列（已接收未写库的告警必须在进程退出前落库），
+	// 再回收预览子进程。
+	closeAlarmPersistQueueForShutdown()
+	h.preview.close()
+}
 
 // key 在任务存续期间固定；生命周期状态和 err 由 previewManager.mu 保护。
 type previewJob struct {

@@ -31,25 +31,22 @@ func NewGBAlarmCore(db *gorm.DB, bc *conf.Bootstrap) gbalarm.Core {
 	store := gbalarmdb.NewDB(db).AutoMigrate(true)
 	core := gbalarm.NewCore(store)
 
-	// 报警通知策略存在 metadatas.gb_alarm_notify，默认全部通知、同类 10 秒合并、保留 30 天；
+	// 报警通知策略存在 metadatas.gb_alarm_notify，默认全部通知、同类 10 秒合并、
+	// 历史告警清理默认关闭（需管理员显式开启）；
 	// 短 TTL 缓存（10 秒）避免每条报警都查库，前端保存后最多 10 秒生效。
 	policyStore := newAlarmPolicyStore(db, 10*time.Second)
 	notifier := newAlarmNotifier(policyStore.Get, notify.IPCInfo)
 
-	// 异步入库：SIP 回调只入队，写库与通知在后台完成，避免 DB 抖动拖慢设备 MESSAGE 应答；
-	// 队列满时返回错误（设备会收到 Result=ERROR 并重发），防止静默丢事件。
-	queue := &alarmPersistQueue{
-		ch:       make(chan *gbs.AlarmEvent, alarmQueueSize),
-		core:     core,
-		db:       db,
-		notifier: notifier,
-	}
-	queue.start()
+	// 异步入库队列：按设备上报顺序串行写库，但 SIP 回调会等待「本条已写入数据库」的确认，
+	// 返回 nil 仅当数据库提交成功；写库失败/队列满/确认超时都返回错误，
+	// SIP 层据此回送 Result=ERROR，设备按 9.4 重发，不会静默丢告警。
+	queue := newAlarmPersistQueue(core, db, notifier, alarmQueueSize)
+	setAlarmPersistQueueForShutdown(queue)
 	startAlarmCleanup(core, policyStore)
 
 	gbs.SetAlarmFunc(func(ev *gbs.AlarmEvent) error {
-		if !queue.enqueue(ev) {
-			return fmt.Errorf("报警入库队列已满")
+		if err := queue.enqueue(ev); err != nil {
+			return fmt.Errorf("报警事件未保存: %w", err)
 		}
 		return nil
 	})

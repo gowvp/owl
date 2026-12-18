@@ -6,18 +6,46 @@ import (
 )
 
 func TestParseNotifyPolicyDefaults(t *testing.T) {
+	// 默认不自动清理：retention_enabled=false，老实例升级不会删除历史告警
 	p := ParseNotifyPolicy("")
-	if !p.Enabled || p.DedupeSeconds != 10 || p.RetainDays != 30 {
-		t.Fatalf("空策略应回落默认值: %+v", p)
+	if !p.Enabled || p.DedupeSeconds != 10 || p.RetentionEnabled || p.RetainDays != 30 {
+		t.Fatalf("空策略应回落默认值(清理关闭): %+v", p)
 	}
-	// 只覆盖部分字段，其余沿用默认
+	if DefaultNotifyPolicy().RetentionEnabled {
+		t.Fatal("DefaultNotifyPolicy 默认必须关闭自动清理")
+	}
+	if _, enabled := DefaultNotifyPolicy().ShouldCleanup(); enabled {
+		t.Fatal("默认策略不应启用清理")
+	}
+	// 只覆盖部分字段，其余沿用默认（清理仍为关闭）
 	p2 := ParseNotifyPolicy(`{"enabled":false,"priorities":["1","2"],"dedupe_seconds":5,"muted_types":["5_2"]}`)
-	if p2.Enabled || len(p2.Priorities) != 2 || p2.DedupeSeconds != 5 || p2.RetainDays != 30 {
+	if p2.Enabled || len(p2.Priorities) != 2 || p2.DedupeSeconds != 5 || p2.RetentionEnabled {
 		t.Fatalf("部分字段合并错误: %+v", p2)
+	}
+	// 只写 retain_days（旧前端/手工写入）不得隐式开启清理
+	pOld := ParseNotifyPolicy(`{"retain_days":7}`)
+	if pOld.RetainDays != 7 || pOld.RetentionEnabled {
+		t.Fatalf("retain_days 单独出现不应启用清理: %+v", pOld)
+	}
+	if _, enabled := pOld.ShouldCleanup(); enabled {
+		t.Fatal("旧配置只有 retain_days 时不得启用清理")
+	}
+	// 管理员显式开启
+	p4 := ParseNotifyPolicy(`{"retention_enabled":true,"retain_days":30}`)
+	if !p4.RetentionEnabled || p4.RetainDays != 30 {
+		t.Fatalf("显式开启清理应生效: %+v", p4)
+	}
+	if d, enabled := p4.ShouldCleanup(); !enabled || d != 30 {
+		t.Fatalf("启用后清理天数应为 30，实际 %d/%v", d, enabled)
+	}
+	// 开启但天数 <=0 不清理
+	p5 := ParseNotifyPolicy(`{"retention_enabled":true,"retain_days":0}`)
+	if _, enabled := p5.ShouldCleanup(); enabled {
+		t.Fatal("retain_days<=0 时不应清理")
 	}
 	// 非法 JSON 回落默认
 	p3 := ParseNotifyPolicy("{bad json")
-	if !p3.Enabled || p3.DedupeSeconds != 10 {
+	if !p3.Enabled || p3.DedupeSeconds != 10 || p3.RetentionEnabled {
 		t.Fatalf("非法 JSON 应回落默认: %+v", p3)
 	}
 }

@@ -21,21 +21,36 @@ type NotifyPolicy struct {
 	MutedTypes []string `json:"muted_types"`
 	// DedupeSeconds 同一设备+方式+类型的通知合并窗口（秒），0=不合并
 	DedupeSeconds int `json:"dedupe_seconds"`
-	// RetainDays 告警记录保留天数（0 或负=不清理）
+	// RetentionEnabled 是否启用保留清理。默认 false：必须管理员显式打开，
+	// 升级的老实例（没有任何配置、或旧版本前端只存了 retain_days）都不会自动删历史告警。
+	RetentionEnabled bool `json:"retention_enabled"`
+	// RetainDays 告警记录保留天数；配合 RetentionEnabled 使用，<=0 时也不清理
 	RetainDays int `json:"retain_days"`
 	// QuietStart/QuietEnd 免打扰时段 "HH:MM"（跨午夜支持），二者为空表示不启用
 	QuietStart string `json:"quiet_start"`
 	QuietEnd   string `json:"quiet_end"`
 }
 
-// DefaultNotifyPolicy 默认策略：全部通知、不合并、保留 30 天、不设免打扰
+// DefaultNotifyPolicy 默认策略：全部通知、同类 10 秒合并、不自动清理历史告警（0=关闭）、不设免打扰。
+// 为什么默认关闭自动清理：老实例升级时没有任何保留策略配置，若默认 30 天会在启动后立即删除历史
+// 告警；清理必须由管理员在告警通知设置中明确开启（写入 retain_days>0）。
 func DefaultNotifyPolicy() NotifyPolicy {
 	return NotifyPolicy{
 		Enabled:       true,
 		Priorities:    []string{"1", "2", "3", "4"},
-		DedupeSeconds: 10,
-		RetainDays:    30,
+		DedupeSeconds:    10,
+		RetentionEnabled: false,
+		RetainDays:       30,
 	}
+}
+
+// ShouldCleanup 返回是否应执行历史告警清理及保留天数。
+// 只有管理员显式启用（retention_enabled=true）且天数 >0 才返回 enabled=true。
+func (p NotifyPolicy) ShouldCleanup() (days int, enabled bool) {
+	if !p.RetentionEnabled || p.RetainDays <= 0 {
+		return 0, false
+	}
+	return p.RetainDays, true
 }
 
 // ParseNotifyPolicy 解析 metadata.ext 里的 JSON；空串/非法 JSON 回落默认值。
@@ -61,6 +76,9 @@ func ParseNotifyPolicy(ext string) NotifyPolicy {
 	}
 	if v, ok := raw["dedupe_seconds"]; ok {
 		_ = json.Unmarshal(v, &out.DedupeSeconds)
+	}
+	if v, ok := raw["retention_enabled"]; ok {
+		_ = json.Unmarshal(v, &out.RetentionEnabled)
 	}
 	if v, ok := raw["retain_days"]; ok {
 		_ = json.Unmarshal(v, &out.RetainDays)
