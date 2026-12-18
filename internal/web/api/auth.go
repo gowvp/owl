@@ -82,11 +82,9 @@ func AuthMiddleware(jwtSecret string, apiSecret string, authURL string, defaultA
 		if c.Request.Header.Get("Authorization") != "" {
 			if scopes, ok := lookupAPIToken(tokenStr); ok {
 				if !tokenScopeAllowed(c, scopes) {
-					c.JSON(http.StatusForbidden, gin.H{
-						"code": 403,
-						"msg":  "insufficient token scope: requires " + classOf(c.Request.Method, c.Request.URL.Path),
-					})
-					c.Abort()
+					web.AbortWithStatusJSON(c, reason.ErrPermissionDenied.
+						WithHTTPStatus(http.StatusForbidden).
+						WithMsg("insufficient token scope: requires "+classOf(c.Request.Method, c.Request.URL.Path)))
 					return
 				}
 				c.Set(web.KeyTokenString, auth)
@@ -111,8 +109,9 @@ func AuthMiddleware(jwtSecret string, apiSecret string, authURL string, defaultA
 				c.Next()
 				return
 			}
-			c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "下载 token 与请求资源不匹配"})
-			c.Abort()
+			web.AbortWithStatusJSON(c, reason.ErrPermissionDenied.
+				WithHTTPStatus(http.StatusForbidden).
+				WithMsg("下载 token 与请求资源不匹配"))
 			return
 		}
 

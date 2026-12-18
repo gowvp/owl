@@ -157,6 +157,16 @@ func TestAPITokenAuthBoundary(t *testing.T) {
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("integration token must not manage tokens: %d %s", w.Code, w.Body.String())
 	}
+	// 3b) scope 不足 -> 403，且错误体遵循 reason/msg（无 code/data 信封）
+	req = httptest.NewRequest(http.MethodPost, "/write", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer "+plain)
+	w = httptest.NewRecorder()
+	r.POST("/write", auth, func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"ok": true}) })
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), `"code"`) || !strings.Contains(w.Body.String(), "reason") {
+		t.Fatalf("insufficient scope should be 403 with reason/msg: %d %s", w.Code, w.Body.String())
+	}
 	// 4) 已作废 -> 401
 	db.Model(&APIToken{}).Where("token_hash = ?", hashAPIToken(plain)).Update("revoked_at", "2026-01-01 00:00:00")
 	req = httptest.NewRequest(http.MethodGet, "/data", nil)
