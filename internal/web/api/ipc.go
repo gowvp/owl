@@ -316,7 +316,7 @@ func (a IPCAPI) recordCalendar(c *gin.Context, in *recordCalendarInput) (any, er
 	if targetID == "" {
 		targetID = ch.ID
 	}
-	records, err := a.uc.SipServer.QueryRecordInfo(ch.DeviceID, targetID, start, end, "time")
+	records, err := a.uc.SipServer.QueryRecordInfo(ch.ID, ch.DeviceID, targetID, start, end, "time")
 	if err != nil {
 		return nil, err
 	}
@@ -327,16 +327,21 @@ func (a IPCAPI) recordCalendar(c *gin.Context, in *recordCalendarInput) (any, er
 	return gin.H{"month": in.Month, "days": days}, nil
 }
 
-// recordsProgressInput 进度轮询入参
+// recordsProgressInput 进度轮询入参（带通道 UID，进度归属该通道）
 type recordsProgressInput struct {
+	ID string `uri:"id" binding:"required"`
 	Sn string `form:"sn" binding:"required"`
 }
 
-// recordsProgress 检索操作进度轮询（sn 来自查询响应或日志）
+// recordsProgress 检索操作进度轮询（sn 来自查询响应或日志）。
+// 只返回属于该通道的进度记录：通道归属不符或记录已过期（查询结束 10 分钟后清理）都视为不存在。
 func (a IPCAPI) recordsProgress(c *gin.Context, in *recordsProgressInput) (any, error) {
-	p, ok := gbs.GetOpProgress(in.Sn)
+	if _, err := a.ipc.GetChannel(c.Request.Context(), in.ID); err != nil {
+		return nil, err
+	}
+	p, ok := gbs.GetOpProgress(in.ID, in.Sn)
 	if !ok {
-		return nil, reason.ErrUsedLogic.WithMsg("无该进度记录（可能已过期或 sn 错误）")
+		return nil, reason.ErrUsedLogic.WithMsg("无该进度记录（可能已过期、通道不符或 sn 错误）")
 	}
 	return p, nil
 }
@@ -359,7 +364,7 @@ func (a IPCAPI) queryRecords(c *gin.Context, in *queryRecordsWithIDInput) (any, 
 	if a.uc.SipServer == nil {
 		return nil, reason.ErrUsedLogic.WithMsg("GB28181 服务未启用")
 	}
-	records, err := a.uc.SipServer.QueryRecordInfo(ch.DeviceID, targetID, in.Start, in.End, in.Type)
+	records, err := a.uc.SipServer.QueryRecordInfo(ch.ID, ch.DeviceID, targetID, in.Start, in.End, in.Type)
 	if err != nil {
 		return nil, err
 	}

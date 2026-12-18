@@ -70,6 +70,8 @@ func acquireDeviceOp(deviceID string) (func(), int, error) {
 
 // opProgress 在途检索操作的进度状态（排队/已发送/收页中/完成/失败），
 // 供 progress 端点轮询与失败响应携带详情。
+// 并发约定：进度只经 progressRegistry 的锁读写，对外一律返回快照副本，
+// 调用方不得持有/修改共享指针（-race 验证）。
 type opProgress struct {
 	SN       string `json:"sn"`
 	Op       string `json:"op"`    // recordinfo|playback|download
@@ -82,24 +84,98 @@ type opProgress struct {
 	LastMsg  string `json:"last_msg,omitempty"`
 }
 
-var opProgressStore = &sync.Map{} // sn -> *opProgress
+// opProgressFinishedTTL 已结束（done/failed）进度记录的保留时间，过期后清理，
+// 避免长期运行后 progressRegistry 无限增长。
+var opProgressFinishedTTL = 10 * time.Minute
 
-func progressSet(p *opProgress) { opProgressStore.Store(p.SN, p) }
+type progressEntry struct {
+	ownerChannel string // 发起查询的平台通道 UID（用于进度查询的归属校验）
+	ownerDevice  string // 发起查询的国标设备编码
+	p            opProgress
+	updatedAt    time.Time
+	terminal     bool
+}
 
-func progressGet(sn string) (*opProgress, bool) {
-	v, ok := opProgressStore.Load(sn)
+type progressRegistry struct {
+	mu        sync.Mutex
+	entries   map[string]*progressEntry
+	lastSweep time.Time
+}
+
+var opProgressStore = &progressRegistry{entries: make(map[string]*progressEntry)}
+
+func isTerminalProgress(state string) bool {
+	return state == "done" || state == "failed"
+}
+
+// sweepLocked 清理过期的已结束进度记录（每分钟最多执行一次）
+func (r *progressRegistry) sweepLocked(now time.Time) {
+	if now.Sub(r.lastSweep) < time.Minute {
+		return
+	}
+	r.lastSweep = now
+	for sn, e := range r.entries {
+		if e.terminal && now.Sub(e.updatedAt) >= opProgressFinishedTTL {
+			delete(r.entries, sn)
+		}
+	}
+}
+
+func progressInit(channelUID, deviceID string, p *opProgress) {
+	r := opProgressStore
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	r.sweepLocked(now)
+	e := &progressEntry{
+		ownerChannel: channelUID,
+		ownerDevice:  deviceID,
+		p:            *p,
+		updatedAt:    now,
+		terminal:     isTerminalProgress(p.State),
+	}
+	r.entries[p.SN] = e
+}
+
+// progressUpdate 在锁内更新进度；channelUID 必须与登记时的发起通道一致
+func progressUpdate(channelUID, sn string, fn func(*opProgress)) {
+	r := opProgressStore
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[sn]
+	if !ok || e.ownerChannel != channelUID {
+		return
+	}
+	fn(&e.p)
+	e.updatedAt = time.Now()
+	e.terminal = isTerminalProgress(e.p.State)
+}
+
+// progressGet 返回进度快照；channelUID 与登记归属不一致时视为不存在（防越权查看他人进度）
+func progressGet(channelUID, sn string) (opProgress, bool) {
+	r := opProgressStore
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sweepLocked(time.Now())
+	e, ok := r.entries[sn]
+	if !ok || e.ownerChannel != channelUID {
+		return opProgress{}, false
+	}
+	return e.p, true
+}
+
+// GetOpProgress 导出进度查询（web 层 progress 端点轮询用），调用方按通道归属校验
+func GetOpProgress(channelUID, sn string) (*opProgress, bool) {
+	p, ok := progressGet(channelUID, sn)
 	if !ok {
 		return nil, false
 	}
-	return v.(*opProgress), true
+	return &p, true
 }
 
-// GetOpProgress 导出进度查询（web 层 progress 端点轮询用）
-func GetOpProgress(sn string) (*opProgress, bool) { return progressGet(sn) }
-
 // progressSummary 失败响应携带的进度摘要文本
-func progressSummary(sn string) string {
-	p, ok := progressGet(sn)
+func progressSummary(channelUID, sn string) string {
+	p, ok := progressGet(channelUID, sn)
 	if !ok {
 		return ""
 	}

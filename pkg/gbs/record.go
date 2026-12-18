@@ -36,32 +36,100 @@ type RecordItem struct {
 
 // recordList 一次录像目录查询的聚合状态
 type recordList struct {
-	sn   int          // 本次查询 SN（SN-only 匹配兜底用）
-	resp chan Records // 容量 1，聚合完整后由 handler 非阻塞投递
-	num  int
-	data [][]int64
-	l    *sync.Mutex
-	s, e int64
+	// deviceID 请求发往的注册设备国标编码（SIP From 身份，回复必须来自同一台设备）
+	deviceID string
+	// targetID 录像归属的国标编码（NVR 子通道一般是通道编码）
+	targetID string
+	// channelUID 发起查询的平台通道 UID，用于进度归属校验
+	channelUID string
+	sn         int          // 本次查询 SN（随 RecordInfo 命令下发，设备须回显）
+	resp       chan Records // 容量 1，聚合完整后由 handler 非阻塞投递
+	num        int
+	data       [][]int64
+	l          *sync.Mutex
+	s, e       int64
 	// seen 已聚合条目的去重集合。GB28181 RecordInfo 走 UDP，同一响应帧可能
 	// 被设备重传多次；按条目内容指纹去重，避免重复计数导致提前「收齐」或数据错乱。
 	seen map[string]struct{}
 }
 
-// recordListStore 进行中的录像目录查询集合，key 为 设备ID+SN
-var _recordList = &sync.Map{}
-
 // recordQueryTimeout 等待设备返回完整录像目录的最长时间
 const recordQueryTimeout = 15 * time.Second
 
-func recordKey(deviceID string, sn int) string {
-	return fmt.Sprintf("%s%d", deviceID, sn)
+// recordQueries 进行中的录像目录查询集合（key 为 SN，值为同一 SN 的少量在途查询）。
+// 关联规则（取代此前「SN-only 匹配」与「全平台仅一个在途查询」两条全局兜底）：
+// 回复必须同时满足
+//   1) 正在执行中：条目只在查询生命周期内存在，超时/完成即移除，迟到回复找不到条目被丢弃；
+//   2) 来自发起该查询的设备：SIP From 身份等于注册设备编码或其目标通道编码；
+//   3) SN 回显与查询一致；
+//   4) 回复 XML 里的 DeviceID 为空、等于目标通道编码、或等于父设备编码（兼容把子通道回填为
+//      父设备 ID 的固件——两者都指向同一台设备、同一次查询）。
+// 不满足的一律丢弃：多台 NVR 并发查询时各自回复只落到自己的查询，不会串结果。
+type recordQueries struct {
+	mu      sync.Mutex
+	entries map[int][]*recordList // sn -> 在途查询（同一 SN 碰撞时保留全部，按发送方区分）
+}
+
+var _recordQueries = &recordQueries{entries: make(map[int][]*recordList)}
+
+func (q *recordQueries) register(info *recordList) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.entries[info.sn] = append(q.entries[info.sn], info)
+}
+
+func (q *recordQueries) remove(info *recordList) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	list := q.entries[info.sn]
+	for i, e := range list {
+		if e == info {
+			list = append(list[:i], list[i+1:]...)
+			break
+		}
+	}
+	if len(list) == 0 {
+		delete(q.entries, info.sn)
+	} else {
+		q.entries[info.sn] = list
+	}
+}
+
+// match 按 SN + 发送方设备 + 回复 DeviceID 归属 查找在途查询；找不到返回 nil（丢弃该回复）。
+// 同一 SN 下有多条在途查询时（随机碰撞或重放），先按「回复 DeviceID == 目标通道编码」精确匹配；
+// 若回复 DeviceID 为空或只给了父设备编码而仍有多条候选，则无法确定归属，宁可不认领该回复。
+func (q *recordQueries) match(sender string, msg *MessageRecordInfoResponse) *recordList {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var fallback *recordList
+	fallbackCount := 0
+	for _, info := range q.entries[msg.SN] {
+		// 发送方必须是发起查询的设备本身或它的目标通道（同一台 NVR 的编码）
+		if sender != info.deviceID && sender != info.targetID {
+			continue
+		}
+		// 回复里的 DeviceID 只允许为空 / 目标通道 / 父设备编码
+		if msg.DeviceID != "" && msg.DeviceID != info.targetID && msg.DeviceID != info.deviceID {
+			continue
+		}
+		if msg.DeviceID != "" && msg.DeviceID == info.targetID {
+			return info
+		}
+		fallback = info
+		fallbackCount++
+	}
+	if fallbackCount == 1 {
+		return fallback
+	}
+	return nil
 }
 
 // QueryRecordInfo 向设备查询录像目录，同步等待聚合结果
+// channelUID: 发起查询的平台通道 UID（进度归属校验；为空时用通道/设备编码代替）
 // deviceID: 注册设备的国标编码，用于定位 SIP 连接
 // targetID: 录像归属的国标编码——NVR 子通道传通道编码，直连设备传设备编码
 // recType: time=定时录像 event=事件录像，空值默认 time
-func (g *GB28181API) QueryRecordInfo(deviceID, targetID string, start, end int64, recType string) (*Records, error) {
+func (g *GB28181API) QueryRecordInfo(channelUID, deviceID, targetID string, start, end int64, recType string) (*Records, error) {
 	if end <= start {
 		return nil, ErrRecordRangeInvalid
 	}
@@ -69,96 +137,80 @@ func (g *GB28181API) QueryRecordInfo(deviceID, targetID string, start, end int64
 	if !ok || !dev.IsOnline {
 		return nil, ErrDeviceOffline
 	}
+	if channelUID == "" {
+		channelUID = targetID
+		if channelUID == "" {
+			channelUID = deviceID
+		}
+	}
 
 	sn := sip.RandInt(100000, 999999)
 	info := &recordList{
-		sn:   sn,
-		resp: make(chan Records, 1),
-		s:    start,
-		e:    end,
-		l:    new(sync.Mutex),
-		seen: make(map[string]struct{}),
+		deviceID:   deviceID,
+		targetID:   targetID,
+		channelUID: channelUID,
+		sn:         sn,
+		resp:       make(chan Records, 1),
+		s:          start,
+		e:          end,
+		l:          new(sync.Mutex),
+		seen:       make(map[string]struct{}),
 	}
-	key := recordKey(targetID, sn)
-	_recordList.Store(key, info)
-	// 部分 NVR 响应时回填父设备 ID 而非通道 ID，注册兜底 key
-	if targetID != deviceID {
-		_recordList.Store(recordKey(deviceID, sn), info)
-	}
-	defer func() {
-		_recordList.Delete(key)
-		if targetID != deviceID {
-			_recordList.Delete(recordKey(deviceID, sn))
-		}
-	}()
+	_recordQueries.register(info)
+	// 条目仅在本次查询生命周期内存在：超时/完成即移除，迟到回复找不到在途查询而被丢弃。
+	defer _recordQueries.remove(info)
 
 	// 进度状态 + 设备串行队列（防并发丢响应超时 400）
-	prog := &opProgress{SN: fmt.Sprintf("%d", sn), Op: "recordinfo", State: "queued", QueuedAt: time.Now().Unix()}
-	progressSet(prog)
+	snStr := fmt.Sprintf("%d", sn)
+	progressInit(channelUID, deviceID, &opProgress{SN: snStr, Op: "recordinfo", State: "queued", QueuedAt: time.Now().Unix()})
 	release, _, qerr := acquireDeviceOp(deviceID)
 	if qerr != nil {
-		prog.State = "failed"
-		prog.LastMsg = qerr.Error()
-		progressSet(prog)
+		progressUpdate(channelUID, snStr, func(p *opProgress) {
+			p.State = "failed"
+			p.LastMsg = qerr.Error()
+		})
 		return nil, qerr
 	}
 	defer release()
 
-	prog.State = "sent"
-	prog.SentAt = time.Now().Unix()
+	progressUpdate(channelUID, snStr, func(p *opProgress) {
+		p.State = "sent"
+		p.SentAt = time.Now().Unix()
+	})
 	_, err := g.svr.wrapRequest(dev, sip.MethodMessage, &sip.ContentTypeXML, sip.GetRecordInfoXML(targetID, sn, start, end, recType))
 	if err != nil {
-		prog.State = "failed"
-		prog.LastMsg = err.Error()
-		progressSet(prog)
+		progressUpdate(channelUID, snStr, func(p *opProgress) {
+			p.State = "failed"
+			p.LastMsg = err.Error()
+		})
 		return nil, err
 	}
 
 	select {
 	case records := <-info.resp:
-		prog.State = "done"
-		progressSet(prog)
+		progressUpdate(channelUID, snStr, func(p *opProgress) { p.State = "done" })
 		return &records, nil
 	case <-time.After(recordQueryTimeout):
-		prog.State = "failed"
-		prog.LastMsg = progressSummary(prog.SN)
-		progressSet(prog)
-		return nil, errRecordQueryTimeoutRich(progressSummary(prog.SN))
+		summary := progressSummary(channelUID, snStr)
+		progressUpdate(channelUID, snStr, func(p *opProgress) {
+			p.State = "failed"
+			p.LastMsg = summary
+		})
+		return nil, errRecordQueryTimeoutRich(summary)
 	}
 }
 
-// aggregateRecordInfo 将一帧 RecordInfo 响应聚合进进行中的查询，收齐全部帧时返回完整结果
-func aggregateRecordInfo(msg *MessageRecordInfoResponse) (*Records, bool) {
-	v, ok := _recordList.Load(recordKey(msg.DeviceID, msg.SN))
-	if !ok {
-		// 兜底一：SN-only 匹配——部分固件回显 SN 正确但 DeviceID 填错（父设备/他通道），
-		// SN 全局唯一（随机 6 位），按 SN 单独匹配接受该响应，无串话风险。
-		_recordList.Range(func(_, val any) bool {
-			if info, ok := val.(*recordList); ok && info.sn == msg.SN {
-				v = info
-				ok = true
-				return false
-			}
-			return true
-		})
+// aggregateRecordInfo 将一帧 RecordInfo 响应聚合进对应的在途查询，收齐全部帧时返回完整结果。
+// sender 为 SIP 发送方身份（From 头 user），必须与发起查询的设备/通道一致，否则丢弃该回复
+// （返回 nil,false 且不再走任何全局兜底）。
+func aggregateRecordInfo(sender string, msg *MessageRecordInfoResponse) (*Records, bool) {
+	info := _recordQueries.match(sender, msg)
+	if info == nil {
+		slog.Warn("RecordInfo 回复无匹配的在途查询，丢弃",
+			"sender", sender, "device_id", msg.DeviceID, "sn", msg.SN)
+		return nil, false
 	}
-	if !ok {
-		// 兜底二：全平台仅一个在途查询时接受错标 SN 的响应（缓存重放场景）
-		var single any
-		count := 0
-		_recordList.Range(func(_, val any) bool {
-			single = val
-			count++
-			return true
-		})
-		if count != 1 {
-			return nil, false
-		}
-		v = single
-	}
-	info := v.(*recordList)
 	info.l.Lock()
-	defer info.l.Unlock()
 	// 防御性懒初始化：recordList 可能由测试/旧代码路径构造而未带 seen
 	if info.seen == nil {
 		info.seen = make(map[string]struct{})
@@ -185,19 +237,30 @@ func aggregateRecordInfo(msg *MessageRecordInfoResponse) (*Records, bool) {
 		info.data = append(info.data, []int64{sint, eint})
 	}
 	info.num += added
-	if prog, ok := progressGet(fmt.Sprintf("%d", msg.SN)); ok {
-		prog.Pages++
-		prog.Items += added
-		prog.SumNum = msg.SumNum
-		prog.State = "responding"
-		progressSet(prog)
-	}
-	if msg.SumNum > 0 && info.num >= msg.SumNum {
-		records := transRecordList(info.data)
+	complete := msg.SumNum > 0 && info.num >= msg.SumNum
+	var records Records
+	if complete {
+		records = transRecordList(info.data)
 		records.Sn = msg.SN
-		return &records, true
 	}
-	return nil, false
+	info.l.Unlock()
+
+	// 进度按该查询的归属更新（同一 SN 下不同查询互不影响）
+	progressUpdate(info.channelUID, fmt.Sprintf("%d", info.sn), func(p *opProgress) {
+		p.Pages++
+		p.Items += added
+		p.SumNum = msg.SumNum
+		p.State = "responding"
+	})
+	if !complete {
+		return nil, false
+	}
+	// 收齐后直接投递给等待中的调用方（容量 1，竞争时保留首个）
+	select {
+	case info.resp <- records:
+	default:
+	}
+	return &records, true
 }
 
 // recordItemKey 生成单条录像记录的指纹键，用于聚合去重。
@@ -228,15 +291,8 @@ func (g *GB28181API) sipMessageRecordInfo(ctx *sip.Context) {
 		}
 	}
 
-	if records, complete := aggregateRecordInfo(message); complete {
-		if v, ok := _recordList.Load(recordKey(message.DeviceID, message.SN)); ok {
-			info := v.(*recordList)
-			select {
-			case info.resp <- *records:
-			default:
-			}
-		}
-	}
+	// sender 取值 SIP From 身份：回复必须来自发起查询的那台设备（或其通道编码）
+	aggregateRecordInfo(ctx.DeviceID, message)
 	ctx.String(200, "OK")
 }
 

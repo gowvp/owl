@@ -4,6 +4,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -33,29 +35,52 @@ func (*APIToken) TableName() string { return "api_tokens" }
 
 var apitokenDB *gorm.DB
 
-func setAPITokenDB(db *gorm.DB) {
+// setAPITokenDB 注入令牌库并执行建表/旧明文迁移。
+// 迁移失败必须显式返回错误并写错误日志（调用方记录），不得静默继续：
+// 旧版本的明文令牌若没回填摘要，客户端会直接 401，运维需要日志线索和明确的修复指引。
+func setAPITokenDB(db *gorm.DB) error {
 	apitokenDB = db
-	if apitokenDB != nil {
-		apitokenDB.AutoMigrate(new(APIToken))
-		// #79 迁移：旧版本令牌以明文存于 token 列——回填摘要与尾号后清除明文，
-		// 使旧令牌继续可用同时库中不保留可直接使用的凭证。
-		if apitokenDB.Migrator().HasColumn(&APIToken{}, "token") {
-			var rows []struct {
-				ID    int64
-				Token string
-			}
-			if err := apitokenDB.Raw("SELECT id, token FROM api_tokens WHERE token IS NOT NULL AND token <> '' AND (token_hash IS NULL OR token_hash = '')").Scan(&rows).Error; err == nil {
-				for _, r := range rows {
-					hash := hashAPIToken(r.Token)
-					tail := r.Token
-					if len(tail) > 4 {
-						tail = tail[len(tail)-4:]
-					}
-					apitokenDB.Exec("UPDATE api_tokens SET token_hash = ?, token_tail = ?, token = '' WHERE id = ?", hash, tail, r.ID)
-				}
-			}
+	if apitokenDB == nil {
+		return nil
+	}
+	if err := apitokenDB.AutoMigrate(new(APIToken)); err != nil {
+		slog.Error("API Token 表迁移失败：令牌管理与鉴权不可用，请检查数据库", "err", err)
+		return fmt.Errorf("API Token 表迁移失败: %w", err)
+	}
+	// #79 迁移：旧版本令牌以明文存于 token 列——回填摘要与尾号后清除明文，
+	// 使旧令牌继续可用同时库中不保留可直接使用的凭证。
+	if !apitokenDB.Migrator().HasColumn(&APIToken{}, "token") {
+		return nil
+	}
+	var rows []struct {
+		ID    int64
+		Token string
+	}
+	if err := apitokenDB.Raw("SELECT id, token FROM api_tokens WHERE token IS NOT NULL AND token <> '' AND (token_hash IS NULL OR token_hash = '')").Scan(&rows).Error; err != nil {
+		slog.Error("读取旧版明文 API Token 失败：旧令牌无法回填摘要，升级后这些令牌会鉴权失败；"+
+			"请修复数据库连接后重启，或在令牌管理页为旧客户端重新创建令牌（请客户端改用 Authorization: Bearer <新令牌>）", "err", err)
+		return fmt.Errorf("读取旧版 API Token 失败: %w", err)
+	}
+	failed := 0
+	for _, r := range rows {
+		hash := hashAPIToken(r.Token)
+		tail := r.Token
+		if len(tail) > 4 {
+			tail = tail[len(tail)-4:]
+		}
+		if err := apitokenDB.Exec("UPDATE api_tokens SET token_hash = ?, token_tail = ?, token = '' WHERE id = ?", hash, tail, r.ID).Error; err != nil {
+			failed++
+			slog.Error("旧版明文 API Token 迁移失败（该令牌升级后将鉴权失败）",
+				"id", r.ID, "tail", tail, "err", err)
 		}
 	}
+	if failed > 0 {
+		return fmt.Errorf("有 %d 条旧版 API Token 迁移失败，请检查数据库后重启；旧客户端需重新创建令牌", failed)
+	}
+	if len(rows) > 0 {
+		slog.Info("已迁移旧版明文 API Token", "count", len(rows))
+	}
+	return nil
 }
 
 const (

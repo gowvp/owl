@@ -188,4 +188,32 @@ func TestAPITokenLegacyMigration(t *testing.T) {
 	if _, ok := lookupAPIToken("owl-legacy-plain"); !ok {
 		t.Fatal("legacy token should still authenticate after migration")
 	}
+	if err := setAPITokenDB(db); err != nil {
+		t.Fatalf("migration should report success: %v", err)
+	}
+}
+
+// 迁移失败不得静默：数据库不可用时 setAPITokenDB 必须返回错误（并记录日志）。
+func TestAPITokenMigrationFailureIsReported(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{SkipDefaultTransaction: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("CREATE TABLE api_tokens (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', token TEXT NOT NULL DEFAULT '', scopes TEXT NOT NULL DEFAULT '', call_count INTEGER NOT NULL DEFAULT 0, last_used_at DATETIME, created_at DATETIME, revoked_at DATETIME)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("INSERT INTO api_tokens (name, token) VALUES ('legacy', 'owl-legacy-plain')").Error; err != nil {
+		t.Fatal(err)
+	}
+	// 令牌表被删掉模拟迁移/建表失败
+	if err := db.Migrator().DropTable("api_tokens"); err != nil {
+		t.Fatal(err)
+	}
+	// 重新创建空表但关闭连接导致查询失败
+	sqlDB, _ := db.DB()
+	sqlDB.Close()
+	if err := setAPITokenDB(db); err == nil {
+		t.Fatal("setAPITokenDB must report migration/read failure instead of silently continuing")
+	}
+	setAPITokenDB(nil)
 }

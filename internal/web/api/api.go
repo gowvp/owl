@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -118,7 +119,9 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	})
 
 	auth := uc.UserAPI.requireInitialized(AuthMiddleware(uc.Conf.Server.HTTP.JwtSecret, uc.Conf.Server.HTTP.APISecret, uc.Conf.Server.HTTP.AuthURL, uc.Conf.Server.Username))
-	setAPITokenDB(uc.DB)
+	if err := setAPITokenDB(uc.DB); err != nil {
+		slog.Error("API Token 初始化失败，旧客户端可能无法鉴权", "err", err)
+	}
 	// 令牌管理只允许已登录管理员会话（JWT 登录 / APISecret），集成令牌不可自管理
 	adminSession := func(c *gin.Context) {
 		if c.GetString("auth_type") == "api_token" {
