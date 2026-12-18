@@ -44,6 +44,10 @@ func broadcastIPCInfo(msg, deviceID, name string) {
 func registerWS(r *gin.Engine, jwtSecret string) {
 	hub := ws.NewHub(func(c *ws.Config) {
 		c.MaxConnections = 128
+		// 报警风暴时广播通道容易打满（默认 256 会丢弃并仅记 warn）。
+		// 通知已在业务层合并，这里再放大事件/客户端队列，避免重要通知被挤掉。
+		c.EventQueueSize = 1024
+		c.MessageQueueSize = 512
 	})
 
 	hub.SetAuthHandler(func(message ws.Message) (string, error) {

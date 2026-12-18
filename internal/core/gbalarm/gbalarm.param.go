@@ -23,14 +23,15 @@ type GetGBAlarmInput struct {
 
 // CreateGBAlarmInput 新增报警事件参数（由报警分发函数填充，不经 HTTP 请求体）
 type CreateGBAlarmInput struct {
-	DID            string `json:"-"` // 设备 ID (分发函数解析)
-	DeviceID       string `json:"-"` // 国标设备编码
-	AlarmPriority  string `json:"-"`
-	AlarmTime      string `json:"-"`
-	AlarmMethod    string `json:"-"`
-	Longitude      string `json:"-"`
-	Latitude       string `json:"-"`
-	AlarmType      string `json:"-"`
-	AlarmTypeParam string `json:"-"`
-	SN             int    `json:"-"`
+	DID              string `json:"-"` // 设备 ID (分发函数解析)
+	DeviceID         string `json:"-"` // 国标设备编码
+	AlarmPriority    string `json:"-"`
+	AlarmTime        string `json:"-"`
+	AlarmMethod      string `json:"-"`
+	AlarmDescription string `json:"-"`
+	Longitude        string `json:"-"`
+	Latitude         string `json:"-"`
+	AlarmType        string `json:"-"`
+	AlarmTypeParam   string `json:"-"`
+	SN               int    `json:"-"`
 }
