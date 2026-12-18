@@ -32,6 +32,10 @@ import (
 
 var ErrDevice = reason.NewError("ErrDevice", "设备错误")
 
+// playTokenTTL 浏览器播放地址的短时凭证有效期（#79）：资源已按 app+stream 限定，
+// 有效期缩短以减少泄漏窗口（此前 42 小时）。
+const playTokenTTL = 6 * time.Hour
+
 const (
 	coverDir = "cover"
 )
@@ -173,6 +177,8 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.POST("/:id/stop", web.WrapH(api.stopPlay))                   // 停止播放（所有协议）
 		group.GET("/:id/media_info", web.WrapH(api.getMediaInfo))          // 获取流详细信息（音视频编码等）
 		group.POST("/:id/records", web.WrapH(api.queryRecords))            // 设备录像目录查询（GB28181 RecordInfo）
+		group.GET("/:id/records/progress", web.WrapH(api.recordsProgress)) // 检索操作进度轮询
+		group.GET("/:id/record-calendar", web.WrapH(api.recordCalendar))   // 通道某月哪些天有录像（日历蓝点）
 		group.POST("/:id/playback", web.WrapH(api.playback))               // 设备录像回放（GB28181 INVITE + SDP t= 时段）
 		group.POST("/:id/download", web.WrapH(api.download))               // 设备录像下载（GB28181，ZLM 录制归档）
 		group.GET("/:id/download", web.WrapH(api.getDownload))             // 查询下载任务状态
@@ -250,6 +256,65 @@ func (a IPCAPI) restartDevice(c *gin.Context, in *deviceIDInput) (gin.H, error) 
 }
 
 // queryRecords 查询通道的设备侧录像目录（GB28181 RecordInfo）
+// recordCalendarInput 录像日历查询入参
+type recordCalendarInput struct {
+	ID    string `uri:"id" binding:"required"`
+	Month string `form:"month" binding:"required"` // YYYY-MM
+}
+
+type recordCalendarDay struct {
+	Date  string `json:"date"`
+	Count int    `json:"count"`
+}
+
+// recordCalendar 查询某通道某月哪些天有录像（前端日历蓝点用），
+// 复用 RecordInfo 查询（含设备串行队列与进度）聚合按天段数。
+func (a IPCAPI) recordCalendar(c *gin.Context, in *recordCalendarInput) (any, error) {
+	ch, err := a.ipc.GetChannel(c.Request.Context(), in.ID)
+	if err != nil {
+		return nil, err
+	}
+	t, err := time.ParseInLocation("2006-01", in.Month, time.Local)
+	if err != nil {
+		return nil, reason.ErrUsedLogic.WithMsg("month 格式错误，应为 YYYY-MM")
+	}
+	start := t.Unix()
+	end := t.AddDate(0, 1, 0).Unix() - 1
+	targetID := ch.ChannelID
+	if targetID == "" {
+		targetID = ch.ID
+	}
+	records, err := a.uc.SipServer.QueryRecordInfo(ch.ID, ch.DeviceID, targetID, start, end, "time")
+	if err != nil {
+		return nil, err
+	}
+	days := []recordCalendarDay{}
+	for _, d := range records.Data {
+		days = append(days, recordCalendarDay{Date: d.Date, Count: len(d.Items)})
+	}
+	return gin.H{"month": in.Month, "days": days}, nil
+}
+
+// recordsProgressInput 进度轮询入参（带通道 UID，进度归属该通道）
+type recordsProgressInput struct {
+	ID string `uri:"id" binding:"required"`
+	Sn string `form:"sn" binding:"required"`
+}
+
+// recordsProgress 检索操作进度轮询（sn 来自查询响应或日志）。
+// 只返回属于该通道的进度记录：通道归属不符或记录已过期（查询结束 10 分钟后清理）都视为不存在。
+func (a IPCAPI) recordsProgress(c *gin.Context, in *recordsProgressInput) (any, error) {
+	if _, err := a.ipc.GetChannel(c.Request.Context(), in.ID); err != nil {
+		return nil, err
+	}
+	p, ok := gbs.GetOpProgress(in.ID, in.Sn)
+	if !ok {
+		return nil, reason.ErrUsedLogic.WithMsg("无该进度记录（可能已过期、通道不符或 sn 错误）")
+	}
+	return p, nil
+}
+
+
 func (a IPCAPI) queryRecords(c *gin.Context, in *deviceRangeInput) (any, error) {
 	if err := in.validate(); err != nil {
 		return nil, err
@@ -271,7 +336,7 @@ func (a IPCAPI) queryRecords(c *gin.Context, in *deviceRangeInput) (any, error) 
 	if a.uc.SipServer == nil {
 		return nil, reason.ErrUsedLogic.WithMsg("GB28181 服务未启用")
 	}
-	records, err := a.uc.SipServer.QueryRecordInfo(ch.DeviceID, targetID, in.StartAt.Unix(), in.EndAt.Unix(), in.Type)
+	records, err := a.uc.SipServer.QueryRecordInfo(ch.ID, ch.DeviceID, targetID, in.StartAt.Unix(), in.EndAt.Unix(), in.Type)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +412,7 @@ func (a IPCAPI) playback(c *gin.Context, in *deviceRangeInput) (*playOutput, err
 	playToken, err := web.NewToken(
 		map[string]any{"stream": playbackStream, "app": "rtp"},
 		a.uc.Conf.Server.HTTP.JwtSecret+"_play",
-		web.WithExpiresAt(time.Now().Add(42*time.Hour)),
+		web.WithExpiresAt(time.Now().Add(playTokenTTL)),
 	)
 	if err != nil {
 		return nil, reason.ErrServer.WithMsg("生成播放token失败")
@@ -433,7 +498,17 @@ func (a IPCAPI) listDownloadFiles(c *gin.Context, in *channelIDInput) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	return gin.H{"items": files, "total": len(files)}, nil
+	// 每个文件附带短时、限定资源的下载令牌（#79）：直链下载不暴露长期登录 JWT
+	jwtSecret := a.uc.Conf.Server.HTTP.JwtSecret
+	items := make([]gin.H, 0, len(files))
+	for _, f := range files {
+		tok, _ := signDownloadToken(jwtSecret, ch.ID, f.Name)
+		items = append(items, gin.H{
+			"name": f.Name, "stream": f.Stream, "date": f.Date,
+			"size": f.Size, "mod_time": f.ModTime, "download_token": tok,
+		})
+	}
+	return gin.H{"items": items, "total": len(items)}, nil
 }
 
 // serveDownloadFile 下载归档的录像文件。
@@ -698,7 +773,7 @@ func (a IPCAPI) play(c *gin.Context, in *channelIDInput) (*playOutput, error) {
 	playToken, err := web.NewToken(
 		map[string]any{"stream": appStream, "app": app},
 		a.uc.Conf.Server.HTTP.JwtSecret+"_play",
-		web.WithExpiresAt(time.Now().Add(42*time.Hour)),
+		web.WithExpiresAt(time.Now().Add(playTokenTTL)),
 	)
 	if err != nil {
 		return nil, reason.ErrServer.WithMsg("生成播放token失败")

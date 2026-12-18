@@ -32,7 +32,7 @@ type Device struct {
 	Channels     int       `gorm:"column:channels;notNull;default:0;comment:通道数量" json:"channels"`                           // 通道数量
 	CreatedAt    orm.Time  `gorm:"column:created_at;notNull;default:CURRENT_TIMESTAMP;comment:创建时间" json:"created_at"`       // 创建时间
 	UpdatedAt    orm.Time  `gorm:"column:updated_at;notNull;default:CURRENT_TIMESTAMP;comment:更新时间" json:"updated_at"`       // 更新时间
-	Password     string    `gorm:"column:password;notNull;default:'';comment:注册密码" json:"password"`
+	Password     string    `gorm:"column:password;notNull;default:'';comment:注册密码" json:"-"` // 安全：永不序列化进 API 响应（内部用 GetPassword()）
 	Address      string    `gorm:"column:address;notNull;default:'';comment:设备网络地址" json:"address"`
 	Ext          DeviceExt `gorm:"column:ext;notNull;default:'{}';type:jsonb;comment:设备属性" json:"ext"` // 设备属性
 	Username     string    `gorm:"column:username;notNull;default:'';comment:用户名" json:"username"`

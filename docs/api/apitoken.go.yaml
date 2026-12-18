@@ -32,6 +32,16 @@ paths:
               properties:
                 name:
                   type: string
+                scopes:
+                  type: array
+                  items:
+                    type: string
+                  enum:
+                  - read
+                  - write
+                  - delete
+                  - action
+                  description: 操作类别，默认 read；留空令牌仍兼容全量访问
   /api_tokens/{id}/revoke:
     post:
       tags:

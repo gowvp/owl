@@ -76,14 +76,42 @@ func AuthMiddleware(jwtSecret string, apiSecret string, authURL string, defaultA
 		}
 		// JWT 解析失败，继续尝试 authURL
 
-		// 3. 平台 API 令牌（独立于登录 JWT，供脚本/集成调用方；累计调用量与最后使用）
-		if lookupAPIToken(tokenStr) {
-			c.Set(web.KeyTokenString, auth)
-			c.Set("username", defaultAdmin)
-			c.Set("role", "admin")
-			c.Set("is_admin", true)
-			c.Set("auth_type", "api_token")
-			c.Next()
+		// 3. 平台 API 令牌（集成凭证）：强制仅接受 Authorization 请求头携带，
+		// 不接受 ?token= 查询参数（不允许兜底；下游需使用 Authorization: Bearer <token>）。
+		// 令牌按 scopes 操作类别控权，默认不等同管理员（is_admin=false，不可管理令牌/升级）。
+		if c.Request.Header.Get("Authorization") != "" {
+			if scopes, ok := lookupAPIToken(tokenStr); ok {
+				if !tokenScopeAllowed(c, scopes) {
+					web.AbortWithStatusJSON(c, reason.ErrPermissionDenied.
+						WithHTTPStatus(http.StatusForbidden).
+						WithMsg("insufficient token scope: requires "+classOf(c.Request.Method, c.Request.URL.Path)))
+					return
+				}
+				c.Set(web.KeyTokenString, auth)
+				c.Set("username", "api-token")
+				c.Set("role", "integration")
+				c.Set("is_admin", false)
+				c.Set("auth_type", "api_token")
+				c.Next()
+				return
+			}
+		}
+
+		// 4. 短时下载直链令牌（#79）：仅放行与令牌声明完全一致的 GET 下载文件路径，
+		// 不授予任何其它接口权限（浏览器直链无法带请求头，故允许 ?token=）。
+		if dlChannel, dlName, dlErr := parseDownloadToken(jwtSecret, tokenStr); dlErr == nil {
+			if downloadTokenMatchesPath(c.Request.Method, c.Request.URL.Path, dlChannel, dlName) {
+				c.Set(web.KeyTokenString, auth)
+				c.Set("username", "download-token")
+				c.Set("role", "download")
+				c.Set("is_admin", false)
+				c.Set("auth_type", downloadTokenAuthTypeKey)
+				c.Next()
+				return
+			}
+			web.AbortWithStatusJSON(c, reason.ErrPermissionDenied.
+				WithHTTPStatus(http.StatusForbidden).
+				WithMsg("下载 token 与请求资源不匹配"))
 			return
 		}
 

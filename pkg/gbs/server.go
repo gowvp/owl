@@ -225,9 +225,10 @@ func (s *Server) QueryCatalog(deviceID string) error {
 	return s.gb.QueryCatalog(deviceID)
 }
 
-// QueryRecordInfo 查询设备录像目录（GB28181 RecordInfo）
-func (s *Server) QueryRecordInfo(deviceID, targetID string, start, end int64, recType string) (*Records, error) {
-	return s.gb.QueryRecordInfo(deviceID, targetID, start, end, recType)
+// QueryRecordInfo 查询设备录像目录（GB28181 RecordInfo）。
+// channelUID 为发起查询的平台通道 UID（used for progress ownership checks）.
+func (s *Server) QueryRecordInfo(channelUID, deviceID, targetID string, start, end int64, recType string) (*Records, error) {
+	return s.gb.QueryRecordInfo(channelUID, deviceID, targetID, start, end, recType)
 }
 
 // Download 发起设备录像下载（GB28181）

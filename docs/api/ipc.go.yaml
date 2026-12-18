@@ -816,6 +816,50 @@ paths:
                 type:
                   type: string
                   default: time
+  /channels/{id}/records/progress:
+    get:
+      tags:
+      - 通道管理
+      summary: 录像目录查询进度
+      description: 只返回属于该通道的进度记录；查询结束 10 分钟后过期清理。通道不匹配或记录不存在返回 400。
+      responses:
+        '200':
+          description: 返回进度快照（sn/op/state/queued_at/sent_at/pages/items/sum_num/last_msg）
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: sn
+        in: query
+        required: true
+        schema:
+          type: string
+  /channels/{id}/record-calendar:
+    get:
+      tags:
+      - 通道管理
+      summary: 某月有录像的日期（日历蓝点）
+      responses:
+        '200':
+          description: 返回 month 与 days[{date,count}]
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: month
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: '^\d{4}-\d{2}$'
   /channels/{id}/playback:
     post:
       tags:
