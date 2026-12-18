@@ -12,12 +12,13 @@ type Bootstrap struct {
 	// AISecret 进程内随机 UUID，用于 Python AI 回调鉴权，重启后失效，不写配置文件
 	AISecret string `toml:"-" json:"-"`
 
-	Server Server // 服务器
-	Data   Data   // 数据
-	Log    Log    // 日志
-	Sip    SIP
-	Media  Media // 媒体
-	ONVIF  ONVIF // 对外提供的 ONVIF 服务，凭据独立于网页登录
+	DevicePush DevicePush `json:"-" comment:"设备状态机器人通知"`
+	Server     Server     // 服务器
+	Data       Data       // 数据
+	Log        Log        // 日志
+	Sip        SIP
+	Media      Media // 媒体
+	ONVIF      ONVIF // 对外提供的 ONVIF 服务，凭据独立于网页登录
 }
 
 // ONVIF 保存本机 ONVIF 服务的独立凭据，供 HA、NVR 等客户端连接。
@@ -160,4 +161,22 @@ func (d Duration) MarshalText() ([]byte, error) {
 
 func (d *Duration) Duration() time.Duration {
 	return time.Duration(*d)
+}
+
+// DevicePush is separate from the durable alarm webhook pipeline.
+type DevicePush struct {
+	Online   bool `json:"online"`
+	Offline  bool `json:"offline"`
+	WeCom    Bot  `json:"wecom"`
+	DingTalk Bot  `json:"dingtalk"`
+	Feishu   Bot  `json:"feishu"`
+}
+
+type Bot struct {
+	URL    string `json:"url"`
+	Secret string `json:"secret"`
+}
+
+func (p DevicePush) HasBot() bool {
+	return p.WeCom.URL != "" || p.DingTalk.URL != "" || p.Feishu.URL != ""
 }

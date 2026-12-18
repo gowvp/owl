@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-    <a href="https://github.com/gowvp/owl/releases"><img src="https://img.shields.io/github/v/release/ixugo/goddd?include_prereleases" alt="Version"/></a>
+    <a href="https://github.com/gowvp/owl/releases"><img src="https://img.shields.io/github/v/release/gowvp/owl?include_prereleases" alt="Version"/></a>
 </p>
 
 # GB28181 视频监控平台 开箱即用
@@ -82,8 +82,6 @@ Owl 桌面版通过 Wails 复用现有 Web 界面与内置 Go 服务，发布包
   - 支持 AAC 转 opus 音频转码
 
 项目框架基于 @ixugo [goddd](https://github.com/ixugo/goddd)
-
-商用授权请联系微信 **golangxx**，申请备注 "owl"，非授权改动请按照 GPL 协议开源前后端源代码。
 
 ## QA
 
@@ -395,6 +393,12 @@ ONVIF SOAP 路径（与 Web 共用 HTTP 端口）：
 
 **说明：** `GET /onvif/discover` 是 GoWVP **扫描局域网内其它 ONVIF 摄像机**（客户端能力），与上述服务端组播发现不是同一功能。
 
+## 设备上下线通知
+
+管理员在 **设置 → Webhook** 中选择设备上线、设备离线，填写企业微信、钉钉或飞书群机器人的 Webhook 地址，可同时启用三个平台。钉钉和飞书支持加签密钥。若机器人要求关键词，请添加 `Owl`。保存后立即生效，切换到相应平台可发送测试消息。清空地址并保存可移除机器人。
+
+服务端将地址和密钥保存在 `configs/config.toml` 的 `[DevicePush]` 配置中，请妥善保护该文件。国标和 ONVIF 设备状态变化时，WebSocket 和机器人共用同一事件。每个平台独立使用有限的内存队列，推送记录不写数据库，发送失败或队列已满直接丢弃，不重试。下方的告警 Webhook 配置独立生效。
+
 ## Webhook 告警事件推送与接收
 
 GoWVP 支持将告警事件通过 HTTP Webhook 推送到外部系统，也支持接收来自其他 GoWVP 实例的告警推送，实现**主从级联**部署。
@@ -462,15 +466,8 @@ HTTP 4xx（除 429/408）视为永久失败，不再重试。每次重试失败�
 [@chencanfggz](https://github.com/chencanfggz)
 [@zhangxuan1340](https://github.com/zhangxuan1340)
 
-
 ## 许可证
 
-本项目采用 **[GNU 通用公共许可证 v3.0 (GPL-3.0)](https://www.gnu.org/licenses/gpl-3.0.html)** 授权。
-  - **您可以自由使用、修改和分发本项目的代码**，但必须遵循以下条件：
-  - **开源要求**：任何基于本项目的衍生作品（包括修改后的代码或集成本项目的软件）**必须同样以 GPL-3.0 协议开源**。
-  - **保留协议与版权声明**：在衍生作品中需包含原项目的 `LICENSE` 文件及原始版权声明。
-  - **明确修改说明**：若您修改了代码，需在文件中注明变更内容。
+Owl 自有代码采用 [MIT 许可证](./LICENSE)，允许使用、修改、分发和销售，也可用于闭源商业项目。复制或分发本软件的全部或实质性部分时，请保留版权声明和许可声明。
 
-⚠ **注意**：若将本项目用于商业闭源软件或 SaaS 服务，需遵守 GPL-3.0 的传染性条款（即相关代码必须开源）。
-
-完整许可证文本请见 [LICENSE](./LICENSE) 文件。
+第三方组件及单独标明许可证的代码保留各自的授权条款，分发前请核对相关要求。历史版本的授权请查阅对应版本附带的许可证。

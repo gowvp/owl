@@ -12,6 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gowvp/owl/internal/bgproc"
 	"github.com/gowvp/owl/internal/core/recording"
+	"github.com/ixugo/goddd/pkg/reason"
+	"github.com/ixugo/goddd/pkg/web"
 )
 
 // 缓存已处理的纯视频文件，避免重复 remux
@@ -27,7 +29,7 @@ func (a RecordingAPI) serveVideoOnly(c *gin.Context) {
 	// 获取请求路径
 	requestPath := c.Param("path")
 	if requestPath == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": "path is required"})
+		web.Fail(c, reason.ErrBadRequest.WithHTTPStatus(http.StatusBadRequest).WithMsg("path is required"))
 		return
 	}
 
@@ -37,7 +39,7 @@ func (a RecordingAPI) serveVideoOnly(c *gin.Context) {
 
 	// 检查原始文件是否存在
 	if _, err := os.Stat(originalPath); os.IsNotExist(err) {
-		c.JSON(http.StatusNotFound, gin.H{"code": 1, "msg": "file not found"})
+		web.Fail(c, reason.ErrNotFound.WithHTTPStatus(http.StatusNotFound).WithMsg("file not found"))
 		return
 	}
 
@@ -58,7 +60,7 @@ func (a RecordingAPI) serveVideoOnly(c *gin.Context) {
 	videoOnlyPath, err := a.createVideoOnlyFile(originalPath)
 	if err != nil {
 		slog.Error("创建纯视频文件失败", "path", originalPath, "err", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"code": 1, "msg": err.Error()})
+		web.Fail(c, reason.ErrServer.WithHTTPStatus(http.StatusInternalServerError).WithMsg(err.Error()))
 		return
 	}
 

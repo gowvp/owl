@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gowvp/owl/internal/core/ipc"
+	"github.com/gowvp/owl/internal/notify"
 	"github.com/gowvp/owl/pkg/gbs"
 	"github.com/gowvp/owl/pkg/gbs/sip"
 	"github.com/ixugo/goddd/pkg/conc"
@@ -108,7 +109,7 @@ func (c *Cache) Change(deviceID string, changeFn func(*ipc.Device) error, change
 	if err != nil {
 		return err
 	}
-	if err := c.Storer.Device().Update(context.TODO(), dev, changeFn); err != nil {
+	if err := updateStatus(context.TODO(), c.Storer.Device(), dev, changeFn); err != nil {
 		return err
 	}
 
@@ -153,4 +154,18 @@ func (c *Cache) Load(deviceID string) (*gbs.Device, bool) {
 // Store implements gbs.MemoryStorer.
 func (c *Cache) Store(deviceID string, value *gbs.Device) {
 	c.devices.Store(deviceID, value)
+}
+
+// Compare under the existing device row lock. Publish only after a successful
+// commit so repeated REGISTERs and keepalives do not generate notifications.
+func updateStatus(ctx context.Context, store ipc.DeviceStorer, dev *ipc.Device, change func(*ipc.Device) error) error {
+	var wasOnline bool
+	err := store.Update(ctx, dev, func(d *ipc.Device) error {
+		wasOnline = d.IsOnline
+		return change(d)
+	})
+	if err == nil && dev.IsOnline != wasOnline {
+		notify.DeviceStatus(dev.DeviceID, dev.GetName(), dev.IsOnline)
+	}
+	return err
 }

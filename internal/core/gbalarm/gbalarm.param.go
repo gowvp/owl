@@ -1,17 +1,19 @@
 package gbalarm
 
 import (
+	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/web"
 )
 
 // ListGBAlarmInput 报警事件分页查询参数
 type ListGBAlarmInput struct {
 	web.PagerFilter
-	web.DateFilter
-	DID           string `form:"did"`            // 设备 ID
-	DeviceID      string `form:"device_id"`      // 国标设备编码
-	AlarmMethod   string `form:"alarm_method"`   // 报警方式
-	AlarmPriority string `form:"alarm_priority"` // 报警级别
+	StartAt       orm.Time `form:"-"`
+	EndAt         orm.Time `form:"-"`
+	DID           string   `form:"did"`            // 设备 ID
+	DeviceID      string   `form:"device_id"`      // 国标设备编码
+	AlarmMethod   string   `form:"alarm_method"`   // 报警方式
+	AlarmPriority string   `form:"alarm_priority"` // 报警级别
 }
 
 // GetGBAlarmInput 按 ID 查询参数

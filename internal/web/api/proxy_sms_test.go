@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gowvp/owl/internal/conf"
+	"github.com/ixugo/goddd/pkg/reason"
 	"github.com/ixugo/goddd/pkg/web"
 )
 
@@ -151,7 +152,7 @@ func TestVerifyPlayToken(t *testing.T) {
 			r.GET("/proxy/sms/*path", func(c *gin.Context) {
 				path := c.Param("path")
 				if err := uc.verifyPlayToken(c, path); err != nil {
-					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 403, "msg": err.Error()})
+					web.AbortWithStatusJSON(c, reason.ErrPermissionDenied.WithHTTPStatus(http.StatusForbidden).WithMsg(err.Error()))
 					return
 				}
 				c.String(http.StatusOK, "pass")
@@ -276,7 +277,7 @@ func TestCheckProxyPathAllowed(t *testing.T) {
 			r := gin.New()
 			r.GET("/proxy/sms/*path", func(c *gin.Context) {
 				if err := checkProxyPathAllowed(c, c.Param("path")); err != nil {
-					c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 403, "msg": err.Error()})
+					web.AbortWithStatusJSON(c, reason.ErrPermissionDenied.WithHTTPStatus(http.StatusForbidden).WithMsg(err.Error()))
 					return
 				}
 				c.String(http.StatusOK, "pass")

@@ -105,12 +105,12 @@ func (c Core) GetTimeline(ctx context.Context, in *TimelineInput) ([]TimeRange, 
 	if in.CID == "" {
 		return nil, reason.ErrBadRequest.Withf("cid is required")
 	}
-	if in.StartMs <= 0 || in.EndMs <= 0 {
-		return nil, reason.ErrBadRequest.Withf("start_ms and end_ms are required")
+	if in.StartAt.IsZero() || in.EndAt.IsZero() {
+		return nil, reason.ErrBadRequest.Withf("start_at and end_at are required")
 	}
 
-	endAt := in.EndAt()
-	startAt := in.StartAt()
+	endAt := in.EndAt.Time
+	startAt := in.StartAt.Time
 	recordings, _, err := c.store.Recording().List(ctx, &FindRecordingInput{
 		Page: 1, Size: 1000,
 		CID:             in.CID,

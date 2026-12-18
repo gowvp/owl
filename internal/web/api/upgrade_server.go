@@ -4,11 +4,13 @@ package api
 
 import (
 	"fmt"
-	"github.com/gin-gonic/gin"
-	"github.com/gowvp/owl/pkg/ota"
-	"github.com/ixugo/goddd/pkg/web"
 	"net/http"
 	"runtime"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gowvp/owl/pkg/ota"
+	"github.com/ixugo/goddd/pkg/reason"
+	"github.com/ixugo/goddd/pkg/web"
 )
 
 func (uc *Usecase) registerUpgrade(r *gin.Engine, auth gin.HandlerFunc) {
@@ -54,7 +56,7 @@ func (uc *Usecase) upgradeApp(c *gin.Context) {
 
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
-		c.JSON(http.StatusInternalServerError, gin.H{"msg": "不支持 SSE"})
+		web.Fail(c, reason.ErrServer.WithHTTPStatus(http.StatusInternalServerError).WithMsg("不支持 SSE"))
 		return
 	}
 

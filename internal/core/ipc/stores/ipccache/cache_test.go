@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/gowvp/owl/internal/core/ipc"
+	"github.com/gowvp/owl/internal/notify"
 	"github.com/gowvp/owl/pkg/gbs"
 	"github.com/ixugo/goddd/pkg/conc"
 	"github.com/ixugo/goddd/pkg/orm"
@@ -117,5 +118,21 @@ func TestDeviceCacheInTxUpdateInvalidatesOnly(t *testing.T) {
 	}
 	if _, ok := d.cache.devices.Load(dev.GetGB28181DeviceID()); ok {
 		t.Fatal("事务副本内 Update 应仅失效内存条目")
+	}
+}
+
+func TestDeviceNotificationTransitions(t *testing.T) {
+	var states []bool
+	notify.SetStatusFunc(func(id, name string, online bool) { states = append(states, online) })
+	defer notify.SetStatusFunc(nil)
+	d := &ipc.Device{DeviceID: "test"}
+	for _, online := range []bool{false, true, true, true, false, false} {
+		if err := updateStatus(context.Background(), &fakeDeviceStorer{}, d, func(dev *ipc.Device) error { dev.IsOnline = online; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = updateStatus(context.Background(), &fakeDeviceStorer{}, d, func(dev *ipc.Device) error { dev.IsOnline = true; return errors.New("rollback") })
+	if len(states) != 2 || !states[0] || states[1] {
+		t.Fatal(states)
 	}
 }

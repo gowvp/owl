@@ -16,6 +16,7 @@ import (
 	"github.com/gowvp/owl/internal/core/recording/stores/recordingdb"
 	"github.com/grafov/m3u8"
 	"github.com/ixugo/goddd/pkg/orm"
+	"github.com/ixugo/goddd/pkg/reason"
 	"github.com/ixugo/goddd/pkg/web"
 	"gorm.io/gorm"
 )
@@ -96,6 +97,9 @@ func RegisterRecording(g gin.IRouter, api RecordingAPI, handler ...gin.HandlerFu
 
 // listRecordings 分页查询录像列表
 func (a RecordingAPI) listRecordings(c *gin.Context, in *recording.FindRecordingInput) (any, error) {
+	if err := bindRange(c, &in.StartAt, &in.EndAt, false); err != nil {
+		return nil, err
+	}
 	ctx := web.WithContext(c.Request)
 	items, total, err := a.recordingCore.ListRecordings(ctx, in)
 	return gin.H{"items": items, "total": total}, err
@@ -103,6 +107,9 @@ func (a RecordingAPI) listRecordings(c *gin.Context, in *recording.FindRecording
 
 // getTimeline 获取时间轴数据
 func (a RecordingAPI) getTimeline(c *gin.Context, in *recording.TimelineInput) (any, error) {
+	if err := bindRange(c, &in.StartAt, &in.EndAt, true); err != nil {
+		return nil, err
+	}
 	items, err := a.recordingCore.GetTimeline(c.Request.Context(), in)
 	return gin.H{"items": items}, err
 }
@@ -128,20 +135,20 @@ func (a RecordingAPI) getMonthlyStats(c *gin.Context, in *recording.MonthlyStats
 func (a RecordingAPI) downloadRecording(c *gin.Context) {
 	recordingID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": "invalid recording id"})
+		web.Fail(c, reason.ErrBadRequest.WithHTTPStatus(http.StatusBadRequest).WithMsg("invalid recording id"))
 		return
 	}
 
 	rec, err := a.recordingCore.GetRecording(c.Request.Context(), recordingID)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"code": 1, "msg": err.Error()})
+		web.Fail(c, reason.ErrNotFound.WithHTTPStatus(http.StatusNotFound).WithMsg(err.Error()))
 		return
 	}
 
 	// 构建文件完整路径
 	filePath := a.recordingCore.GetFullPath(rec.Path)
 	if _, err := os.Stat(filePath); os.IsNotExist(err) {
-		c.JSON(http.StatusNotFound, gin.H{"code": 1, "msg": "recording file not found"})
+		web.Fail(c, reason.ErrNotFound.WithHTTPStatus(http.StatusNotFound).WithMsg("recording file not found"))
 		return
 	}
 
@@ -153,37 +160,34 @@ func (a RecordingAPI) downloadRecording(c *gin.Context) {
 
 // channelPlaylist 生成 HLS m3u8 播放列表
 // 根据通道 ID 和时间范围，动态生成包含多个 MP4 片段的 m3u8 文件
-// 路径: /recordings/channels/:cid/index.m3u8?start_ms=xxx&end_ms=xxx&token=xxx
+// 路径: /recordings/channels/:cid/index.m3u8?start_at=xxx&end_at=xxx&token=xxx
 func (a RecordingAPI) channelPlaylist(c *gin.Context) {
 	cid := c.Param("cid")
 	if cid == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": "cid is required"})
+		web.Fail(c, reason.ErrBadRequest.WithHTTPStatus(http.StatusBadRequest).WithMsg("cid is required"))
 		return
 	}
 
-	startMs, _ := strconv.ParseInt(c.Query("start_ms"), 10, 64)
-	endMs, _ := strconv.ParseInt(c.Query("end_ms"), 10, 64)
+	var startAt, endAt orm.Time
+	if err := bindRange(c, &startAt, &endAt, true); err != nil {
+		web.Fail(c, err)
+		return
+	}
 	token := c.Query("token")
-
-	if startMs <= 0 || endMs <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 1, "msg": "start_ms and end_ms are required"})
-		return
-	}
-
 	// 获取时间范围内的录像列表（需要完整路径信息）
 	ctx := web.WithContext(c.Request)
 	recordings, _, err := a.recordingCore.ListRecordings(ctx, &recording.FindRecordingInput{
 		CID:  cid,
 		Page: 1, Size: 10000,
-		StartMs: startMs, EndMs: endMs,
+		StartAt: startAt, EndAt: endAt,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"code": 1, "msg": err.Error()})
+		web.Fail(c, reason.ErrServer.WithHTTPStatus(http.StatusInternalServerError).WithMsg(err.Error()))
 		return
 	}
 
 	if len(recordings) == 0 {
-		c.JSON(http.StatusNotFound, gin.H{"code": 1, "msg": "no recordings found in time range"})
+		web.Fail(c, reason.ErrNotFound.WithHTTPStatus(http.StatusNotFound).WithMsg("no recordings found in time range"))
 		return
 	}
 

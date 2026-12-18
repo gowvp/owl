@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: 事件管理 API
-  version: 1.0.0
+  version: 1.6.0
   description: AI 检测事件的查询和管理接口
 
 tags:
@@ -36,18 +36,44 @@ paths:
           description: 排序字段
           schema:
             type: string
+        - name: start_at
+          in: query
+          schema:
+            oneOf:
+            - type: integer
+              format: int64
+            - type: string
+            description: Unix 秒、毫秒或日期时间字符串
+          deprecated: false
+        - name: end_at
+          in: query
+          schema:
+            oneOf:
+            - type: integer
+              format: int64
+            - type: string
+            description: Unix 秒、毫秒或日期时间字符串
+          deprecated: false
         - name: start_ms
           in: query
-          description: 开始时间（毫秒时间戳）
           schema:
-            type: integer
-            format: int64
+            oneOf:
+            - type: integer
+              format: int64
+            - type: string
+            deprecated: true
+            description: v1.6.0 起弃用，仍可使用。请改为 start_at
+          deprecated: true
         - name: end_ms
           in: query
-          description: 结束时间（毫秒时间戳）
           schema:
-            type: integer
-            format: int64
+            oneOf:
+            - type: integer
+              format: int64
+            - type: string
+            deprecated: true
+            description: v1.6.0 起弃用，仍可使用。请改为 end_at
+          deprecated: true
         - name: did
           in: query
           description: 设备 ID

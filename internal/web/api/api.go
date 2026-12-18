@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,9 +21,9 @@ import (
 	"github.com/gowvp/owl/internal/core/metadata/metadataapi"
 	"github.com/gowvp/owl/internal/core/sms"
 	"github.com/gowvp/owl/internal/web/onvifserver"
-	"github.com/gowvp/owl/plugin/stat"
-	"github.com/gowvp/owl/plugin/stat/statapi"
+	"github.com/gowvp/owl/internal/webui"
 	"github.com/ixugo/goddd/domain/version/versionapi"
+	"github.com/ixugo/goddd/pkg/reason"
 	"github.com/ixugo/goddd/pkg/system"
 	"github.com/ixugo/goddd/pkg/web"
 )
@@ -36,7 +37,7 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	// uc.MediaAPI.uc = uc // 已移除 push 模块
 	const staticPrefix = "/web"
 
-	go stat.LoadTop(system.Getwd())
+	// go stat.LoadTop(system.Getwd()) // 与 /stats 一起停用
 	r.Use(
 		web.Recover(),
 		web.Metrics(),
@@ -49,7 +50,7 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 		),
 		web.LoggerWithBody(
 			web.DefaultBodyLimit,
-			web.IgnorePrefix("/webhook/on_publish", "/webhook/on_play", "/webhook/on_stream_changed"), // 回调体可能含预览内部密钥
+			web.IgnorePrefix(pushPath, "/webhook/on_publish", "/webhook/on_play", "/webhook/on_stream_changed"), // 回调体可能含预览内部密钥
 			web.IgnoreBool(uc.Conf.Debug),
 			web.IgnoreMethod(http.MethodOptions),
 			web.IgnorePrefix("/events/image"),
@@ -90,12 +91,30 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 		}
 		c.Next()
 	})
+	r.GET(webui.ScriptPath, func(c *gin.Context) {
+		c.Header("Cache-Control", "no-cache")
+		c.Data(200, "application/javascript; charset=utf-8", webui.SettingsJS)
+	})
+	serveIndex := func(c *gin.Context) {
+		html, err := os.ReadFile(filepath.Join(staticDir, "index.html"))
+		if err != nil {
+			c.AbortWithStatus(404)
+			return
+		}
+		c.Header("Cache-Control", "no-cache")
+		c.Data(200, "text/html; charset=utf-8", webui.WithSettings(html))
+	}
+	admin.Use(func(c *gin.Context) {
+		if c.Request.URL.Path == staticPrefix+"/" || c.Request.URL.Path == staticPrefix+"/index.html" {
+			serveIndex(c)
+			c.Abort()
+		}
+	})
 	admin.Static("/", staticDir)
 	r.NoRoute(func(c *gin.Context) {
 		// react-router 路由指向前端资源
 		if strings.HasPrefix(c.Request.URL.Path, staticPrefix) {
-			c.Header("Cache-Control", "no-cache")
-			c.File(filepath.Join(staticDir, "index.html"))
+			serveIndex(c)
 			return
 		}
 		c.JSON(404, gin.H{"msg": "来到了无人的荒漠"})
@@ -113,17 +132,17 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	auth := uc.UserAPI.requireInitialized(AuthMiddleware(uc.Conf.Server.HTTP.JwtSecret, uc.Conf.Server.HTTP.APISecret, uc.Conf.Server.HTTP.AuthURL, uc.Conf.Server.Username))
 	setAPITokenDB(uc.DB)
 	atGroup := r.Group("/api_tokens", auth)
-	atGroup.GET("", uc.listAPITokensGin)
-	atGroup.POST("", uc.createAPITokenGin)
-	atGroup.POST("/:id/revoke", uc.revokeAPITokenGin)
-	atGroup.DELETE("/:id", uc.deleteAPITokenGin)
+	atGroup.GET("", web.WrapH(uc.listAPITokens))
+	atGroup.POST("", web.WrapH(uc.createAPIToken))
+	atGroup.POST("/:id/revoke", web.WrapH(uc.revokeAPIToken))
+	atGroup.DELETE("/:id", web.WrapH(uc.deleteAPIToken))
 	onvifserver.Register(r, uc.GB28181API.ipc, uc.SMSAPI.smsCore, uc.Conf)
 	r.Any("/health", web.WrapH(uc.getHealth))
-	r.GET("/app/metrics/api", web.WrapH(uc.getMetricsAPI))
+	// r.GET("/app/metrics/api", web.WrapH(uc.getMetricsAPI))
 	uc.registerUpgrade(r, auth)
 
 	versionapi.Register(r, uc.Version, auth)
-	statapi.Register(r)
+	// statapi.Register(r)
 	registerZLMWebhookAPI(r, uc.WebHookAPI)
 	registerGB28181(r, uc.GB28181API, auth)
 	uc.ConfigAPI.uc = uc
@@ -140,6 +159,7 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	RegisterUser(r, userAPI, auth)
 
 	registerWS(r, uc.Conf.Server.HTTP.JwtSecret)
+	registerDevicePush(r, uc.Conf, auth)
 
 	// 反向代理流媒体数据
 	r.Any("/proxy/sms/*path", uc.proxySMS)
@@ -171,20 +191,20 @@ func (uc *Usecase) proxySMS(c *gin.Context) {
 	// 为什么: ZLM 的 HTTP 端口同时承载拉流路径和管理 API，合法观众持 playToken 可构造
 	// /proxy/sms/index/api/close_streams?app=X&stream=Y&token=T 越权调用管理接口
 	if err := checkProxyPathAllowed(c, path); err != nil {
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 403, "msg": err.Error()})
+		web.AbortWithStatusJSON(c, reason.ErrPermissionDenied.WithHTTPStatus(http.StatusForbidden).WithMsg(err.Error()))
 		return
 	}
 
 	// 播放流鉴权：校验 token 中的 app+stream 与请求路径的包含关系
 	if err := uc.verifyPlayToken(c, path); err != nil {
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": 403, "msg": err.Error()})
+		web.AbortWithStatusJSON(c, reason.ErrPermissionDenied.WithHTTPStatus(http.StatusForbidden).WithMsg(err.Error()))
 		return
 	}
 
 	// 转码只改变 ZLM 供给的流，播放权限仍按上面的原通道 token 校验。
 	previewStream, previewKey, err := uc.preparePreview(c, path)
 	if err != nil {
-		c.AbortWithStatusJSON(http.StatusBadGateway, gin.H{"code": -1, "msg": err.Error()})
+		web.AbortWithStatusJSON(c, reason.ErrServer.WithHTTPStatus(http.StatusBadGateway).WithMsg(err.Error()))
 		return
 	}
 

@@ -67,10 +67,9 @@ type AIGlobalStats struct {
 
 // AIWebhookOutput 通用响应体
 type AIWebhookOutput struct {
-	Code int    `json:"code"` // 错误代码，0 表示成功
-	Msg  string `json:"msg"`  // 消息
+	Msg string `json:"msg"` // 消息
 }
 
 func newAIWebhookOutputOK() AIWebhookOutput {
-	return AIWebhookOutput{Code: 0, Msg: "success"}
+	return AIWebhookOutput{Msg: "success"}
 }

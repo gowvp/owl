@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: IPC 设备与通道管理 API
   description: 统一的设备管理和通道管理接口，支持 GB28181、ONVIF、RTMP、RTSP 等多种协议
-  version: 1.1.0
+  version: 1.6.0
 
 tags:
   - name: GB28181
@@ -18,7 +18,8 @@ paths:
   /gb28181/snapshot:
     post:
       summary: GB28181 快照回调
-      description: GB28181 协议特有的快照回调接口，接收设备上报的快照图片
+      description: 2026-12-16 起仅接受已认证的 POST 请求，JPEG 图片最大 10 MiB。
+      security: [{bearerAuth: []}]
       tags:
         - GB28181
       requestBody:
@@ -506,7 +507,7 @@ paths:
   /channels/{id}/snapshot:
     post:
       summary: 图像抓拍
-      description: 图像抓拍（所有协议）
+      description: 图像抓拍（所有协议），返回 link 已编码，请直接使用，不要再次编码。
       tags:
         - 通道管理
       parameters:
@@ -762,7 +763,163 @@ paths:
                           type: integer
                           description: 音频采样率
 
+  /channels/{id}/records:
+    post:
+      tags:
+      - 通道管理
+      summary: 设备录像目录
+      responses:
+        '200':
+          description: 成功
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      description: 2026-12-16 新增 start_at 和 end_at。必须提供起止时间。保留旧参数，冲突返回 400。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                start_at:
+                  oneOf:
+                  - type: integer
+                    format: int64
+                  - type: string
+                  description: Unix 秒、毫秒或日期时间字符串
+                end_at:
+                  oneOf:
+                  - type: integer
+                    format: int64
+                  - type: string
+                  description: Unix 秒、毫秒或日期时间字符串
+                start:
+                  oneOf:
+                  - type: integer
+                    format: int64
+                  - type: string
+                  deprecated: true
+                  description: v1.6.0 起弃用，仍可使用。请改为 start_at
+                end:
+                  oneOf:
+                  - type: integer
+                    format: int64
+                  - type: string
+                  deprecated: true
+                  description: v1.6.0 起弃用，仍可使用。请改为 end_at
+                type:
+                  type: string
+                  default: time
+  /channels/{id}/playback:
+    post:
+      tags:
+      - 通道管理
+      summary: 设备录像回放
+      responses:
+        '200':
+          description: 成功
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      description: 2026-12-16 新增 start_at 和 end_at。必须提供起止时间。保留旧参数，冲突返回 400。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                start_at:
+                  oneOf:
+                  - type: integer
+                    format: int64
+                  - type: string
+                  description: Unix 秒、毫秒或日期时间字符串
+                end_at:
+                  oneOf:
+                  - type: integer
+                    format: int64
+                  - type: string
+                  description: Unix 秒、毫秒或日期时间字符串
+                start_time:
+                  oneOf:
+                  - type: integer
+                    format: int64
+                  - type: string
+                  deprecated: true
+                  description: v1.6.0 起弃用，仍可使用。请改为 start_at
+                end_time:
+                  oneOf:
+                  - type: integer
+                    format: int64
+                  - type: string
+                  deprecated: true
+                  description: v1.6.0 起弃用，仍可使用。请改为 end_at
+  /channels/{id}/download:
+    post:
+      tags:
+      - 通道管理
+      summary: 发起录像下载
+      responses:
+        '200':
+          description: 成功
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      description: 2026-12-16 新增 start_at 和 end_at。必须提供起止时间。保留旧参数，冲突返回 400。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                start_at:
+                  oneOf:
+                  - type: integer
+                    format: int64
+                  - type: string
+                  description: Unix 秒、毫秒或日期时间字符串
+                end_at:
+                  oneOf:
+                  - type: integer
+                    format: int64
+                  - type: string
+                  description: Unix 秒、毫秒或日期时间字符串
+                start_time:
+                  oneOf:
+                  - type: integer
+                    format: int64
+                  - type: string
+                  deprecated: true
+                  description: v1.6.0 起弃用，仍可使用。请改为 start_at
+                end_time:
+                  oneOf:
+                  - type: integer
+                    format: int64
+                  - type: string
+                  deprecated: true
+                  description: v1.6.0 起弃用，仍可使用。请改为 end_at
+
 components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer}
   schemas:
     Device:
       type: object

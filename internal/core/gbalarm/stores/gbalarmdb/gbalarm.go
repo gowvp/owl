@@ -59,8 +59,8 @@ func (d GBAlarmDB) List(ctx context.Context, in *gbalarm.ListGBAlarmInput) ([]*g
 	if in.AlarmPriority != "" {
 		db = db.Where("alarm_priority = ?", in.AlarmPriority)
 	}
-	if in.StartMs > 0 && in.EndMs > 0 {
-		db = db.Where("created_at >= ? AND created_at <= ?", in.StartAt(), in.EndAt())
+	if !in.StartAt.IsZero() && !in.EndAt.IsZero() {
+		db = db.Where("created_at >= ? AND created_at <= ?", in.StartAt.Time, in.EndAt.Time)
 	}
 	db = db.Order("id DESC")
 

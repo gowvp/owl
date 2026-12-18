@@ -70,6 +70,9 @@ func RegisterGBAlarm(g gin.IRouter, api GBAlarmAPI, handler ...gin.HandlerFunc) 
 
 // listGBAlarms 分页查询报警事件列表
 func (a GBAlarmAPI) listGBAlarms(c *gin.Context, in *gbalarm.ListGBAlarmInput) (any, error) {
+	if err := bindRange(c, &in.StartAt, &in.EndAt, false); err != nil {
+		return nil, err
+	}
 	ctx := web.WithContext(c.Request)
 	items, total, err := a.gbalarmCore.ListGBAlarms(ctx, in)
 	return gin.H{"items": items, "total": total}, err

@@ -74,8 +74,8 @@ func (d EventDB) List(ctx context.Context, in *event.ListEventInput) ([]*event.E
 	if in.Label != "" {
 		db = db.Where("label = ?", in.Label)
 	}
-	if in.StartMs > 0 && in.EndMs > 0 {
-		db = db.Where("started_at >= ? AND started_at <= ?", in.StartAt(), in.EndAt())
+	if !in.StartAt.IsZero() && !in.EndAt.IsZero() {
+		db = db.Where("started_at >= ? AND started_at <= ?", in.StartAt.Time, in.EndAt.Time)
 	}
 	if !in.BeforeAt.IsZero() {
 		db = db.Where("started_at < ?", in.BeforeAt)

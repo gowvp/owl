@@ -253,8 +253,10 @@ func TestAuthMiddleware(t *testing.T) {
 	})
 
 	t.Run("authURL网络不可达返回502", func(t *testing.T) {
-		// 使用 TEST-NET 地址模拟网络不可达，不产生实际网络流量
-		r, w := makeEngine(t, secret, "http://192.0.2.1:1")
+		// 关闭本地服务模拟连接失败，避免测试依赖外部网络和代理。
+		srv := httptest.NewServer(nil)
+		srv.Close()
+		r, w := makeEngine(t, secret, srv.URL)
 		req := httptest.NewRequest(http.MethodGet, "/test", nil)
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusBadGateway {

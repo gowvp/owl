@@ -219,7 +219,6 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 	expire := ctx.GetHeader("Expires")
 	if expire == "0" {
 		ctx.Log.Info("设备注销")
-		wsnotify.IPCWarn("设备已注销离线", ctx.DeviceID, dev.GetName())
 		g.logout(ctx.DeviceID, func(b *ipc.Device) error {
 			b.IsOnline = false
 			b.Address = ctx.Source.String()
@@ -244,7 +243,6 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 	// fmt.Printf(">>> %p\n", conn
 
 	ctx.Log.Info("设备注册成功")
-	wsnotify.IPCInfo("设备注册上线", ctx.DeviceID, dev.GetName())
 
 	respFn()
 

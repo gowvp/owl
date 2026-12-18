@@ -46,3 +46,20 @@ func IPCInfo(msg, deviceID, name string) {
 		fn(msg, deviceID, name)
 	}
 }
+
+var statusFunc atomic.Value
+
+func SetStatusFunc(fn func(id, name string, online bool)) { statusFunc.Store(fn) }
+
+// DeviceStatus is shared by WebSocket and robot delivery. Never infer a
+// transition from free-form IPC warnings (alarms, SIP failures, BYE, etc.).
+func DeviceStatus(id, name string, online bool) {
+	if online {
+		IPCInfo("设备上线", id, name)
+	} else {
+		IPCWarn("设备离线", id, name)
+	}
+	if fn, _ := statusFunc.Load().(func(string, string, bool)); fn != nil {
+		fn(id, name, online)
+	}
+}

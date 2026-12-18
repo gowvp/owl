@@ -36,8 +36,8 @@ func (d Recording) applyFilters(db *gorm.DB, in *recording.FindRecordingInput) *
 	if in.Stream != "" {
 		db = db.Where("stream = ?", in.Stream)
 	}
-	if in.StartMs > 0 && in.EndMs > 0 {
-		db = db.Where("started_at >= ? AND ended_at <= ?", in.StartAt(), in.EndAt())
+	if !in.StartAt.IsZero() && !in.EndAt.IsZero() {
+		db = db.Where("started_at >= ? AND ended_at <= ?", in.StartAt.Time, in.EndAt.Time)
 	}
 	if in.StartedAtBefore != nil {
 		db = db.Where("started_at < ?", orm.Time{Time: *in.StartedAtBefore})
