@@ -25,3 +25,16 @@ services:
         max-size: "100M"
     volumes:
       - ./data:/opt/media/bin/configs
+
+  # 可选：无真实摄像头/NVR 时的 GB28181 仿真设备（默认不启动）
+  # 启动：docker compose --profile sim up -d
+  protoforge:
+    image: suoten/protoforge:latest
+    profiles: ["sim"]
+    restart: unless-stopped
+    ports:
+      - "8000:8000" # ProtoForge Web 管理界面
+    environment:
+      - PROTOFORGE_ADMIN_PASSWORD=admin
+    volumes:
+      - ./protoforge-data:/app/data
