@@ -565,6 +565,8 @@ def is_package_doc(path):
 
 def assert_clean_package(package_dir):
     for path in package_dir.rglob("*"):
+        if path.suffix.casefold() in (".py", ".pyc", ".pyo"):
+            raise ValueError(f"Unexpected Python source or bytecode in package: {path}")
         if is_package_doc(path):
             raise ValueError(f"Unexpected documentation in package: {path}")
         if path.name.casefold() == "icon.png" and path.parent in (
@@ -788,8 +790,9 @@ def package(args):
             run(str(snap), "-version", timeout=10)
         if runtime_source:
             zlm_source["msvc_runtime"] = runtime_source
-        shutil.copytree(ROOT / "analysis", assets / "analysis",
-                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pt", "*.onnx", ".venv", "*.log"))
+        # Old portable updaters require this entry and replace the old Python tree with it.
+        if goos != "darwin":
+            (assets / "analysis").mkdir()
         notices = collect_notices(package_dir, tmp, web_source, zlm_source, player_source)
         assert_clean_package(package_dir)
 
@@ -849,7 +852,7 @@ def package(args):
             dest = output / (name + ".zip")
             with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
                 for path in package_dir.rglob("*"):
-                    if path.is_file():
+                    if path.is_file() or path == assets / "analysis":
                         z.write(path, path.relative_to(tmp))
         elif goos == "darwin":
             dest = output / (name + ".dmg")

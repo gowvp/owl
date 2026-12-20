@@ -1,0 +1,34 @@
+openapi: 3.1.0
+info:
+  title: 平台配置
+  version: "1.0.0"
+security:
+  - bearer: []
+paths:
+  /configs/info:
+    get:
+      tags: [admin/平台配置]
+      summary: 查询国标配置和运行环境能力
+      description: |
+        更新说明：
+        2026-12-20
+        - 新增 ai_analysis_supported；仅容器版为 true。
+      responses:
+        "200":
+          description: 当前平台配置信息
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sip, ai_analysis_supported]
+                properties:
+                  sip: {type: object, description: 国标 SIP 配置}
+                  ai_analysis_supported:
+                    type: boolean
+                    description: 当前运行环境是否支持 AI 分析，不代表配置已启用或进程已就绪。
+              example: {sip: {port: 15060}, ai_analysis_supported: false}
+        "401":
+          description: 登录凭证无效
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}

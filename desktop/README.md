@@ -60,7 +60,7 @@ Windows 和 Linux 使用便携模式，配置、数据库、录像、日志及 W
 - Linux：`owl` 同目录
 - macOS：`~/Library/Application Support/Owl`
 
-便携目录需要可写权限。自动升级仅替换可执行文件和 `www/`、`zlm/`、`player/`、`analysis/` 运行资源，不替换 `configs/`、`media/`、`logs/`、`webview/`。
+便携目录需要可写权限。自动升级仅替换可执行文件和 `www/`、`zlm/`、`player/` 等运行资源，不替换 `configs/`、`media/`、`logs/`、`webview/`。Windows/Linux 便携包保留空的 `analysis/` 来兼容旧更新器，升级时会替换旧的 Python 文件。
 旧版 Windows/Linux 数据目录不会删除或移动。原地自动升级时，如果新目录尚无 `configs/`，会先安全复制旧系统用户目录中的 `configs/`（含默认数据库、录像），保留原始文件；全新解压的独立实例不自动导入旧数据。如需手动迁移，请退出旧版，将原 `%APPDATA%\Owl\configs`（Windows）或 `${XDG_CONFIG_HOME:-$HOME/.config}/Owl/configs`（Linux）复制到新程序目录，避免覆盖已有配置。
 
 首次以本机服务模式成功初始化配置时，自动在上述数据目录下创建 `configs/config.toml` 与 `configs/zlm.ini`，同目录保留 SQLite、录像等数据。Windows/Linux 在解压目录查看 `configs/`，macOS 不写入 `owl.app` 内部，避免破坏应用包签名（签名会校验包内代码和资源）及升级时丢失数据；远程服务模式不启动本机服务，因此首次使用远程模式不生成本机服务配置。
@@ -75,8 +75,7 @@ Windows 和 Linux 使用便携模式，配置、数据库、录像、日志及 W
 ZLM 自身退出时主进程仍在的情况下会重启（例如 Owl 修改 RTC 端口后的重启）。
 不要独立运行打包内的 MediaServer。
 
-Python AI 源码随包分发，不强制安装模型或 Python 依赖；未安装 Python、依赖缺失或 AI 服务启动失败
-不会阻止 Owl 主服务启动。桌面模式找不到真实 Python 时直接跳过，启动命令失败不重试，每次退出后等待 10 秒，最多启动 6 次（包括首次），达到上限后停止重试。Windows 后台 Python、ZLM、FFmpeg/FFprobe 子进程不创建控制台窗口；Python 启动异常和导入错误写入 `configs/logs/ai-python.log`（保留最近一次运行）。可在 `config.toml` 中设置 `[Server.AI] Disabled = true` 禁用。
+桌面安装包不携带 AI 分析的 Python 源码，也不会启动 Python。需要 AI 分析时，请使用 [Docker 版本](https://github.com/gowvp/owl/blob/main/docker-compose.yml)。GB28181 设备报警不受影响。
 需要 FFmpeg 的按需 H.265 转码预览和录像功能，请将 FFmpeg 安装到 PATH（可在配置中指定 PreviewFFmpeg）。
 
 

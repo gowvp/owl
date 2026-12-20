@@ -1051,6 +1051,7 @@ func (w IOWriter) Write(b []byte) (int, error) {
 }
 
 var (
+	ErrAIContainerRequired = reason.NewError("ErrAIContainerRequired", "请使用 Docker 版本，以开启 AI 分析")
 	ErrAIGlobalDisabled    = reason.NewError("ErrAIGlobalDisabled", "AI 功能已在全局配置中禁用")
 	ErrAIServiceNotReady   = reason.NewError("ErrAIServiceNotReady", "AI 服务未初始化或连接失败")
 	ErrChannelNotSupported = reason.NewError("ErrChannelNotSupported", "不支持的通道类型")
@@ -1061,8 +1062,10 @@ func (a IPCAPI) enableAI(c *gin.Context, in *channelIDInput) (gin.H, error) {
 	channelID := in.ID
 	ctx := c.Request.Context()
 
-	// 检查全局 AI 配置
-	if a.uc.Conf.Server.AI.Disabled {
+	if !a.uc.Conf.AIAnalysisSupported {
+		return nil, ErrAIContainerRequired
+	}
+	if !a.uc.Conf.AIAnalysisEnabled() {
 		return nil, ErrAIGlobalDisabled
 	}
 	if a.uc.AIWebhookAPI.ai == nil {
@@ -1102,8 +1105,10 @@ func (a IPCAPI) disableAI(c *gin.Context, in *channelIDInput) (gin.H, error) {
 	channelID := in.ID
 	ctx := c.Request.Context()
 
-	// 检查全局 AI 配置
-	if a.uc.Conf.Server.AI.Disabled {
+	if !a.uc.Conf.AIAnalysisSupported {
+		return nil, ErrAIContainerRequired
+	}
+	if !a.uc.Conf.AIAnalysisEnabled() {
 		return nil, ErrAIGlobalDisabled
 	}
 	if a.uc.AIWebhookAPI.ai == nil {

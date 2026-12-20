@@ -201,6 +201,16 @@ class PlayerBundleTests(unittest.TestCase):
                 self.assertIn(notice, data)
             self.assertNotIn("obsolete manifest", data)
 
+    def test_desktop_distribution_excludes_python(self):
+        with TemporaryDirectory() as directory:
+            package = Path(directory)
+            analysis = package / "analysis"
+            analysis.mkdir()
+            build.assert_clean_package(package)  # Legacy portable update entry.
+            (analysis / "main.py").write_text("", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Unexpected Python source"):
+                build.assert_clean_package(package)
+
     def test_create_macos_icon(self):
         from PIL import Image
         with TemporaryDirectory() as directory:

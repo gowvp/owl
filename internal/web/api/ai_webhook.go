@@ -33,10 +33,14 @@ type AIWebhookAPI struct {
 
 // NewAIWebhookAPI 创建 AI Webhook API 实例
 func NewAIWebhookAPI(conf *conf.Bootstrap, eventCore event.Core, ipcCore ipc.Core) AIWebhookAPI {
+	var client *rpc.AIClient
+	if conf.AIAnalysisEnabled() {
+		client = rpc.NewAIClient("127.0.0.1:50051")
+	}
 	return AIWebhookAPI{
 		log:       slog.With("hook", "ai"),
 		conf:      conf,
-		ai:        rpc.NewAIClient("127.0.0.1:50051"),
+		ai:        client,
 		aiTasks:   conc.NewMap[string, struct{}](),
 		eventCore: eventCore,
 		ipcCore:   ipcCore,
@@ -101,6 +105,9 @@ func (a AIWebhookAPI) onStopped(c *gin.Context, in *AIStoppedInput) (AIWebhookOu
 func (a *AIWebhookAPI) StartAISyncLoop(ctx context.Context, smsCore sms.Core) {
 	a.smsCore = smsCore
 	a.smsCoreReady = true
+	if a.ai == nil {
+		return
+	}
 	go func() {
 		// 延迟 30 秒再首次同步，等待设备注册和 catalog 更新完成，避免读到过期状态
 		select {
@@ -127,7 +134,7 @@ func (a *AIWebhookAPI) StartAISyncLoop(ctx context.Context, smsCore sms.Core) {
 
 // syncAITasks 同步 AI 任务状态，确保数据库中 enabled_ai=true 的通道正在运行检测，enabled_ai=false 的已停止
 func (a *AIWebhookAPI) syncAITasks(ctx context.Context, smsCore sms.Core) {
-	if a.conf.Server.AI.Disabled || a.ai == nil {
+	if !a.conf.AIAnalysisEnabled() || a.ai == nil {
 		return
 	}
 
@@ -267,6 +274,9 @@ func (a *AIWebhookAPI) extractZoneConfig(ch *ipc.Channel) []*protos.AnalysisZone
 // ReloadAITask 停止再重启指定通道的 AI 任务，使区域、标签等配置立即生效
 // 需要 StartAISyncLoop 已调用（smsCore 已注入）
 func (a *AIWebhookAPI) ReloadAITask(ctx context.Context, ch *ipc.Channel) error {
+	if a.ai == nil {
+		return nil
+	}
 	if !a.smsCoreReady {
 		return fmt.Errorf("smsCore not initialized, StartAISyncLoop not called yet")
 	}

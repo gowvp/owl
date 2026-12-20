@@ -151,7 +151,7 @@ type localService struct {
 }
 
 // startLocal 将媒体启动委托给应用，避免桌面端重复占用媒体端口。
-func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpdater, smoke bool) (*localService, error) {
+func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpdater) (*localService, error) {
 	bc, err := layout.Prepare()
 	if err != nil {
 		return nil, err
@@ -160,9 +160,6 @@ func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpda
 	bc.DesktopCheckUpdate = updater.check
 	bc.DesktopPrepareUpdate = updater.prepare
 	app.SetBuildInfo(buildVersion, gitBranch, gitHash, buildTime)
-	if smoke {
-		bc.Server.AI.Disabled = true
-	}
 	lis, err := net.Listen("tcp", ":"+strconv.Itoa(bc.Server.HTTP.Port))
 	if err != nil {
 		return nil, fmt.Errorf("Owl HTTP listener: %w", err)
@@ -206,8 +203,8 @@ func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpda
 	go func() {
 		defer close(serverDone)
 		serverDone <- app.Serve(ctx, bc, app.Options{
-			WorkDir: layout.Data, AnalysisDir: filepath.Join(layout.Assets, "analysis"),
-			NativePath: layout.MediaExecutable(), OptionalAI: true, Listener: lis,
+			WorkDir: layout.Data, Desktop: true,
+			NativePath: layout.MediaExecutable(), Listener: lis,
 			StartNative: func(ctx context.Context, config string) (<-chan error, error) {
 				return desktop.StartMedia(ctx, layout, config)
 			},
@@ -281,7 +278,7 @@ func run(smoke bool, trial *loginAttempt) error {
 	}
 	var local *localService
 	if connectionErr == nil && connection.Mode == "local" {
-		local, connectionErr = startLocal(ctx, layout, updater, smoke)
+		local, connectionErr = startLocal(ctx, layout, updater)
 	}
 	stop := func() {
 		cancel()

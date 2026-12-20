@@ -72,12 +72,15 @@ func (a ConfigAPI) deleteConfig(c *gin.Context, in *configIDInput) (any, error) 
 }
 
 type getConfigInfoOutput struct {
-	SIP conf.SIP `json:"sip"`
+	SIP                 conf.SIP `json:"sip"`
+	AIAnalysisSupported bool     `json:"ai_analysis_supported"`
 }
 
-func (a ConfigAPI) getConfigInfo(c *gin.Context, _ *struct{}) (*getConfigInfoOutput, error) {
+func (a ConfigAPI) getConfigInfo(_ *gin.Context, _ *struct{}) (*getConfigInfoOutput, error) {
+	cfg := a.conf.Snapshot()
 	return &getConfigInfoOutput{
-		SIP: a.conf.Snapshot().Sip,
+		SIP:                 cfg.Sip,
+		AIAnalysisSupported: cfg.AIAnalysisSupported,
 	}, nil
 }
 

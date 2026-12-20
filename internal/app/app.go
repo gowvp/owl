@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -33,10 +34,9 @@ func Run(bc *conf.Bootstrap) {
 // Options 允许桌面端注入守护进程的启动方式，生命周期仍由 Serve 统一管理。
 type Options struct {
 	WorkDir     string
-	AnalysisDir string
 	NativePath  string
 	StartNative func(context.Context, string) (<-chan error, error)
-	OptionalAI  bool // Desktop AI is best-effort; stop repeated startup failures.
+	Desktop     bool
 	Listener    net.Listener
 	Ready       func()
 	WrapHandler func(http.Handler) http.Handler
@@ -93,8 +93,9 @@ func Serve(ctx context.Context, bc *conf.Bootstrap, opts Options) error {
 	// 校验并初始化 APISecret
 	initAPISecret(bc)
 
-	if !bc.Server.AI.Disabled {
-		go setupAIClient(ctx, fmt.Sprintf("http://127.0.0.1:%d/ai", bc.Server.HTTP.Port), bc.Debug, opts.AnalysisDir, opts.OptionalAI, filepath.Join(bc.ConfigDir, bc.Log.Dir, "ai-python.log"), bc.ConfigDir)
+	bc.AIAnalysisSupported = !opts.Desktop && runtime.GOOS == "linux" && inContainer(os.DirFS("/"))
+	if bc.AIAnalysisEnabled() {
+		go setupAIClient(ctx, fmt.Sprintf("http://127.0.0.1:%d/ai", bc.Server.HTTP.Port), bc.Debug)
 	}
 
 	handler, cleanUp, err := wireApp(bc, log, mediaHost(ctx, bc, opts))

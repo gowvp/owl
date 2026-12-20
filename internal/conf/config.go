@@ -3,12 +3,13 @@ package conf
 import "time"
 
 type Bootstrap struct {
-	editionOptions `toml:"-" json:"-"`
-	Debug          bool   `toml:"-" json:"-"`
-	BuildVersion   string `toml:"-" json:"-"`
-	ConfigDir      string `toml:"-" json:"-"`
-	WebDir         string `toml:"-" json:"-"`
-	ConfigPath     string `toml:"-" json:"-"`
+	editionOptions      `toml:"-" json:"-"`
+	Debug               bool   `toml:"-" json:"-"`
+	BuildVersion        string `toml:"-" json:"-"`
+	ConfigDir           string `toml:"-" json:"-"`
+	WebDir              string `toml:"-" json:"-"`
+	ConfigPath          string `toml:"-" json:"-"`
+	AIAnalysisSupported bool   `toml:"-" json:"-"`
 	// AISecret 进程内随机 UUID，用于 Python AI 回调鉴权，重启后失效，不写配置文件
 	AISecret string `toml:"-" json:"-"`
 
@@ -59,6 +60,11 @@ type ServerRecording struct {
 	RetainDays         int     `comment:"录像保留天数（超过则清理）"`
 	DiskUsageThreshold float64 `comment:"磁盘使用率阈值（百分比），超过则触发循环覆盖"`
 	SegmentSeconds     int     `comment:"MP4 切片时长（秒）"`
+}
+
+// AIAnalysisEnabled combines the runtime capability and the operator switch.
+func (b *Bootstrap) AIAnalysisEnabled() bool {
+	return b.AIAnalysisSupported && !b.Server.AI.Disabled
 }
 
 type ServerAI struct {
