@@ -18,6 +18,8 @@ paths:
         更新说明：
         2026-11-06
         - firewall 中 RTSP/RTMP 的 ports 优先采用在线媒体节点配置，ZLM 离线时使用官方默认值。
+        2026-12-20
+        - media.lan_ips 返回去重的本机内网 IPv4；sdp_ip 优先保留有效配置，否则在非容器环境推荐首个内网 IP。
         firewall 仅供说明，不修改防火墙、安全组或系统权限。
       responses:
         "200":
@@ -48,7 +50,10 @@ paths:
                       media:
                         type: object
                         properties:
-                          sdp_ip: {type: string}
+                          sdp_ip: {type: string, description: 推荐或已配置的收流地址}
+                          lan_ips:
+                            type: array
+                            items: {type: string, format: ipv4}
                           type: {type: string}
                       notes:
                         type: array
@@ -69,7 +74,7 @@ paths:
                             condition: {type: string}
                             description: {type: string}
     post:
-      summary: 初始化登录账号和可选接入配置
+      summary: 初始化登录账号、国标收流地址及可选配置
       tags: [admin/账号初始化]
       security: []
       description: |
@@ -78,6 +83,9 @@ paths:
         以 RSA-2048 OAEP、SHA-256（MGF1 同为 SHA-256）加密并 Base64 编码为 data。
         凭据 JSON 的 UTF-8 长度不得超过 190 字节，username 最多 64 字节、password 最多 128 字节。
         确认密码在网页校验，不上传；其他表单字段不加密，部署应使用 HTTPS。
+        更新说明：
+        2026-12-20
+        - media.sdp_ip 改为必填；仅接收设备可达的 IPv4 或主机名，不接受回环、链路本地、IPv6 或带端口的地址。
         可选项省略时保持原值；onvif_password 为空时也保留原值。
         不允许改变 SIP 监听端口，国标域由 ID 前十位自动派生。
         成功后回到登录页，不自动登录；restart_required=true 时需重启使 SIP/ONVIF 完整生效。
@@ -88,7 +96,7 @@ paths:
           application/json:
             schema:
               type: object
-              required: [data]
+              required: [data, media]
               properties:
                 data:
                   type: string
@@ -114,11 +122,13 @@ paths:
                       description: 可省略；如提交必须与部署端口一致
                 media:
                   type: object
+                  required: [sdp_ip]
                   properties:
                     sdp_ip:
                       type: string
                       maxLength: 253
-                      description: 国标收流地址，设备可达的 IPv4 或主机名；省略时保留原值
+                      minLength: 1
+                      description: 国标收流地址，设备可达的 IPv4 或主机名
                 onvif_password:
                   type: string
                   maxLength: 128

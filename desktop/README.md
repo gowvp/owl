@@ -11,7 +11,7 @@ Windows 任务栏托盘、macOS 顶部状态栏菜单为「打开桌面端」「
 
 在桌面窗口的原生菜单「设置 → 服务端连接…」打开设置（macOS：Command + ,；Windows/Linux：Ctrl + ,）。
 
-- **本机服务**（默认）：启动内置 Owl 和 ZLMediaKit，支持本机及局域网浏览器访问，保留内置 libmpv 播放能力。
+- **本机服务**（默认）：启动内置 Owl 和 Go-ZLM，支持本机及局域网浏览器访问，保留内置 libmpv 播放能力。
 - **远程服务**：输入已经部署的 Owl 服务端地址，如 `http://192.168.1.10:15123` 或 `https://owl.example.com`。外网连接建议使用有效证书的 HTTPS。直接加载该服务的 `/web/`，无需启动本机 Owl、ZLM、AI 或占用本机服务端口。登录、设备和录像都属于目标服务；远程网页通过仅授权当前服务器源的本机播放桥使用内置 libmpv，不获得本机升级或设置权限。
 - 保存后自动退出并重新启动桌面端。切换到远程服务会停止本机服务及其客户端连接，但不删除任何本机配置、数据库或录像。连接设置独立持久化在数据目录的 `configs/desktop.json`，升级时保留。
 - 即使远程服务不可达，仍能从原生菜单切换地址。如果本机服务启动失败（例如端口被占用），桌面端直接显示连接设置，允许切换到远程服务。托盘的「打开网页端」打开当前连接的服务。
@@ -35,22 +35,14 @@ Linux 交叉编译或本机测试可用 `--purego`，运行时仍需要 GTK3、W
 产物位于 `build/desktop/`。Windows 解压后运行 `owl.exe`；Linux 解压运行 `./owl`；
 macOS 打开 `owl-desktop-darwin-arm64.dmg`，将 `owl.app` 拖至 Applications 后运行（本地构建为 ad-hoc 签名，公开分发如需公证应使用自己的开发者证书）。
 
-### 前端及 ZLMediaKit 来源
+### 前端与媒体引擎
 
 - Web：直接从 [gb28181_web Release](https://github.com/gowvp/gb28181_web/releases) 下载 `www.zip`，校验 SHA256，原样解压到包内 `www/`。无需 Node.js、Yarn、npm 或重新编译前端；`--web-tag` 可指定发布标签。
   桌面专用的原生播放器适配器由 Wails 注入窗口，不修改 Release 中的 HTML、JS 或 CSS 文件。普通浏览器完全使用原版 Web 页面。
-- Linux amd64/arm64：下载 [BenLocal/ZLMediaKit-Build](https://github.com/BenLocal/ZLMediaKit-Build/releases)
-  发布的 master noffmpeg 预编译包，避免运行时依赖旧版本 libav*；可用 `--zlm-release-tag` 固定版本。
-- Windows amd64、macOS arm64：优先使用 [ZLMediaKit 官方 Actions](https://github.com/ZLMediaKit/ZLMediaKit/actions)
-  的 Windows / macOS master 已编译产物。设置 `ZLM_ARTIFACT_TOKEN`（对公开上游有 Actions 读取权限的 token）
-  可直接下载；不设置时通过 nightly.link 下载同一产物并校验官方 SHA256。可用 `--zlm-artifact-id` 固定仍未过期的下载 ID。
-  GitHub Actions 产物会过期；不使用 PR 产物。
-- 若已有可信预编译包，可使用 `--zlm-archive path/to/archive.zip --zlm-sha256 <SHA256>`，
-  不需要下载 ZLM，也不会编译 ZLM。包内必须包含唯一、架构正确且第三方依赖静态链接的 `MediaServer[.exe]`。
+- Go-ZLM 与 Owl 编译为同一程序，不下载或启动独立的 ZLMediaKit MediaServer。保留原有 `zlm/` 目录，供快照工具和更新器使用。包内精简 FFmpeg 也用于国标模拟器的 H.264/H.265 MP4 播放，无需另装。
+- 为兼容旧桌面更新器，`zlm/MediaServer[.exe]` 是仅响应 `-v` 的升级探针，不包含流媒体能力，也不会被 Owl 正常启动调用。新更新器不再依赖此文件。旧的 `native-zlm` 引擎偏好会按 Go-ZLM 使用。
 
-所有自动下载都校验 GitHub 提供的 SHA256，打包会检查 ZLM 二进制架构和第三方静态依赖（仅允许系统基础库及微软 VC 运行库）；不会打包 ZLM 的第三方动态库，也绝不编译 ZLM 源码。Windows 官方 ZLM 的 VC14 C++ 运行库由构建机 Visual Studio 的 x64 Redistributable CRT 目录提取所需 DLL 并随包分发，用户无需安装 VC 运行库；其他构建机可通过 `OWL_MSVC_REDIST_DIR` 指定官方 x64 CRT 目录。原生构建会执行 `MediaServer -v`
-确认依赖可加载；发布 CI 还会启动临时 Owl 与 ZLM 实例检查 `/health`、`/web/`，并验证父进程强制退出后的子进程清理。构建日志记录实际下载来源。必要的授权声明嵌入可执行文件，执行 `owl --notices` 查看，或 `owl.exe --notices notices.txt` 导出；发行包不再单独包含 README、LICENSE、licenses 目录或 sources.json。Windows 图标嵌入 PE 资源，托盘图标嵌入可执行文件，不另设 icon.png。不会提交 ZLM 二进制。发布工作流自动构建四种架构，
-可在 Actions 手动触发构建，选择 `macos` 仅重建 macOS，选择 `windows` 仅重建 Windows，或选择 `windows-macos` 仅重建这两个平台，填写已有 Release 标签可补齐失败的发行包（不修改 Git 标签）；可选仓库 secret `ZLM_ARTIFACT_TOKEN` 用于直接取得官方二进制。
+构建日志记录实际下载来源。必要的授权声明嵌入可执行文件，执行 `owl --notices` 查看。发布工作流可按需重建单个平台的桌面包。
 
 ## 数据目录与运行
 
@@ -68,12 +60,9 @@ Windows 和 Linux 使用便携模式，配置、数据库、录像、日志及 W
 默认 Owl HTTP 15123、SIP 15060、ZLM HTTP 18080、RTSP 18554、RTMP 1935、RTP 20000–20100。
 首次使用前端初始化界面设置账户及设备接入地址；局域网设备接入需要正确设置媒体 SDP IP 与本机防火墙。
 修改 ZLM HTTP 端口时需要在两个配置文件中同步修改后重启。已有配置不会被覆盖。
-应用日志见 `desktop.log` 和 `configs/logs/`，ZLM 日志在 `logs/zlm/`。
+应用日志见 `desktop.log` 和 `configs/logs/`。
 
-桌面应用通过 exec 启动独立监护子进程，再由监护进程 exec 启动前台 MediaServer。
-主进程正常退出或被系统强制终止时，匿名管道的写端关闭，监护进程收到 EOF、停止并回收 MediaServer。
-ZLM 自身退出时主进程仍在的情况下会重启（例如 Owl 修改 RTC 端口后的重启）。
-不要独立运行打包内的 MediaServer。
+Go-ZLM 与 Owl 同进程启动和退出。
 
 桌面安装包不携带 AI 分析的 Python 源码，也不会启动 Python。需要 AI 分析时，请使用 [Docker 版本](https://github.com/gowvp/owl/blob/main/docker-compose.yml)。GB28181 设备报警不受影响。
 需要 FFmpeg 的按需 H.265 转码预览和录像功能，请将 FFmpeg 安装到 PATH（可在配置中指定 PreviewFFmpeg）。

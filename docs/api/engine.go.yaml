@@ -26,7 +26,7 @@ paths:
               type: object
               required: [mode, confirm]
               properties:
-                mode: {type: string, enum: [remote-zlm, go-zlm, native-zlm, lal], description: 依次为外部 ZLM、内嵌 Go-ZLM、本机原生 MediaServer 和旧版 StreamSvr（Lalmax Pro）}
+                mode: {type: string, enum: [remote-zlm, go-zlm, lal], description: 依次为外部 ZLM、内嵌 Go-ZLM和旧版 StreamSvr}
                 confirm: {type: boolean, const: true, description: 用户已经确认中断}
             example: {mode: go-zlm, confirm: true}
       responses:
@@ -65,18 +65,17 @@ components:
             type: object
             required: [preferred, active, online, available]
             properties:
-              preferred: {type: string, enum: [auto, remote-zlm, go-zlm, native-zlm, lal], description: 已保存的偏好，auto 表示自动选择}
-              active: {type: string, enum: ["", remote-zlm, go-zlm, native-zlm, lal], description: 当前选择，空字符串表示未运行}
+              preferred: {type: string, enum: [auto, remote-zlm, go-zlm, lal], description: 已保存的偏好，auto 表示自动选择}
+              active: {type: string, enum: ["", remote-zlm, go-zlm, lal], description: 当前选择，空字符串表示未运行}
               online: {type: boolean, description: 最近一次连接及回调设置是否成功}
               available:
                 type: object
-                required: [remote-zlm, go-zlm, native-zlm, lal]
+                required: [remote-zlm, go-zlm, lal]
                 properties:
                   remote-zlm: {type: boolean, description: 外部 ZLM 地址已配置}
                   go-zlm: {type: boolean, description: 支持内嵌 Go-ZLM}
-                  native-zlm: {type: boolean, description: 本机已安装可执行的 MediaServer}
-                  lal: {type: boolean, description: 旧版 StreamSvr（Lalmax Pro） 地址已配置}
-          example: {preferred: auto, active: remote-zlm, online: false, available: {remote-zlm: true, go-zlm: true, native-zlm: false, lal: true}}
+                  lal: {type: boolean, description: 旧版 StreamSvr 地址已配置}
+          example: {preferred: auto, active: remote-zlm, online: false, available: {remote-zlm: true, go-zlm: true, lal: true}}
     Unauthorized:
       description: 登录凭证无效
       content:

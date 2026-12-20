@@ -9,6 +9,9 @@ paths:
       tags:
       - admin/设备状态推送
       summary: 读取推送配置
+      description: |
+        2026-12-20
+        - 支持国标报警、AI 检测告警、系统警告三个独立通知开关。
       responses:
         '200':
           description: 地址与密钥已脱敏
@@ -18,6 +21,9 @@ paths:
       tags:
       - admin/设备状态推送
       summary: 保存推送配置
+      description: |
+        2026-12-20
+        - 支持国标报警、AI 检测告警、系统警告三个独立通知开关。
       responses:
         '200':
           description: 成功
@@ -34,6 +40,15 @@ paths:
                   type: boolean
                 offline:
                   type: boolean
+                gb_alarm:
+                  type: boolean
+                  description: 国标设备报警入库后推送
+                ai_alarm:
+                  type: boolean
+                  description: AI 检测告警入库后推送
+                system_warning:
+                  type: boolean
+                  description: 系统警告（例如磁盘和媒体服务异常）
                 wecom:
                   type: object
                   properties:

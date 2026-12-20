@@ -1,0 +1,122 @@
+openapi: 3.1.0
+info:
+  title: Owl 内嵌国标模拟器
+  version: 1.0.0
+  description: 仅管理员可用。配置写入 simulator.toml；只能注册到当前 Owl 实例。视频须手动上传，不提供默认视频。
+security:
+  - adminToken: []
+paths:
+  /simulator:
+    get:
+      summary: 读取模拟器状态
+      responses: &state
+        '200':
+          description: 当前状态，包含通道和配置；不返回 SIP 密码
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimulatorState'
+        '400':
+          description: 请求或当前状态不允许该操作
+        '403':
+          description: 仅管理员可用
+        '503':
+          description: 无法加载 TOML
+  /simulator/config:
+    put:
+      summary: 保存设备配置
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [Device]
+              properties:
+                Device:
+                  type: string
+                  pattern: '^[0-9]{20}$'
+                Password:
+                  type: string
+                  description: 省略保留原值；空字符串清除
+      responses: *state
+  /simulator/start:
+    post:
+      summary: 注册到本机 SIP 服务
+      description: 须已上传视频并添加至少一个模拟通道。
+      responses: *state
+  /simulator/stop:
+    post:
+      summary: 注销模拟设备并保留配置
+      responses: *state
+  /simulator/channel:
+    post:
+      summary: 更新模拟通道并立即持久化
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [Event, ID]
+              properties:
+                Event:
+                  type: string
+                  enum: [ADD, DEL, ON, OFF, UPDATE]
+                ID:
+                  type: string
+                  pattern: '^[0-9]{20}$'
+                Name:
+                  type: string
+                  description: 新增或重命名时必填
+      responses: *state
+  /simulator/video:
+    post:
+      summary: 上传 MP4 视频，替换模拟器的视频源
+      description: 最大 256 MiB，支持 H.264 和 H.265，须先停止模拟器。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [video]
+              properties:
+                video:
+                  type: string
+                  format: binary
+      responses: *state
+components:
+  securitySchemes:
+    adminToken:
+      type: http
+      scheme: bearer
+  schemas:
+    SimulatorState:
+      type: object
+      properties:
+        Running: {type: boolean}
+        Registered: {type: boolean}
+        Subscribed: {type: boolean}
+        Streams: {type: integer}
+        Source: {type: string}
+        HasPassword: {type: boolean}
+        Config:
+          type: object
+          properties:
+            Server: {type: string}
+            Platform: {type: string}
+            Device: {type: string}
+            Password: {type: string, description: 固定为空，不回传密码}
+            SubscriptionSeconds: {type: integer}
+        Channels:
+          type: array
+          items:
+            type: object
+            properties:
+              ID: {type: string}
+              Name: {type: string}
+              Online: {type: boolean}
+        Log:
+          type: [array, 'null']
+          items: {type: string}

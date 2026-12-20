@@ -1,0 +1,92 @@
+openapi: "3.1.0"
+info:
+  title: 国标收流地址候选
+  version: "1.0.0"
+paths:
+  /init/receive-addresses:
+    get:
+      summary: 首次引导中的收流地址候选
+      tags: [admin/账号初始化]
+      security: []
+      description: 未初始化时可用；建议在用户打开地址下拉框后请求。已初始化后不公开地址。
+      responses:
+        "200":
+          $ref: "#/components/responses/ReceiveAddresses"
+        "400":
+          description: 账号已初始化
+        "429":
+          description: 请求过于频繁
+  /media_servers/receive-addresses:
+    get:
+      summary: 获取流媒体设置的收流地址候选
+      tags: [admin/流媒体]
+      security: [{bearerAuth: []}]
+      responses:
+        "200":
+          $ref: "#/components/responses/ReceiveAddresses"
+        "401":
+          description: 未通过认证
+  /media_servers/{id}:
+    put:
+      summary: 保存默认流媒体收流配置
+      tags: [admin/流媒体]
+      security: [{bearerAuth: []}]
+      description: |
+        仅支持默认流媒体 local。保存不切换流媒体引擎。
+        更新说明：
+        2026-12-20
+        - sdp_ip 必填；允许设备可达的 IPv4 或主机名。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: {type: string, const: local}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sdp_ip]
+              properties:
+                sdp_ip: {type: string, minLength: 1, maxLength: 253}
+                ip: {type: string}
+                hook_ip: {type: string}
+                secret: {type: string}
+                type: {type: string}
+      responses:
+        "200":
+          description: 已保存的流媒体配置
+        "400":
+          description: 地址或流媒体节点无效
+        "401":
+          description: 未通过认证
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  responses:
+    ReceiveAddresses:
+      description: 本机网络候选；检测不到公网出口时，仍返回可用内网 IP。不保证 GB28181 设备可达。
+      headers:
+        Cache-Control:
+          schema: {type: string, const: no-store}
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [lan_ips]
+            properties:
+              lan_ips:
+                type: array
+                uniqueItems: true
+                items: {type: string, format: ipv4}
+                description: 本机内网 IPv4（容器部署时可能为容器专用地址）
+              public_ip:
+                type: string
+                format: ipv4
+                description: Owl 请求 B 站 IP 查询接口时的公网出口；不可用时省略
+          example:
+            lan_ips: ["192.168.1.10", "10.0.0.5"]
+            public_ip: "203.0.113.10"
