@@ -34,16 +34,16 @@ p{color:#758297;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13
 <label>平台国标编号<input name="Platform" pattern="[0-9]{20}" value="34010000002000000001" required></label>
 <label>模拟设备编号<input name="Device" pattern="[0-9]{20}" value="34010000001110000001" required></label>
 <label>注册密码<input name="Password" type="password" autocomplete="off" placeholder="平台未设置密码时留空"></label>
-<button class="primary" id="control">注册设备</button></form>
+<button type="button" id="save-config">保存配置</button><button class="primary" id="control">注册设备</button></form>
 <div id="error" role="alert"></div>
-<p>使用测试设备编号，避免与真实设备冲突。密码仅保存在内存中。</p>
+<p>使用测试设备编号，避免与真实设备冲突。配置保存至本机 TOML。</p>
 </section>
 <aside>
-<section><div class="row"><h2 style="margin:0">推流视频源</h2><div class="row"><button id="reset" hidden>恢复测试图</button><button id="source">选择 MP4</button></div></div>
-<div id="clip" style="overflow-wrap:anywhere;margin-top:8px">内置测试图</div>
+<section><div class="row"><h2 style="margin:0">推流视频源</h2><div class="row"><button id="source">选择 MP4</button></div></div>
+<div id="clip" style="overflow-wrap:anywhere;margin-top:8px">未选择视频</div>
 <p>平台点播时循环推流。支持 H.264 / H.265 视频，切换后下次点播生效。</p></section>
 <section><div class="row"><strong style="font-size:16px">模拟通道 <small id="count"></small></strong><button id="add" disabled>＋ 添加通道</button></div>
-<div id="rows"></div><p>订阅生效后自动推送目录变化。测试图提供主子码流，MP4 使用原视频分辨率。</p></section>
+<div id="rows"></div><p>订阅生效后自动推送目录变化。MP4 使用原视频分辨率。</p></section>
 <section><h2>信令日志</h2><pre id="log"></pre></section>
 </aside></main>
 <dialog id="editor"><form id="edit"><h2 id="title"></h2>
@@ -66,8 +66,12 @@ async function call(path,data={}){
 }
 function tag(id,on,text){$(id).className='tag'+(on?' on':'');$(id).textContent=text}
 function render(s){
- $('clip').textContent=s.Source
- $('reset').hidden=!s.Custom
+ if(!current.Config){
+  for(const input of form.querySelectorAll('input'))input.value=s.Config?.[input.name]||''
+ }
+ $('clip').textContent=s.Source||'未选择视频'
+ $('source').disabled=s.Running
+ $('save-config').disabled=s.Running
  $('version').textContent='GB/T 28181 · '+s.Version
  tag('reg',s.Registered,s.Registered?'已注册':s.Running?'等待注册':'未注册')
  tag('sub',s.Subscribed,s.Subscribed?'目录已订阅':'目录未订阅')
@@ -75,7 +79,7 @@ function render(s){
  for(const input of form.querySelectorAll('input'))input.disabled=s.Running
  $('control').textContent=s.Running?'注销并停止':'注册设备'
  $('control').className=s.Running?'danger':'primary'
- $('add').disabled=!s.Running
+ $('add').disabled=false
  const log=$('log'),text=(s.Log||[]).join('\n')||'等待连接平台…'
  if(text!==log.textContent){log.textContent=text;log.scrollTop=log.scrollHeight}
  if(JSON.stringify(s.Channels)!==JSON.stringify(current.Channels)){
@@ -112,12 +116,13 @@ $('cancel').onclick=()=>$('editor').close()
 $('add').onclick=()=>openEditor('ADD')
 edit.onsubmit=async e=>{e.preventDefault();const data={Event:edit.dataset.action,...Object.fromEntries(new FormData(edit))};$('editor').close();await call('channel',data)}
 form.onsubmit=async e=>{e.preventDefault();$('control').disabled=true;await call(current.Running?'stop':'start',Object.fromEntries(new FormData(form)));$('control').disabled=false}
+$('save-config').onclick=()=>{if(form.reportValidity())call('save',Object.fromEntries(new FormData(form)))}
 let picking=false
-for(const key of ['source','reset'])$(key).onclick=async()=>{
+$('source').onclick=async()=>{
  picking=true
- $('source').disabled=$('reset').disabled=true
- await call(key)
- $('source').disabled=$('reset').disabled=false
+ $('source').disabled=true
+ await call('source')
+ $('source').disabled=Boolean(current.Running)
  picking=false
 }
 async function poll(){if(!picking)await call('state');setTimeout(poll,900)}poll()

@@ -1,0 +1,240 @@
+package gbsim
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+
+	"github.com/pelletier/go-toml/v2"
+)
+
+type settings struct {
+	Config    Config
+	Channels  []Channel
+	Video     string
+	VideoName string
+}
+
+type SessionState struct {
+	State
+	Config  Config
+	Running bool
+	Source  string
+}
+
+// Session owns the device and serializes all writes to its TOML configuration.
+type Session struct {
+	mu       sync.Mutex
+	path     string
+	settings settings
+	device   *Device
+	closed   bool
+}
+
+func OpenSession(path string, defaults Config) (*Session, error) {
+	s := &Session{path: path, settings: settings{Config: defaults, Channels: []Channel{}}}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := toml.Unmarshal(data, &s.settings); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Session) save(next settings) error {
+	data, err := toml.Marshal(next)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".simulator-*.toml")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.Write(data)
+	syncErr := f.Sync()
+	if err := errors.Join(writeErr, syncErr, f.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), s.path); err != nil {
+		return err
+	}
+	s.settings = next
+	return nil
+}
+
+func (s *Session) Status() SessionState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state := State{Channels: append([]Channel{}, s.settings.Channels...)}
+	if s.device != nil {
+		state = s.device.State()
+	}
+	return SessionState{State: state, Config: s.settings.Config, Running: s.device != nil, Source: s.settings.VideoName}
+}
+
+func (s *Session) Save(cfg Config) error {
+	return s.SaveConfig(cfg, &cfg.Password)
+}
+
+// SaveConfig keeps the previous password unless a new value is supplied.
+func (s *Session) SaveConfig(cfg Config, password *string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.device != nil {
+		return errors.New("请先停止模拟器")
+	}
+	cfg.Password = s.settings.Config.Password
+	if password != nil {
+		cfg.Password = *password
+	}
+	if !validID.MatchString(cfg.Platform) || !validID.MatchString(cfg.Device) || cfg.Device == cfg.Platform {
+		return errors.New("平台与设备编号应为不同的 20 位数字")
+	}
+	host, port, err := net.SplitHostPort(cfg.Server)
+	n, parseErr := strconv.Atoi(port)
+	if err != nil || host == "" || parseErr != nil || n < 1 || n > 65535 {
+		return errors.New("请输入有效的平台地址和端口")
+	}
+	next := s.settings
+	next.Config = cfg
+	return s.save(next)
+}
+
+func (s *Session) Start(tool string) error { return s.StartLocal(tool, "", "") }
+
+func (s *Session) StartLocal(tool, server, platform string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.device != nil {
+		return errors.New("模拟器已关闭或正在运行")
+	}
+	if s.settings.Video == "" {
+		return errors.New("请先选择视频")
+	}
+	if len(s.settings.Channels) == 0 {
+		return errors.New("请先添加模拟通道")
+	}
+	src, err := OpenMP4(tool, s.settings.Video)
+	if err != nil {
+		return err
+	}
+	cfg := s.settings.Config
+	if server != "" {
+		cfg.Server = server
+		cfg.Platform = platform
+	}
+	s.device, err = start(cfg, s.settings.Channels, src)
+	return err
+}
+
+func (s *Session) Video(tool, file, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.video(tool, file, name)
+}
+
+func (s *Session) video(tool, file, name string) error {
+	if s.closed || s.device != nil {
+		return errors.New("请先停止模拟器")
+	}
+	if _, err := OpenMP4(tool, file); err != nil {
+		return err
+	}
+	next := s.settings
+	next.Video = file
+	next.VideoName = name
+	return s.save(next)
+}
+
+func (s *Session) Upload(tool, name string, r io.Reader) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.device != nil {
+		return errors.New("请先停止模拟器")
+	}
+	const maxSize = 256 << 20
+	dir := filepath.Join(filepath.Dir(s.path), "simulator-videos")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "video-*.mp4")
+	if err != nil {
+		return err
+	}
+	n, copyErr := io.Copy(f, io.LimitReader(r, maxSize+1))
+	if err = errors.Join(copyErr, f.Sync(), f.Close()); err == nil && (n == 0 || n > maxSize) {
+		err = fmt.Errorf("视频须大于 0 且不超过 %d MiB", maxSize>>20)
+	}
+	prev := s.settings.Video
+	if err == nil {
+		err = s.video(tool, f.Name(), filepath.Base(name))
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return err
+	}
+	if filepath.Dir(prev) == dir && prev != f.Name() {
+		_ = os.Remove(prev)
+	}
+	return nil
+}
+
+func (s *Session) Change(event, id, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("模拟器已关闭")
+	}
+	save := func(channels []Channel) error {
+		next := s.settings
+		next.Channels = channels
+		return s.save(next)
+	}
+	if s.device != nil {
+		return s.device.change(event, id, name, save)
+	}
+	channels, _, err := channelChange(s.settings.Channels, event, id, name)
+	if err != nil {
+		return err
+	}
+	return save(channels)
+}
+
+func (s *Session) Stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stop()
+}
+
+func (s *Session) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	s.stop()
+}
+
+func (s *Session) stop() {
+	if s.device != nil {
+		s.device.Close()
+		s.device = nil
+	}
+}

@@ -19,8 +19,7 @@ var index []byte
 type interfaceHandler struct {
 	mu      sync.Mutex
 	version string
-	device  *gbsim.Device
-	source  *gbsim.MP4
+	sim     *gbsim.Session
 	pick    func() (string, error)
 	tool    string
 	closed  bool
@@ -30,10 +29,7 @@ func (h *interfaceHandler) close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.closed = true
-	if h.device != nil {
-		h.device.Close()
-		h.device = nil
-	}
+	h.sim.Close()
 	if h.tool != "" {
 		os.RemoveAll(filepath.Dir(h.tool))
 		h.tool = ""
@@ -75,40 +71,28 @@ func (h *interfaceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/save":
+		err = h.sim.Save(in.Config)
 	case "/start":
-		if h.device != nil {
-			http.Error(w, "已有设备正在运行", 409)
-			return
-		}
-		h.device, err = gbsim.Start(in.Config)
-		if err == nil {
-			h.device.SetSource(h.source)
-		}
-	case "/source", "/reset":
-		var src *gbsim.MP4
-		if r.URL.Path == "/source" {
-			if file == "" {
-				break
-			}
-			src, err = h.chooseSource(file)
+		var tool string
+		if err = h.sim.Save(in.Config); err == nil {
+			tool, err = h.prepareTool()
 		}
 		if err == nil {
-			h.source = src
-			if h.device != nil {
-				h.device.SetSource(src)
+			err = h.sim.Start(tool)
+		}
+	case "/source":
+		if file != "" {
+			var tool string
+			tool, err = h.prepareTool()
+			if err == nil {
+				err = h.sim.Video(tool, file, filepath.Base(file))
 			}
 		}
 	case "/stop":
-		if h.device != nil {
-			h.device.Close()
-			h.device = nil
-		}
+		h.sim.Stop()
 	case "/channel":
-		if h.device == nil {
-			http.Error(w, "请先注册设备", 409)
-			return
-		}
-		err = h.device.Change(in.Event, in.ID, in.Name)
+		err = h.sim.Change(in.Event, in.ID, in.Name)
 	case "/state":
 	default:
 		http.NotFound(w, r)
@@ -118,16 +102,9 @@ func (h *interfaceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 400)
 		return
 	}
-	var state gbsim.State
-	if h.device != nil {
-		state = h.device.State()
-	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(struct {
-		gbsim.State
+		gbsim.SessionState
 		Version string
-		Running bool
-		Source  string
-		Custom  bool
-	}{state, h.version, h.device != nil, h.source.Label(), h.source != nil})
+	}{h.sim.Status(), h.version})
 }

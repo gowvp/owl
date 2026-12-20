@@ -3,7 +3,6 @@ package gbsim
 import (
 	"bytes"
 	"context"
-	_ "embed"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -13,13 +12,8 @@ import (
 	"time"
 )
 
-// Two seconds of FFmpeg testsrc, 10 fps, AUD delimiters and an IDR each second.
-//
-//go:embed 640x360.h264
-var mainVideo []byte
-
-//go:embed 320x180.h264
-var subVideo []byte
+// Test fixtures are injected only by the test build.
+var mainVideo, subVideo []byte
 
 type stream struct {
 	started      bool
@@ -162,6 +156,9 @@ func (d *Device) push(id string, s *stream) {
 		clip = subVideo
 	}
 	frames := bytes.Split(clip, []byte{0, 0, 0, 1, 9})[1:]
+	if len(frames) == 0 {
+		return
+	}
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 

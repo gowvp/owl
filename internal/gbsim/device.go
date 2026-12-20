@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/textproto"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +53,10 @@ var validID = regexp.MustCompile(`^[0-9]{20}$`)
 
 func token() string { return rand.Text()[:16] }
 func Start(cfg Config) (*Device, error) {
+	return start(cfg, nil, nil)
+}
+
+func start(cfg Config, channels []Channel, source *MP4) (*Device, error) {
 	if !validID.MatchString(cfg.Platform) || !validID.MatchString(cfg.Device) || cfg.Device == cfg.Platform {
 		return nil, errors.New("平台与设备编号应为不同的 20 位数字")
 	}
@@ -64,7 +69,11 @@ func Start(cfg Config) (*Device, error) {
 		return nil, err
 	}
 	d := &Device{cfg: cfg, conn: conn, tag: token(), call: token(), streams: make(map[string]*stream)}
-	d.state.Channels = []Channel{{cfg.Device[:10] + "1320000001", "模拟摄像机 01", true}}
+	d.source = source
+	d.state.Channels = channels
+	if channels == nil {
+		d.state.Channels = []Channel{{cfg.Device[:10] + "1320000001", "模拟摄像机 01", true}}
+	}
 	d.register(3600)
 	go d.run()
 	return d, nil
@@ -351,44 +360,61 @@ func (d *Device) notify(channels []Channel, event string) {
 	}
 }
 func (d *Device) Change(event, id, name string) error {
+	return d.change(event, id, name, nil)
+}
+
+func (d *Device) change(event, id, name string, save func([]Channel) error) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	channels, ch, err := channelChange(d.state.Channels, event, id, name)
+	if err != nil {
+		return err
+	}
+	if save != nil {
+		if err := save(channels); err != nil {
+			return err
+		}
+	}
+	d.state.Channels = channels
+	if event == "OFF" || event == "DEL" {
+		for call, stream := range d.streams {
+			if stream.channel == id {
+				stream.cancel()
+				delete(d.streams, call)
+			}
+		}
+	}
+	d.notify([]Channel{ch}, event)
+	return nil
+}
+
+func channelChange(previous []Channel, event, id, name string) ([]Channel, Channel, error) {
 	name = strings.TrimSpace(name)
 	if !validID.MatchString(id) || len(name) > 96 || ((event == "ADD" || event == "UPDATE") && name == "") {
-		return errors.New("请填写 20 位通道编号和有效名称")
+		return nil, Channel{}, errors.New("请填写 20 位通道编号和有效名称")
 	}
-	for i, ch := range d.state.Channels {
+	channels := append([]Channel{}, previous...)
+	for i, ch := range channels {
 		if ch.ID != id {
 			continue
 		}
 		switch event {
 		case "DEL":
-			d.state.Channels = append(d.state.Channels[:i], d.state.Channels[i+1:]...)
+			channels = slices.Delete(channels, i, i+1)
 		case "ON", "OFF":
-			d.state.Channels[i].Online = event == "ON"
-			ch = d.state.Channels[i]
+			ch.Online = event == "ON"
+			channels[i] = ch
 		case "UPDATE":
-			d.state.Channels[i].Name = name
-			ch = d.state.Channels[i]
+			ch.Name = name
+			channels[i] = ch
 		default:
-			return errors.New("通道编号重复或操作无效")
+			return nil, Channel{}, errors.New("通道编号重复或操作无效")
 		}
-		if event == "OFF" || event == "DEL" {
-			for call, s := range d.streams {
-				if s.channel == id {
-					s.cancel()
-					delete(d.streams, call)
-				}
-			}
-		}
-		d.notify([]Channel{ch}, event)
-		return nil
+		return channels, ch, nil
 	}
-	if event != "ADD" || len(d.state.Channels) >= 32 {
-		return errors.New("通道不存在或已达到 32 路上限")
+	if event != "ADD" || len(channels) >= 32 {
+		return nil, Channel{}, errors.New("通道不存在或已达到 32 路上限")
 	}
 	ch := Channel{id, name, true}
-	d.state.Channels = append(d.state.Channels, ch)
-	d.notify([]Channel{ch}, event)
-	return nil
+	return append(channels, ch), ch, nil
 }
