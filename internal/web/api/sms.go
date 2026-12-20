@@ -17,12 +17,15 @@ type SmsAPI struct {
 	uc      *Usecase
 }
 
-func NewSMSCore(db *gorm.DB, cfg *conf.Bootstrap) sms.Core {
+// NewSMSCore 把媒体启动与关闭交给 Wire，确保所有入口共享一个运行时。
+func NewSMSCore(db *gorm.DB, cfg *conf.Bootstrap, host sms.EngineHost) (sms.Core, func(), error) {
 	core := sms.NewCore(smsdb.NewDB(db).AutoMigrate(orm.GetEnabledAutoMigrate()))
-	if err := core.Run(cfg, cfg.Server.HTTP.Port); err != nil {
-		panic(err)
+	if err := core.Run(cfg); err != nil {
+		core.Close()
+		return sms.Core{}, nil, err
 	}
-	return core
+	core.StartEngine(host)
+	return core, core.Close, nil
 }
 
 func NewSmsAPI(core sms.Core) SmsAPI {
@@ -40,7 +43,13 @@ type updateMediaServerInput struct {
 	sms.EditMediaServerInput
 }
 
+// registerSms 为节点和引擎使用相同的授权中间件。
 func registerSms(g gin.IRouter, api SmsAPI, handler ...gin.HandlerFunc) {
+	{
+		group := g.Group("/media_engine", handler...)
+		group.GET("", web.WrapH(api.engineStatus))
+		group.PUT("", web.WrapH(api.switchEngine))
+	}
 	{
 		group := g.Group("/media_servers", handler...)
 		group.GET("", web.WrapH(api.listMediaServers))
@@ -64,21 +73,18 @@ func (a SmsAPI) getMediaServer(c *gin.Context, in *mediaServerIDInput) (any, err
 }
 
 func (a SmsAPI) updateMediaServer(c *gin.Context, in *updateMediaServerInput) (any, error) {
-	out, err := a.smsCore.UpdateMediaServer(c.Request.Context(), &in.EditMediaServerInput, in.ID, a.uc.Conf.Server.HTTP.Port)
+	out, err := a.smsCore.UpdateMediaServer(c.Request.Context(), &in.EditMediaServerInput, in.ID)
 	if err != nil {
 		return nil, err
 	}
-	if in.ID == "local" {
-		if err := a.uc.Conf.Update(func(next *conf.Bootstrap) error {
-			next.Media.IP, next.Media.SDPIP, next.Media.Secret = out.IP, out.SDPIP, out.Secret
-			next.Media.WebHookIP, next.Media.Type = out.HookIP, out.Type
-			return nil
-		}); err != nil {
-			return nil, reason.ErrServer.WithMsg("保存配置失败")
-		}
-
+	if err := a.uc.Conf.Update(func(next *conf.Bootstrap) error {
+		next.Media.IP, next.Media.SDPIP, next.Media.Secret = out.IP, out.SDPIP, out.Secret
+		next.Media.WebHookIP, next.Media.Type = out.HookIP, out.Type
+		return nil
+	}); err != nil {
+		return nil, reason.ErrServer.WithMsg("保存配置失败")
 	}
-	return out, err
+	return out, nil
 }
 
 func (a SmsAPI) createMediaServer(c *gin.Context, in *sms.AddMediaServerInput) (any, error) {

@@ -50,9 +50,12 @@ func TestDefaultMediaRuntimeReceiveAddress(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		list, _, err := core.ListMediaServers(t.Context(), &FindMediaServerInput{PagerFilter: web.NewPagerFilterMaxSize()})
+		list, total, err := core.ListMediaServers(t.Context(), &FindMediaServerInput{PagerFilter: web.NewPagerFilterMaxSize()})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if len(list) != 1 || total != 1 {
+			t.Fatalf("listed %d media servers out of %d", len(list), total)
 		}
 		for _, got := range []*MediaServer{one, def, list[0]} {
 			if got.GetSDPIP() != want || got.Secret != "unchanged" || got.Ports.RTSP != 18554 {
@@ -62,7 +65,7 @@ func TestDefaultMediaRuntimeReceiveAddress(t *testing.T) {
 				t.Error("shared database/cache value must not be mutated")
 			}
 		}
-		if list[1].SDPIP != "remote.example" || original.SDPIP != "stale.example" {
+		if remote.SDPIP != "remote.example" || original.SDPIP != "stale.example" {
 			t.Error("other media configuration changed")
 		}
 	}

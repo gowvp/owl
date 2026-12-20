@@ -1,0 +1,89 @@
+openapi: 3.1.0
+info:
+  title: 媒体引擎
+  version: "1.0.0"
+security:
+  - bearer: []
+paths:
+  /media_engine:
+    get:
+      tags: [admin/媒体引擎]
+      summary: 查询已保存的偏好、当前引擎和连接状态
+      description: 同一时间只有一个当前引擎。外部服务离线时只重试当前引擎，不切换到其他引擎。可用选项表示允许尝试切换，不代表连接成功。
+      responses:
+        "200": {$ref: "#/components/responses/Status"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "409": {$ref: "#/components/responses/Uninitialized"}
+    put:
+      tags: [admin/媒体引擎]
+      summary: 确认中断并立即切换媒体引擎
+      description: 先提示用户媒体服务会暂时中断。确认后提交，成功时保存选择。断开请求不会取消已接受的切换。失败或超时后请重新查询状态。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode, confirm]
+              properties:
+                mode: {type: string, enum: [remote-zlm, go-zlm, native-zlm, lal], description: 依次为外部 ZLM、内嵌 Go-ZLM、本机原生 MediaServer 和旧版 StreamSvr（Lalmax Pro）}
+                confirm: {type: boolean, const: true, description: 用户已经确认中断}
+            example: {mode: go-zlm, confirm: true}
+      responses:
+        "200": {$ref: "#/components/responses/Status"}
+        "400":
+          description: 未确认、参数不合法或目标不可用
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+              example: {reason: ErrBadRequest, msg: 请确认切换会暂时中断媒体服务}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "409": {$ref: "#/components/responses/Uninitialized"}
+        "500":
+          description: 启动、停止、保存或恢复失败，已保存的偏好不变
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+              example: {reason: ErrServer, msg: "切换失败，未保存新偏好，请检查媒体服务配置和端口，当前引擎为 go-zlm"}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  schemas:
+    Error:
+      type: object
+      required: [reason, msg]
+      properties:
+        reason: {type: string, description: 错误原因标识}
+        msg: {type: string, description: 提示信息}
+        trace_id: {type: string, description: 请求跟踪标识}
+  responses:
+    Status:
+      description: 当前引擎状态
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [preferred, active, online, available]
+            properties:
+              preferred: {type: string, enum: [auto, remote-zlm, go-zlm, native-zlm, lal], description: 已保存的偏好，auto 表示自动选择}
+              active: {type: string, enum: ["", remote-zlm, go-zlm, native-zlm, lal], description: 当前选择，空字符串表示未运行}
+              online: {type: boolean, description: 最近一次连接及回调设置是否成功}
+              available:
+                type: object
+                required: [remote-zlm, go-zlm, native-zlm, lal]
+                properties:
+                  remote-zlm: {type: boolean, description: 外部 ZLM 地址已配置}
+                  go-zlm: {type: boolean, description: 支持内嵌 Go-ZLM}
+                  native-zlm: {type: boolean, description: 本机已安装可执行的 MediaServer}
+                  lal: {type: boolean, description: 旧版 StreamSvr（Lalmax Pro） 地址已配置}
+          example: {preferred: auto, active: remote-zlm, online: false, available: {remote-zlm: true, go-zlm: true, native-zlm: false, lal: true}}
+    Unauthorized:
+      description: 登录凭证无效
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Uninitialized:
+      description: 账号尚未初始化
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}

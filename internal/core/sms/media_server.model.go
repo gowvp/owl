@@ -8,6 +8,7 @@ const DefaultMediaServerID = "local"
 
 // MediaServer domain model
 type MediaServer struct {
+	managed           bool             // 应用统一控制生命周期，驱动不能自行重启。
 	ID                string           `gorm:"primaryKey" json:"id"`
 	IP                string           `gorm:"column:ip;notNull;default:''" json:"ip"`
 	CreatedAt         orm.Time         `gorm:"column:created_at;notNull;default:CURRENT_TIMESTAMP" json:"created_at"`

@@ -135,6 +135,7 @@ type PlayerBridge struct {
 	closed             bool
 }
 
+// NewPlayerBridge 读取本地端口覆盖，外部引擎没有本地 INI 时保留默认值。
 func NewPlayerBridge(l Layout, httpPort int) (*PlayerBridge, error) {
 	b := &PlayerBridge{origin: fmt.Sprintf("http://127.0.0.1:%d", httpPort), dir: filepath.Join(l.Assets, "player"),
 		mediaPorts: map[string]string{"rtsp": "18554", "rtmp": "1935"}, active: make(map[string]*playerSession), lastError: make(map[string]string)}
@@ -145,6 +146,9 @@ func NewPlayerBridge(l Layout, httpPort int) (*PlayerBridge, error) {
 	b.token = hex.EncodeToString(secret)
 	// Preserve configured ZLM port overrides rather than hardcoding URLs.
 	f, err := os.Open(filepath.Join(l.Data, "configs", "zlm.ini"))
+	if os.IsNotExist(err) {
+		return b, nil
+	}
 	if err != nil {
 		return nil, err
 	}

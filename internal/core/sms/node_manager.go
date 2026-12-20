@@ -4,20 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
-	"regexp"
-	"time"
+	"sync/atomic"
 
 	"github.com/gowvp/owl/internal/conf"
 	"github.com/gowvp/owl/pkg/zlm"
-	"github.com/ixugo/goddd/pkg/conc"
 	"github.com/ixugo/goddd/pkg/orm"
-	"github.com/ixugo/goddd/pkg/reason"
-	"github.com/ixugo/goddd/pkg/web"
 )
-
-const KeepaliveInterval = 2 * 15 * time.Second
 
 // WebhookSecretLength 是启动时生成的媒体回调密钥长度。
 const WebhookSecretLength = 6
@@ -25,33 +17,26 @@ const WebhookSecretLength = 6
 // WebhookSecretParam 是媒体回调地址携带随机密钥的查询参数名。
 const WebhookSecretParam = "owl_secret"
 
-type WarpMediaServer struct {
-	IsOnline      bool
-	LastUpdatedAt time.Time
-	Config        *MediaServer
-}
-
 type NodeManager struct {
-	storer Storer
-	config *conf.Bootstrap
+	host    EngineHost
+	engines *EngineSwitch
+	current atomic.Pointer[MediaServer]
+	storer  Storer
+	config  *conf.Bootstrap
 
 	drivers       map[string]Driver
-	cacheServers  conc.Map[string, *WarpMediaServer]
-	quit          chan struct{}
 	webhookSecret string
 }
 
-// NewNodeManager 启动节点管理并生成本次运行共用的回调密钥，重连时保持不变。
+// NewNodeManager 生成本次运行的媒体回调密钥，重连时保持不变。
 func NewNodeManager(storer Storer) *NodeManager {
 	n := NodeManager{
 		storer:        storer,
 		drivers:       make(map[string]Driver),
-		quit:          make(chan struct{}, 1),
 		webhookSecret: orm.GenerateRandomString(WebhookSecretLength),
 	}
 	n.RegisterDriver(ProtocolZLMediaKit, NewZLMDriver())
 	n.RegisterDriver(ProtocolLalmax, NewLalmaxDriver())
-	go n.tickCheck()
 	return &n
 }
 
@@ -63,7 +48,7 @@ func (n *NodeManager) WebhookSecret() string {
 	return n.webhookSecret
 }
 
-// webhookURL 构造带启动密钥的回调基址，所有媒体节点配置共用同一个值。
+// webhookURL 构造带启动密钥的媒体回调基址。
 func (n *NodeManager) webhookURL(server *MediaServer, serverPort int) string {
 	return fmt.Sprintf("http://%s:%d/webhook?%s=%s", server.HookIP, serverPort, WebhookSecretParam, n.webhookSecret)
 }
@@ -83,84 +68,20 @@ func (n *NodeManager) getDriver(name string) (Driver, error) {
 	return d, nil
 }
 
+// Close 停止当前引擎并回收资源。
 func (n *NodeManager) Close() {
-	close(n.quit)
-}
-
-// tickCheck 定时检查服务是否离线
-func (n *NodeManager) tickCheck() {
-	ticker := time.NewTicker(3 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-n.quit:
-			return
-		case <-ticker.C:
-			n.cacheServers.Range(func(_ string, ms *WarpMediaServer) bool {
-				if time.Since(ms.LastUpdatedAt) < KeepaliveInterval {
-					ms.IsOnline = true
-					return true
-				}
-
-				// 尝试主动探测
-				if ms.Config != nil {
-					driver, err := n.getDriver(ms.Config.Type)
-					if err == nil {
-						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-						if err := driver.Ping(ctx, ms.Config); err == nil {
-							ms.LastUpdatedAt = time.Now()
-							ms.IsOnline = true
-							cancel()
-							return true
-						}
-						cancel()
-					}
-				}
-
-				ms.IsOnline = false
-				return true
-			})
+	if n.engines != nil {
+		if err := n.engines.Close(context.Background()); err != nil {
+			slog.Error("关闭流媒体引擎失败", "err", err)
 		}
 	}
 }
 
-// 读取 config.ini 文件，通过正则表达式，获取 secret 的值
-func getSecret(configDir string) (string, error) {
-	for _, file := range []string{"zlm.ini", "config.ini"} {
-		content, err := os.ReadFile(filepath.Join(configDir, file))
-		if err != nil {
-			continue
-		}
-		re := regexp.MustCompile(`secret=(\w+)`)
-		matches := re.FindStringSubmatch(string(content))
-		if len(matches) < 2 {
-			continue
-		}
-		return matches[1], nil
-	}
-	return "", fmt.Errorf("unknow")
-}
-
-// TODO: 发现配置会导致程序延迟 1~2s 才能启动
-func setupSecret(bc *conf.Bootstrap) {
-	// 六六大顺
-	for range 6 {
-		secret, err := getSecret(bc.ConfigDir)
-		if err == nil {
-			slog.Info("发现 zlm 配置，已赋值，未回写配置文件", "secret", secret)
-			bc.Media.Secret = secret
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-		continue
-	}
-	slog.Warn("未发现 zlm 配置，请手动配置 zlm secret")
-}
-
-func (n *NodeManager) Run(bc *conf.Bootstrap, serverPort int) error {
+// Run 初始化默认媒体配置，运行时连接由 StartEngine 管理。
+func (n *NodeManager) Run(bc *conf.Bootstrap) error {
 	n.config = bc
 	ctx := context.Background()
-	setupSecret(bc)
+
 	cfg := bc.Media
 	setValueFn := func(ms *MediaServer) {
 		ms.ID = DefaultMediaServerID
@@ -193,122 +114,13 @@ func (n *NodeManager) Run(bc *conf.Bootstrap, serverPort int) error {
 		}
 	}
 
-	mediaServers, _, err := n.listMediaServers(ctx, &FindMediaServerInput{
-		PagerFilter: web.NewPagerFilterMaxSize(),
-	})
-	if err != nil {
-		return err
-	}
-
-	for _, ms := range mediaServers {
-		go func(ms *MediaServer) {
-			if err := n.connection(ms, serverPort); err != nil {
-				slog.Error("Connect media server failed", "id", ms.ID, "err", err)
-			}
-		}(ms)
-	}
-
 	return nil
 }
 
-// connection 连接媒体节点并下发包含本次运行密钥的回调配置。
-func (n *NodeManager) connection(server *MediaServer, serverPort int) error {
-	n.cacheServers.Store(server.ID, &WarpMediaServer{
-		LastUpdatedAt: time.Now(),
-		Config:        server,
-	})
-
-	driver, err := n.getDriver(server.Type)
-	if err != nil {
-		slog.Error("获取驱动失败", "type", server.Type, "err", err)
-		return err
-	}
-
-	log := slog.With("id", server.ID, "type", server.Type)
-	log.Info("MediaServer 连接中...")
-
-	ctx := context.Background()
-	if err := n.connectWithRetry(ctx, driver, server, log); err != nil {
-		return err
-	}
-	log.Info("MediaServer 连接成功")
-
-	ms2 := MediaServer{ID: server.ID}
-	if err := n.storer.MediaServer().Update(ctx, &ms2, func(b *MediaServer) error {
-		b.Ports = server.Ports
-		b.HookAliveInterval = server.HookAliveInterval
-		b.Status = server.Status
-		return nil
-	}); err != nil {
-		panic(fmt.Errorf("保存 MediaServer 失败 %w", err))
-	}
-
-	log.Info("MediaServer 配置设置...")
-	hookPrefix := n.webhookURL(server, serverPort)
-	if err := driver.Setup(ctx, server, hookPrefix); err != nil {
-		log.Error("MediaServer 配置设置失败", "err", err)
-		return err
-	}
-
-	return nil
-}
-
-const (
-	// connectMaxRetries 启动时连接流媒体服务器的最大重试次数，
-	// 同容器部署时 ZLM 可能晚于 gowvp 就绪，需等待。
-	connectMaxRetries = 30
-	// connectRetryInterval 重试间隔，30 次 × 1s = 最多等 30s。
-	connectRetryInterval = time.Second
-)
-
-// connectWithRetry 带重试的 Connect，应对 ZLM 晚于 gowvp 就绪的启动时序。
-func (n *NodeManager) connectWithRetry(ctx context.Context, driver Driver, server *MediaServer, log *slog.Logger) error {
-	var lastErr error
-	for i := range connectMaxRetries {
-		select {
-		case <-n.quit:
-			return fmt.Errorf("node manager closed")
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
-		if lastErr = driver.Connect(ctx, server); lastErr == nil {
-			return nil
-		}
-
-		if i == 0 {
-			log.Warn("MediaServer 尚未就绪，等待重试", "err", lastErr)
-		}
-		time.Sleep(connectRetryInterval)
-	}
-	log.Error("MediaServer 连接失败，已耗尽重试", "attempts", connectMaxRetries, "err", lastErr)
-	return lastErr
-}
-
-func (n *NodeManager) Keepalive(serverID string) {
-	value, ok := n.cacheServers.Load(serverID)
-	if !ok {
-		return
-	}
-	value.LastUpdatedAt = time.Now()
-}
-
+// IsOnline 返回当前引擎的连接状态。
 func (n *NodeManager) IsOnline(serverID string) bool {
-	value, ok := n.cacheServers.Load(serverID)
-	if !ok {
-		return false
-	}
-	return value.IsOnline
-}
-
-// listMediaServers Paginated search
-func (n *NodeManager) listMediaServers(ctx context.Context, in *FindMediaServerInput) ([]*MediaServer, int64, error) {
-	items, total, err := n.storer.MediaServer().List(ctx, in)
-	if err != nil {
-		return nil, 0, reason.ErrDB.Withf(`List err[%s]`, err.Error())
-	}
-	return items, total, nil
+	node := n.current.Load()
+	return node != nil && serverID == node.ID && node.Status
 }
 
 // OpenRTPServer 开启RTP服务器

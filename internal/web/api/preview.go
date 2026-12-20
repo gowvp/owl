@@ -53,15 +53,16 @@ type previewJob struct {
 
 // 原流用于录像/AI；这些进程只为不支持 H265 的 WebRTC 观众供流。
 type previewManager struct {
-	mu      sync.Mutex
-	jobs    map[string]*previewJob
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	config  conf.Media
-	idle    time.Duration
-	limit   int
-	command func(context.Context, string, ...string) *exec.Cmd
+	mu               sync.Mutex
+	jobs             map[string]*previewJob
+	ctx              context.Context
+	cancel           context.CancelFunc
+	wg               sync.WaitGroup
+	config           conf.Media
+	idle             time.Duration
+	limit            int
+	command          func(context.Context, string, ...string) *exec.Cmd
+	managementClient func(*sms.MediaServer) zlm.Engine
 }
 
 // 不自动改名或接管历史通道；冲突或检查失败时保留原流程，重启后重新检查。
@@ -78,6 +79,7 @@ func (uc *Usecase) initPreview() {
 		}
 	}
 	uc.preview = newPreviewManager(config)
+	uc.preview.managementClient = uc.SMSAPI.smsCore.ZLMManagementClient
 }
 
 func (uc *Usecase) previewEnabled() bool {
@@ -94,7 +96,8 @@ func newPreviewManager(config conf.Media) *previewManager {
 		limit = 3
 	}
 	m := &previewManager{jobs: make(map[string]*previewJob), ctx: ctx, cancel: cancel,
-		config: config, idle: time.Duration(idle) * time.Second, limit: limit, command: bgproc.CommandContext}
+		config: config, idle: time.Duration(idle) * time.Second, limit: limit, command: bgproc.CommandContext,
+		managementClient: (*sms.NodeManager)(nil).ZLMManagementClient}
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -156,7 +159,7 @@ func (m *previewManager) ensure(ctx context.Context, ms *sms.MediaServer, app, s
 			// 由管理器持有进程，避免第一个请求取消导致共享进程被杀。
 			jobCtx, cancel := context.WithCancel(m.ctx)
 			j = &previewJob{stream: id, key: uuid.NewString(), serverID: ms.ID,
-				engine: zlm.NewEngine().SetConfig(zlm.Config{URL: fmt.Sprintf("http://%s:%d", ms.IP, ms.Ports.HTTP), Secret: ms.Secret}),
+				engine: m.managementClient(ms),
 				ready:  make(chan struct{}), done: make(chan struct{}), cancel: cancel, starting: true}
 			m.jobs[id] = j
 			m.wg.Add(1)
@@ -360,7 +363,7 @@ func offeredVideoCodec(sdp, codec string) bool {
 
 // 在 proxySMS 校验原播放 token 后调用；返回仅供反代使用的流地址与内部密钥。
 func (uc *Usecase) preparePreview(c *gin.Context, path string) (string, string, error) {
-	if !uc.previewEnabled() || uc.Conf.MediaSnapshot().Type == sms.ProtocolLalmax ||
+	if !uc.previewEnabled() || uc.SMSAPI.smsCore.PlaybackMedia(uc.Conf.MediaSnapshot()).Type == sms.ProtocolLalmax ||
 		path != "/index/api/webrtc" || c.Request.Method != http.MethodPost || c.Query("type") != "play" {
 		return "", "", nil
 	}

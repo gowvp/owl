@@ -150,8 +150,7 @@ type localService struct {
 	stop   func()
 }
 
-// Start the embedded server only in local mode. A failed local service must
-// not prevent the user from opening Settings and selecting a remote server.
+// startLocal 将媒体启动委托给应用，避免桌面端重复占用媒体端口。
 func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpdater, smoke bool) (*localService, error) {
 	bc, err := layout.Prepare()
 	if err != nil {
@@ -168,24 +167,11 @@ func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpda
 	if err != nil {
 		return nil, fmt.Errorf("Owl HTTP listener: %w", err)
 	}
-	mediaLis, err := net.Listen("tcp", ":"+strconv.Itoa(bc.Media.HTTPPort))
-	if err != nil {
-		lis.Close()
-		return nil, fmt.Errorf("ZLM HTTP listener: %w", err)
-	}
-	_ = mediaLis.Close()
 	ctx, cancel := context.WithCancel(ctx)
-	mediaDone, err := desktop.StartMedia(ctx, layout)
-	if err != nil {
-		cancel()
-		lis.Close()
-		return nil, err
-	}
 	bridge, err := desktop.NewPlayerBridge(layout, bc.Server.HTTP.Port)
 	if err != nil {
 		cancel()
 		lis.Close()
-		<-mediaDone
 		return nil, err
 	}
 	notice, err := desktop.NewUpdateNotice(ctx, bc.Server.HTTP.Port, buildVersion, updater.prepare)
@@ -193,7 +179,6 @@ func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpda
 		bridge.Close()
 		cancel()
 		lis.Close()
-		<-mediaDone
 		return nil, err
 	}
 	var once sync.Once
@@ -207,9 +192,6 @@ func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpda
 					log.Print(err)
 				}
 			}
-			if err := <-mediaDone; err != nil {
-				log.Print(err)
-			}
 			_ = lis.Close()
 		})
 	}
@@ -219,15 +201,16 @@ func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpda
 			stop()
 		}
 	}()
-	if err := desktop.WaitMedia(ctx, bc); err != nil {
-		return nil, err
-	}
 	ready := make(chan struct{})
 	serverDone = make(chan error, 1)
 	go func() {
 		defer close(serverDone)
 		serverDone <- app.Serve(ctx, bc, app.Options{
-			WorkDir: layout.Data, AnalysisDir: filepath.Join(layout.Assets, "analysis"), ExternalMedia: true, OptionalAI: true, Listener: lis,
+			WorkDir: layout.Data, AnalysisDir: filepath.Join(layout.Assets, "analysis"),
+			NativePath: layout.MediaExecutable(), OptionalAI: true, Listener: lis,
+			StartNative: func(ctx context.Context, config string) (<-chan error, error) {
+				return desktop.StartMedia(ctx, layout, config)
+			},
 			WrapHandler: func(h http.Handler) http.Handler {
 				return desktop.WebUpdateHandler(layout.Assets, notice.Wrap(bridge.Wrap(h)))
 			},

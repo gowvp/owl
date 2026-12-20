@@ -131,6 +131,7 @@ func (s *SIP) GetDomain() string {
 }
 
 type Media struct {
+	Engine               string `comment:"引擎选择，留空自动，支持 remote-zlm、go-zlm、native-zlm、lal" json:"-"`
 	IP                   string `comment:"媒体服务器 IP"`
 	HTTPPort             int    `comment:"媒体服务器 HTTP 端口"`
 	Secret               string `comment:"媒体服务器密钥"`

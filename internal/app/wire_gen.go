@@ -12,6 +12,7 @@ import (
 
 	"github.com/gowvp/owl/internal/conf"
 	"github.com/gowvp/owl/internal/core/metadata/metadataapi"
+	"github.com/gowvp/owl/internal/core/sms"
 	"github.com/gowvp/owl/internal/data"
 	"github.com/gowvp/owl/internal/web/api"
 	"github.com/gowvp/owl/pkg/gbs"
@@ -20,14 +21,17 @@ import (
 
 // Injectors from wire.go:
 
-func wireApp(bc *conf.Bootstrap, log *slog.Logger) (http.Handler, func(), error) {
+func wireApp(bc *conf.Bootstrap, log *slog.Logger, host sms.EngineHost) (http.Handler, func(), error) {
 	db, err := data.SetupDB(bc)
 	if err != nil {
 		return nil, nil, err
 	}
 	core := versionapi.NewVersionCore(db)
 	versionapiAPI := versionapi.New(core)
-	smsCore := api.NewSMSCore(db, bc)
+	smsCore, closeMedia, err := api.NewSMSCore(db, bc, host)
+	if err != nil {
+		return nil, nil, err
+	}
 	smsAPI := api.NewSmsAPI(smsCore)
 	storer := api.NewIPCStore(db)
 	uniqueidCore := api.NewUniqueID(db)
@@ -72,5 +76,6 @@ func wireApp(bc *conf.Bootstrap, log *slog.Logger) (http.Handler, func(), error)
 	handler := api.NewHTTPHandler(usecase)
 	return handler, func() {
 		cleanup()
+		closeMedia()
 	}, nil
 }

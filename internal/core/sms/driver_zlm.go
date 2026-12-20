@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gowvp/owl/internal/notify"
@@ -38,7 +40,8 @@ func splitFirstPort(rng string) (string, string, bool) {
 var _ Driver = (*ZLMDriver)(nil)
 
 type ZLMDriver struct {
-	engine zlm.Engine
+	engine             zlm.Engine
+	embeddedManagement atomic.Pointer[zlm.Config]
 }
 
 // GetStreamLiveAddr implements Driver.
@@ -66,12 +69,24 @@ func (d *ZLMDriver) Protocol() string {
 	return ProtocolZLMediaKit
 }
 
-func (d *ZLMDriver) withConfig(ms *MediaServer) zlm.Engine {
-	url := fmt.Sprintf("http://%s:%d", ms.IP, ms.Ports.HTTP)
-	return d.engine.SetConfig(zlm.Config{
-		URL:    url,
+func externalManagementConfig(ms *MediaServer) zlm.Config {
+	host := ms.IP
+	if len(host) >= 2 && host[0] == '[' && host[len(host)-1] == ']' {
+		host = host[1 : len(host)-1]
+	}
+	return zlm.Config{
+		URL:    "http://" + net.JoinHostPort(host, strconv.Itoa(ms.Ports.HTTP)),
 		Secret: ms.Secret,
-	})
+	}
+}
+
+func (d *ZLMDriver) withConfig(ms *MediaServer) zlm.Engine {
+	if ms.ID == DefaultMediaServerID {
+		if embedded := d.embeddedManagement.Load(); embedded != nil {
+			return d.engine.SetConfig(*embedded)
+		}
+	}
+	return d.engine.SetConfig(externalManagementConfig(ms))
 }
 
 func (d *ZLMDriver) Connect(ctx context.Context, ms *MediaServer) error {
@@ -187,6 +202,10 @@ func (d *ZLMDriver) Setup(ctx context.Context, ms *MediaServer, webhookURL strin
 		RecordFastStart:  new("1"), // moov 写在开头，便于流式播放
 		RecordEnableFmp4: new("0"), // 启用 fMP4 格式，HLS.js 可直接播放
 	}
+	// 受管引擎在启动时绑定端口，不能通过管理请求更改实际监听。
+	if ms.managed {
+		rtcPort = ""
+	}
 	if rtcPort != "" {
 		req.RtcPort = &rtcPort
 		req.RtcTCPPort = &rtcPort
@@ -198,8 +217,10 @@ func (d *ZLMDriver) Setup(ctx context.Context, ms *MediaServer, webhookURL strin
 	// 这里仅在端口真实变更时触发一次重启, 常规热重启不受影响。
 	needRestart := false
 	var currentRtcPort string
-	if cfg, cerr := engine.GetServerConfig(); cerr == nil && len(cfg.Data) > 0 {
-		currentRtcPort = cfg.Data[0].RtcPort
+	if !ms.managed {
+		if cfg, cerr := engine.GetServerConfig(); cerr == nil && len(cfg.Data) > 0 {
+			currentRtcPort = cfg.Data[0].RtcPort
+		}
 	}
 
 	resp, err := engine.SetServerConfig(&req)

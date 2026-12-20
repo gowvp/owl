@@ -213,7 +213,7 @@ func (uc *Usecase) proxySMS(c *gin.Context) {
 	_ = rc.SetReadDeadline(exp)
 	_ = rc.SetWriteDeadline(exp)
 
-	media := uc.Conf.MediaSnapshot()
+	media := uc.SMSAPI.smsCore.PlaybackMedia(uc.Conf.MediaSnapshot())
 	addr, err := url.JoinPath(fmt.Sprintf("http://%s:%d", media.IP, media.HTTPPort), path)
 	if err != nil {
 		web.Fail(c, err)

@@ -13,10 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/google/uuid"
-	"github.com/gowvp/owl/internal/bgproc"
 	"github.com/gowvp/owl/internal/conf"
 	"github.com/ixugo/goddd/pkg/logger"
 	"github.com/ixugo/goddd/pkg/server"
@@ -32,19 +30,19 @@ func Run(bc *conf.Bootstrap) {
 	}
 }
 
-// Options lets the desktop host own the media process and select writable and
-// read-only directories independently of the executable's location.
+// Options 允许桌面端注入守护进程的启动方式，生命周期仍由 Serve 统一管理。
 type Options struct {
-	WorkDir       string
-	AnalysisDir   string
-	ExternalMedia bool
-	OptionalAI    bool // Desktop AI is best-effort; stop repeated startup failures.
-	Listener      net.Listener
-	Ready         func()
-	WrapHandler   func(http.Handler) http.Handler
+	WorkDir     string
+	AnalysisDir string
+	NativePath  string
+	StartNative func(context.Context, string) (<-chan error, error)
+	OptionalAI  bool // Desktop AI is best-effort; stop repeated startup failures.
+	Listener    net.Listener
+	Ready       func()
+	WrapHandler func(http.Handler) http.Handler
 }
 
-// Serve runs the same backend until the host cancels its context.
+// Serve 统一装配服务端和桌面端，宿主取消时等待媒体运行时退出。
 func Serve(ctx context.Context, bc *conf.Bootstrap, opts Options) error {
 	if err := bc.InitONVIF(); err != nil {
 		return err
@@ -95,14 +93,11 @@ func Serve(ctx context.Context, bc *conf.Bootstrap, opts Options) error {
 	// 校验并初始化 APISecret
 	initAPISecret(bc)
 
-	if !opts.ExternalMedia {
-		go setupZLM(ctx, bc.ConfigDir)
-	}
 	if !bc.Server.AI.Disabled {
 		go setupAIClient(ctx, fmt.Sprintf("http://127.0.0.1:%d/ai", bc.Server.HTTP.Port), bc.Debug, opts.AnalysisDir, opts.OptionalAI, filepath.Join(bc.ConfigDir, bc.Log.Dir, "ai-python.log"), bc.ConfigDir)
 	}
 
-	handler, cleanUp, err := wireApp(bc, log)
+	handler, cleanUp, err := wireApp(bc, log, mediaHost(ctx, bc, opts))
 	if err != nil {
 		slog.Error("程序构建失败", "err", err)
 		return err
@@ -153,80 +148,6 @@ func SetupLog(bc *conf.Bootstrap) (*slog.Logger, func()) {
 		Debug:        bc.Debug,     // 服务级别Debug/Release
 		Level:        bc.Log.Level, // 日志级别
 	})
-}
-
-// isContainerEnv 兼容 Docker/containerd/Podman/Kubernetes 等多种容器运行时的检测
-func isContainerEnv() bool {
-	// Docker 运行时标志文件
-	if _, err := os.Stat("/.dockerenv"); err == nil {
-		return true
-	}
-	// Podman 运行时标志文件
-	if _, err := os.Stat("/run/.containerenv"); err == nil {
-		return true
-	}
-	// 通过 cgroup 信息检测 containerd / Kubernetes / Docker 等运行时
-	if data, err := os.ReadFile("/proc/1/cgroup"); err == nil {
-		s := string(data)
-		for _, keyword := range []string{"docker", "kubepods", "containerd", "lxc", "podman"} {
-			if strings.Contains(s, keyword) {
-				return true
-			}
-		}
-	}
-	// cgroup v2 场景下 /proc/1/cgroup 可能只有 "0::/"，需要额外检查 mountinfo
-	if data, err := os.ReadFile("/proc/self/mountinfo"); err == nil {
-		s := string(data)
-		for _, keyword := range []string{"/docker/", "/containerd/", "/kubepods/", "/podman/"} {
-			if strings.Contains(s, keyword) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func setupZLM(ctx context.Context, dir string) {
-	// 兼容多种容器运行时以及通过环境变量强制启用
-	if !(isContainerEnv() || os.Getenv("NVR_STREAM") == "ZLM") {
-		slog.Info("未在容器环境中运行，跳过启动 zlm")
-		return
-	}
-
-	// 检查 MediaServer 文件是否存在
-	mediaServerPath := filepath.Join(system.Getwd(), "MediaServer")
-	if _, err := os.Stat(mediaServerPath); os.IsNotExist(err) {
-		slog.Info("MediaServer 文件不存在", "path", mediaServerPath)
-		return
-	}
-
-	workDir := system.Getwd()
-	configPath := filepath.Join(dir, "zlm.ini")
-
-	for {
-		select {
-		case <-ctx.Done():
-			slog.Info("收到退出信号，停止重启 zlm")
-			return
-		default:
-			slog.Info("MediaServer 启动中...")
-			cmd := bgproc.CommandContext(ctx, "./MediaServer", "-s", "default.pem", "-c", configPath)
-			cmd.Dir = workDir
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-			cmd.Env = os.Environ()
-
-			// 启动命令 - 正常情况下会阻塞在这里
-			if err := cmd.Run(); err != nil {
-				slog.Error("zlm 运行失败", "err", err)
-			} else {
-				slog.Info("MediaServer 退出，将重新启动")
-			}
-
-			// 等待后重启（不管是正常退出还是异常退出）
-			time.Sleep(2 * time.Second)
-		}
-	}
 }
 
 // isValidAPISecret 校验 API 秘钥是否符合语法规则

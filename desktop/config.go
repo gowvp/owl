@@ -65,12 +65,10 @@ func (l Layout) MediaExecutable() string {
 	return filepath.Join(l.Assets, "zlm", name)
 }
 
+// Prepare 只要求网页资源，原生程序由应用在选择时检查。
 func (l Layout) Prepare() (*conf.Bootstrap, error) {
 	if _, err := os.Stat(filepath.Join(l.Assets, "www", "index.html")); err != nil {
 		return nil, fmt.Errorf("missing web frontend: %w", err)
-	}
-	if _, err := os.Stat(l.MediaExecutable()); err != nil {
-		return nil, fmt.Errorf("missing ZLMediaKit: %w", err)
 	}
 	dir := l.ConfigDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -93,7 +91,7 @@ func (l Layout) Prepare() (*conf.Bootstrap, error) {
 	bc.ConfigDir, bc.ConfigPath = dir, path
 	bc.WebDir = filepath.Join(l.Assets, "www")
 	if bc.Media.Type != "zlm" || bc.Media.IP != "127.0.0.1" {
-		return nil, fmt.Errorf("desktop requires local ZLM (Media.Type=zlm, Media.IP=127.0.0.1)")
+		return &bc, nil
 	}
 	if err := l.prepareMedia(&bc); err != nil {
 		return nil, err

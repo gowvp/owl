@@ -106,11 +106,9 @@ func (w WebHookAPI) onServerStarted(c *gin.Context, _ *struct{}) (DefaultOutput,
 	return newDefaultOutputOK(), nil
 }
 
-// onServerKeepalive 服务器定时上报时间，上报间隔可配置，默认 10s 上报一次
+// onServerKeepalive 应答引擎的定时回调。
 // https://docs.zlmediakit.com/zh/guide/media_server/web_hook_api.html#_16%E3%80%81on-server-keepalive
-func (w WebHookAPI) onServerKeepalive(_ *gin.Context, in *onServerKeepaliveInput) (DefaultOutput, error) {
-	// TODO: 仅支持默认
-	w.smsCore.Keepalive(sms.DefaultMediaServerID)
+func (w WebHookAPI) onServerKeepalive(_ *gin.Context, _ *onServerKeepaliveInput) (DefaultOutput, error) {
 	return newDefaultOutputOK(), nil
 }
 

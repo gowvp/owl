@@ -20,29 +20,31 @@ type MediaServerStorer interface {
 	GetByID(context.Context, string) (*MediaServer, error)
 }
 
-// ListMediaServers 分页查询
+// ListMediaServers 返回默认媒体配置。运行时覆盖值不写回设置表单。
 func (c Core) ListMediaServers(ctx context.Context, in *FindMediaServerInput) ([]*MediaServer, int64, error) {
-	items, total, err := c.storer.MediaServer().List(ctx, in)
+	item, err := c.storer.MediaServer().GetByID(ctx, DefaultMediaServerID)
+	if orm.IsErrRecordNotFound(err) {
+		return []*MediaServer{}, 0, nil
+	}
 	if err != nil {
 		return nil, 0, reason.ErrDB.Withf(`List err[%s]`, err.Error())
 	}
-
-	for i, item := range items {
-		item = c.runtimeMediaServer(item)
-		items[i] = item
-		value, ok := c.cacheServers.Load(item.ID)
-		if ok {
-			item.Status = value.IsOnline
-		}
+	if in.Offset() > 0 {
+		return []*MediaServer{}, 1, nil
 	}
-	if items == nil {
-		items = []*MediaServer{}
+	out := *item
+	if c.config != nil {
+		out.SDPIP = c.config.MediaSnapshot().SDPIP
 	}
-	return items, total, nil
+	out.Status = c.IsOnline(out.ID)
+	return []*MediaServer{&out}, 1, nil
 }
 
 // GetMediaServer 按 ID 查询
 func (c Core) GetMediaServer(ctx context.Context, id string) (*MediaServer, error) {
+	if id != DefaultMediaServerID {
+		return nil, reason.ErrNotFound.WithMsg("仅支持默认流媒体服务器")
+	}
 	out, err := c.storer.MediaServer().GetByID(ctx, id)
 	if err != nil {
 		if orm.IsErrRecordNotFound(err) {
@@ -65,15 +67,17 @@ func (c Core) CreateMediaServer(ctx context.Context, in *AddMediaServerInput) (*
 	return &out, nil
 }
 
-// UpdateMediaServer 更新流媒体服务器
-func (c Core) UpdateMediaServer(ctx context.Context, in *EditMediaServerInput, id string, serverPort int) (*MediaServer, error) {
+// UpdateMediaServer 只更新受管节点的配置，运行时由确认切换接口控制。
+func (c Core) UpdateMediaServer(ctx context.Context, in *EditMediaServerInput, id string) (*MediaServer, error) {
+	if id != DefaultMediaServerID {
+		return nil, reason.ErrNotFound.WithMsg("仅支持默认流媒体服务器")
+	}
 	out := MediaServer{ID: id}
 	if err := c.storer.MediaServer().Update(ctx, &out, func(b *MediaServer) error {
 		return copier.Copy(b, in)
 	}); err != nil {
 		return nil, reason.ErrDB.Withf(`Update err[%s]`, err.Error())
 	}
-	c.connection(&out, serverPort)
 	return &out, nil
 }
 

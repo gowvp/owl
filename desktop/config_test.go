@@ -67,13 +67,14 @@ func TestPrepareConfigAndMedia(t *testing.T) {
 	}
 }
 
+// TestMissingAssets 检查没有原生程序时仍能准备内嵌服务。
 func TestMissingAssets(t *testing.T) {
 	l := testLayout(t)
 	if err := os.Remove(l.MediaExecutable()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.Prepare(); err == nil {
-		t.Fatal("expected missing ZLM error")
+	if _, err := l.Prepare(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -104,4 +105,26 @@ func TestSnapshotConfig(t *testing.T) {
 	if strings.Join(configureSnapshot(strings.Split(custom, "\n")), "\n") != custom {
 		t.Fatal("overwrote custom snapshot settings")
 	}
+}
+
+// TestRemoteMediaWithoutINI 确保旧远端配置不依赖本机媒体资源。
+func TestRemoteMediaWithoutINI(t *testing.T) {
+	layout := testLayout(t)
+	cfg := conf.DefaultConfig()
+	cfg.Media.IP = "zlm"
+	if err := os.MkdirAll(layout.ConfigDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := conf.WriteConfig(&cfg, filepath.Join(layout.ConfigDir(), "config.toml")); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := layout.Prepare()
+	if err != nil || loaded.Media.IP != "zlm" {
+		t.Fatal("remote configuration", err)
+	}
+	bridge, err := NewPlayerBridge(layout, loaded.Server.HTTP.Port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge.Close()
 }

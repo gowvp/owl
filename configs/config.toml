@@ -103,6 +103,8 @@
   Password = ''
 
 [Media]
+  # 留空自动选择，也可以指定 remote-zlm、go-zlm、native-zlm 或 lal
+  Engine = ""
   # 媒体服务器 IP
   IP = '127.0.0.1'
   # 媒体服务器 HTTP 端口

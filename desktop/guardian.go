@@ -10,10 +10,10 @@ import (
 	"time"
 )
 
-// StartMedia starts a separate guardian process. The only writer to its stdin
-// pipe lives in the desktop host, so even a forced host termination closes it.
+// StartMedia 使用应用提供的独立配置启动桌面守护进程，防止引擎修改用户配置。
+// 桌面宿主退出时关闭管道，强制退出也能回收子进程。
 // The guardian never gives the pipe to ZLM and waits for the child to exit.
-func StartMedia(ctx context.Context, l Layout) (<-chan error, error) {
+func StartMedia(ctx context.Context, l Layout, config string) (<-chan error, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -22,7 +22,7 @@ func StartMedia(ctx context.Context, l Layout) (<-chan error, error) {
 	if err := os.MkdirAll(logs, 0700); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(exe, "--zlm-guardian", l.MediaExecutable(), filepath.Join(l.Data, "configs", "zlm.ini"), logs)
+	cmd := exec.Command(exe, "--zlm-guardian", l.MediaExecutable(), config, logs)
 	logFile, err := os.OpenFile(filepath.Join(logs, "guardian.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return nil, err
