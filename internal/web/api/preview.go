@@ -34,10 +34,16 @@ const (
 
 type previewHTTPHandler struct {
 	http.Handler
-	preview *previewManager
+	preview        *previewManager
+	closeSimulator func()
 }
 
-func (h *previewHTTPHandler) Close() { h.preview.close() }
+func (h *previewHTTPHandler) Close() {
+	h.preview.close()
+	if h.closeSimulator != nil {
+		h.closeSimulator()
+	}
+}
 
 // key 在任务存续期间固定；生命周期状态和 err 由 previewManager.mu 保护。
 type previewJob struct {

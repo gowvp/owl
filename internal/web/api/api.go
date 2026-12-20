@@ -50,7 +50,7 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 		),
 		web.LoggerWithBody(
 			web.DefaultBodyLimit,
-			web.IgnorePrefix(pushPath, "/webhook/on_publish", "/webhook/on_play", "/webhook/on_stream_changed"), // 回调体可能含预览内部密钥
+			web.IgnorePrefix(pushPath, "/simulator", "/webhook/on_publish", "/webhook/on_play", "/webhook/on_stream_changed"), // 回调体可能含预览内部密钥
 			web.IgnoreBool(uc.Conf.Debug),
 			web.IgnoreMethod(http.MethodOptions),
 			web.IgnorePrefix("/events/image"),
@@ -145,6 +145,7 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 	// statapi.Register(r)
 	registerZLMWebhookAPI(r, uc.WebHookAPI)
 	registerGB28181(r, uc.GB28181API, auth)
+	uc.registerSimulator(r, auth)
 	uc.ConfigAPI.uc = uc
 	registerConfig(r, uc.ConfigAPI, auth)
 	registerSms(r, uc.SMSAPI, auth)

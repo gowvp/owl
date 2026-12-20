@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/gowvp/owl/internal/gbsim"
 	"log/slog"
 	"net/http"
 
@@ -58,6 +59,7 @@ var (
 )
 
 type Usecase struct {
+	simulator  *gbsim.Session  `wire:"-"`
 	preview    *previewManager `wire:"-"` // 由 HTTP handler 创建和关闭，不参与 Wire 注入
 	Conf       *conf.Bootstrap
 	DB         *gorm.DB
@@ -100,7 +102,11 @@ func NewHTTPHandler(uc *Usecase) http.Handler {
 	uc.initPreview()
 	setupRouter(g, uc) // 设置路由处理函数
 	uc.Version.RecordVersion()
-	return &previewHTTPHandler{Handler: g, preview: uc.preview}
+	return &previewHTTPHandler{Handler: g, preview: uc.preview, closeSimulator: func() {
+		if uc.simulator != nil {
+			uc.simulator.Close()
+		}
+	}}
 }
 
 // NewUniqueID 唯一 id 生成器
