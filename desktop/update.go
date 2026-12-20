@@ -399,11 +399,11 @@ func validateUpdatePayload(payload, goos string) error {
 		}
 	}
 	lib := map[string]string{"windows": "libmpv-2.dll", "linux": "libmpv.so.2", "darwin": "libmpv.2.dylib"}[goos]
-	media := "MediaServer"
+	helper := "ffmpeg-snap"
 	if goos == "windows" {
-		media += ".exe"
+		helper += ".exe"
 	}
-	for _, name := range []string{filepath.Join("www", "index.html"), filepath.Join("zlm", media), filepath.Join("player", lib)} {
+	for _, name := range []string{filepath.Join("www", "index.html"), filepath.Join("player", lib), filepath.Join("zlm", helper)} {
 		info, err := os.Stat(filepath.Join(assets, name))
 		if err != nil || !info.Mode().IsRegular() {
 			return fmt.Errorf("missing updated asset %s", name)
@@ -495,20 +495,11 @@ func PrepareDesktopUpdate(ctx context.Context, layout Layout, update DesktopUpda
 		appRoot = filepath.Join(payload, "owl.app")
 		assets = filepath.Join(appRoot, "Contents", "Resources")
 	}
-	media := "MediaServer"
-	if runtime.GOOS == "windows" {
-		media += ".exe"
-	}
-	for _, args := range [][]string{
-		{updatedExecutable(appRoot, runtime.GOOS), "--mpv-probe", filepath.Join(assets, "player")},
-		{filepath.Join(assets, "zlm", media), "-v"},
-	} {
-		probe := exec.CommandContext(probeCtx, args[0], args[1:]...)
-		hideConsole(probe)
-		probe.Dir = filepath.Dir(args[0])
-		if output, err := probe.CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("updated runtime verification failed: %w: %s", err, output)
-		}
+	probe := exec.CommandContext(probeCtx, updatedExecutable(appRoot, runtime.GOOS), "--mpv-probe", filepath.Join(assets, "player"))
+	hideConsole(probe)
+	probe.Dir = filepath.Dir(probe.Path)
+	if output, err := probe.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("updated runtime verification failed: %w: %s", err, output)
 	}
 
 	// The running Windows exe cannot rename itself. Use a temporary copy

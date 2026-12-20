@@ -187,6 +187,29 @@ func TestUpdateTransactionRestoresOnFailure(t *testing.T) {
 	}
 }
 
+func TestUpdatePayloadWithoutNativeMediaServer(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"www", "zlm", "player", "analysis"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{"owl", "www/index.html", "zlm/ffmpeg-snap", "player/libmpv.so.2"} {
+		if err := os.WriteFile(filepath.Join(root, file), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := validateUpdatePayload(root, "linux"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "zlm", "ffmpeg-snap")); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateUpdatePayload(root, "linux"); err == nil {
+		t.Fatal("update accepted missing FFmpeg helper")
+	}
+}
+
 func TestActualReleasePackages(t *testing.T) {
 	root := os.Getenv("OWL_TEST_RELEASE_PACKAGES")
 	if root == "" {

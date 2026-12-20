@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package Owl with published Web and ZLM binaries (never compile ZLM)."""
+"""Package Owl with its embedded Go-ZLM engine and published Web assets."""
 import argparse
 import base64
 import io
@@ -22,18 +22,10 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = {("windows", "amd64"), ("linux", "amd64"), ("linux", "arm64"), ("darwin", "arm64")}
-OFFICIAL = "ZLMediaKit/ZLMediaKit"
-LINUX_BUILDS = "BenLocal/ZLMediaKit-Build"
 WEB_REPO = "gowvp/gb28181_web"
 MPV_REPO = "jason-yau/mpv-prebuilt"
 MPV_TAG = "20260906162952"
 SDL_VERSION = "2.32.10"
-# The official Windows ZLM builds use the MSVC v14 toolchain runtime even
-# though their media/crypto dependencies are all statically linked.
-MSVC_RUNTIME = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
-                "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll",
-                "vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll",
-                "concrt140.dll", "vccorlib140.dll"}
 
 
 def is_player_library(path):
@@ -87,40 +79,6 @@ def release_asset(repo, tag, filename, dest):
     download(asset["browser_download_url"], dest, asset.get("digest"))
     return {"repo": repo, "tag": release["tag_name"], "asset": filename,
             "digest": asset["digest"]}
-
-
-def zlm_artifact(target, dest, artifact_id):
-    """Use official Windows x64 / macOS ARM64 CI artifacts, not PR builds."""
-    kind = {"windows": "Windows", "darwin": "macOS"}[target]
-    token = os.getenv("ZLM_ARTIFACT_TOKEN")
-    if artifact_id:
-        artifact = get_json(f"repos/{OFFICIAL}/actions/artifacts/{artifact_id}", token)
-    else:
-        workflow = {"windows": "windows.yml", "darwin": "macos.yml"}[target]
-        runs = get_json(
-            f"repos/{OFFICIAL}/actions/workflows/{workflow}/runs?branch=master&event=push&status=success&per_page=10",
-            token,
-        )
-        artifact = None
-        for item in runs["workflow_runs"]:
-            data = get_json(f"repos/{OFFICIAL}/actions/runs/{item['id']}/artifacts", token)
-            artifact = next((a for a in data["artifacts"]
-                             if not a["expired"] and a["name"].startswith(kind + "_master_")
-                             and a["workflow_run"]["head_branch"] == "master"), None)
-            if artifact:
-                break
-    if not artifact or artifact["expired"] or not artifact["name"].startswith(kind + "_master_") or artifact["workflow_run"]["head_branch"] != "master":
-        raise ValueError(f"no unexpired official {kind} master artifact")
-    # GitHub's archive endpoint requires a cross-repository credential.
-    # Without one, download the exact public artifact through nightly.link.
-    # Both routes must match GitHub's own SHA256.
-    if token:
-        download(artifact["archive_download_url"], dest, artifact.get("digest"), token)
-    else:
-        download(f"https://nightly.link/{OFFICIAL}/actions/artifacts/{artifact['id']}.zip",
-                 dest, artifact.get("digest"))
-    return {"repo": OFFICIAL, "artifact_id": artifact["id"], "name": artifact["name"],
-            "commit": artifact["workflow_run"]["head_sha"], "digest": artifact["digest"]}
 
 
 def download_web_frontend(args, tmp, assets):
@@ -342,12 +300,11 @@ def copy_player_runtime(args, tmp, assets, goos, arch):
     return {"runtime": "bundled", **sources, "library_count": verify_player_runtime(dest, goos, arch)}
 
 
-def copy_licenses(directory, zlm_source):
+def copy_licenses(directory):
     # Raw text URLs are not subject to api.github.com's anonymous API quota.
     # License notices are required; do not silently omit them on network errors.
     directory.mkdir()
     for repo, filename, ref, source in (
-        (OFFICIAL, "ZLMediaKit.txt", zlm_source.get("commit", "master"), "LICENSE"),
         (WEB_REPO, "gb28181_web.txt", "main", "LICENSE.txt"),
         ("wailsapp/wails", "Wails.txt", "v3.1.0", "LICENSE"),
         ("mpv-player/mpv", "libmpv.txt", "master", "LICENSE.GPL"),
@@ -393,126 +350,6 @@ def validate_binary(path, goos, arch):
                 valid = binary.read(6) == b"PE\x00\x00\x64\x86"
     if not valid:
         raise ValueError(f"{path} is not a {goos}/{arch} executable")
-
-
-def verify_zlm_static(executable, goos, arch):
-    """Reject third-party shared dependencies, returning required MSVC runtime DLLs."""
-    required_runtime = set()
-    import lief
-
-    if goos == "darwin":
-        fat = lief.MachO.parse(str(executable))
-        if fat is None or len(fat) != 1:
-            raise ValueError("invalid macOS ZLM executable")
-        dependencies = [dep.name for dep in fat.at(0).libraries
-                        if dep.command != lief.MachO.LoadCommand.TYPE.ID_DYLIB]
-        external = [dep for dep in dependencies
-                    if not dep.startswith(("/usr/lib/", "/System/Library/"))]
-    elif goos == "linux":
-        binary = lief.ELF.parse(str(executable))
-        if binary is None:
-            raise ValueError("invalid Linux ZLM executable")
-        dependencies = list(binary.libraries)
-        system = {"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
-                  "libresolv.so.2", "libutil.so.1", "libgcc_s.so.1", "libstdc++.so.6",
-                  {"amd64": "ld-linux-x86-64.so.2", "arm64": "ld-linux-aarch64.so.1"}[arch]}
-        external = [dep for dep in dependencies if dep not in system]
-    else:
-        binary = lief.PE.parse(str(executable))
-        if binary is None:
-            raise ValueError("invalid Windows ZLM executable")
-        dependencies = [imp.name for imp in binary.imports] + [imp.name for imp in binary.delay_imports]
-        system = set("""advapi32 avrt bcrypt bcryptprimitives cfgmgr32 comdlg32 comctl32 crypt32
-            cryptbase cryptnet dbghelp dnsapi dwmapi gdi32 imm32 iphlpapi kernel32 kernelbase
-            mswsock msvcrt ncrypt netapi32 normaliz ntdll ole32 oleaut32 opengl32 psapi rpcrt4
-            secur32 setupapi shcore shell32 shlwapi user32 userenv ucrtbase uxtheme version winhttp
-            wininet winmm ws2_32 wsock32 wtsapi32""".split())
-        required_runtime = {dep.lower() for dep in dependencies if dep.lower() in MSVC_RUNTIME}
-        external = [dep for dep in dependencies
-                    if not (dep.lower().startswith(("api-ms-win-", "ext-ms-win-"))
-                            or dep.lower().removesuffix(".dll") in system
-                            or dep.lower() in required_runtime)]
-    if external:
-        raise ValueError(f"ZLM requires non-system shared libraries: {', '.join(external)}. "
-                         "Use a precompiled ZLM with static third-party dependencies.")
-    print(f"Verified ZLM static third-party dependencies for {goos}/{arch}: {', '.join(dependencies)}")
-
-    return required_runtime
-
-
-def find_msvc_redist(required):
-    """Find Microsoft's app-local redistributable CRT, not arbitrary system DLLs."""
-    override = os.getenv("OWL_MSVC_REDIST_DIR")
-    candidates = [Path(override)] if override else []
-    if not override and platform.system() == "Windows":
-        redist = os.getenv("VCToolsRedistDir")
-        if redist:
-            candidates.extend(Path(redist).glob("x64/Microsoft.VC*.CRT"))
-        installer = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
-        vswhere = installer / "Microsoft Visual Studio/Installer/vswhere.exe"
-        if vswhere.is_file():
-            result = subprocess.check_output(
-                [str(vswhere), "-all", "-products", "*", "-utf8", "-property", "installationPath"],
-                text=True, encoding="utf-8", errors="replace")
-            for install in result.splitlines():
-                root = Path(install.strip()) / "VC/Redist/MSVC"
-                versions = sorted(root.glob("*"), key=lambda p: tuple(
-                    int(x) for x in re.findall(r"\d+", p.name)), reverse=True)
-                for version in versions:
-                    candidates.extend(version.glob("x64/Microsoft.VC*.CRT"))
-    for directory in candidates:
-        if not directory.is_dir():
-            continue
-        available = {p.name.lower(): p for p in directory.iterdir()
-                     if p.is_file() and p.name.lower() in MSVC_RUNTIME}
-        if required <= available.keys():
-            return directory, available
-    raise ValueError("Microsoft x64 VC redistributable CRT not found. Install Visual Studio "
-                     "C++ redist on the build host or set OWL_MSVC_REDIST_DIR to its "
-                     "x64/Microsoft.VC143.CRT directory.")
-
-
-def copy_msvc_runtime(destination, required):
-    directory, available = find_msvc_redist(required)
-    pending, copied = set(required), {}
-    while pending:
-        name = pending.pop()
-        if name in copied:
-            continue
-        source = available.get(name)
-        if not source:
-            raise ValueError(f"Microsoft redistributable is missing {name}")
-        validate_binary(source, "windows", "amd64")
-        pending.update(verify_zlm_static(source, "windows", "amd64") - copied.keys())
-        target = destination / name
-        shutil.copy2(source, target)
-        with target.open("rb") as file:
-            copied[name] = hashlib.file_digest(file, "sha256").hexdigest()
-    print(f"Bundled Microsoft x64 VC runtime from {directory}: {', '.join(sorted(copied))}")
-    return {"provider": "Microsoft Visual C++ Redistributable",
-            "version": directory.parent.parent.name,
-            "files": dict(sorted(copied.items()))}
-
-
-def copy_zlm(archive, staging, destination, goos, arch):
-    unpack(archive, staging)
-    name = "MediaServer.exe" if goos == "windows" else "MediaServer"
-    candidates = [p for p in staging.rglob(name) if p.is_file()]
-    if len(candidates) != 1:
-        raise ValueError(f"expected exactly one {name}, found {len(candidates)}; check ZLM archive")
-    executable = candidates[0]
-    validate_binary(executable, goos, arch)
-    required_runtime = verify_zlm_static(executable, goos, arch)
-    destination.mkdir()
-    for path in executable.parent.iterdir():
-        if path.is_file() and path.name in (name, "default.pem", "novideo.yuv"):
-            shutil.copy2(path, destination / path.name)
-    (destination / name).chmod(0o755)
-    runtime_source = copy_msvc_runtime(destination, required_runtime) if required_runtime else None
-    # Native smoke test: dependency-loading and command line, no server starts.
-    if (goos, arch) == host_target():
-        run(str(destination / name), "-v", stdout=subprocess.DEVNULL)
-    return runtime_source
 
 
 def host_target():
@@ -596,15 +433,15 @@ def strip_package_docs(package_dir):
     return notices
 
 
-def collect_notices(package_dir, tmp, web_source, zlm_source, player_source):
+def collect_notices(package_dir, tmp, web_source, player_source):
     # Required license texts are embedded in the application executable, not
     # separate files. Preserve downloadable artifact provenance in CI logs.
     license_stage = tmp / "notices"
-    copy_licenses(license_stage, zlm_source)
+    copy_licenses(license_stage)
     texts = {"Owl": (ROOT / "LICENSE").read_text(encoding="utf-8")}
     texts.update({p.name: p.read_text(encoding="utf-8") for p in sorted(license_stage.iterdir())})
     texts.update(strip_package_docs(package_dir))
-    provenance = {"web": web_source, "zlm": zlm_source, "native_player": player_source}
+    provenance = {"web": web_source, "native_player": player_source}
     print("Bundled sources:", json.dumps(provenance, ensure_ascii=False))
     sections = ["owl and third-party notices", "Source: https://github.com/gowvp/owl",
                 "Bundled sources: " + json.dumps(provenance, ensure_ascii=False)]
@@ -615,7 +452,9 @@ def collect_notices(package_dir, tmp, web_source, zlm_source, player_source):
 def build_desktop_executable(exe, env, tags, ldflags, png, ico, notices):
     # Build from a temporary package inside the module, so generated resource
     # objects and data never touch the tracked cmd/desktop source directory.
-    with tempfile.TemporaryDirectory(prefix=".owl-go-build-", dir=ROOT / "build" / "desktop") as directory:
+    module_stage = ROOT / "build" / "desktop"
+    module_stage.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".owl-go-build-", dir=module_stage) as directory:
         stage = Path(directory)
         for source in (ROOT / "cmd" / "desktop").glob("*.go"):
             if not source.name.endswith("_test.go"):
@@ -733,14 +572,40 @@ def probe_inline_player(exe, player_dir, tmp, env):
                 print((tmp / "frame-probe.log").read_text(encoding="utf-8", errors="replace"), file=sys.stderr)
 
 
-def package(args):
+def copy_legacy_update_probe(asset_dir, goos):
+    """Retain only the executable checked by the v1.6.0 desktop updater."""
+    source = ROOT / "desktop" / "legacy-probe" / "MediaServer"
+    dest = asset_dir / "zlm" / "MediaServer"
+    if goos == "windows":
+        source = ROOT / "build" / "owl-legacy-probe.exe"
+        dest = dest.with_suffix(".exe")
+        if not source.is_file():
+            if host_target()[0] != "windows":
+                raise ValueError("build/owl-legacy-probe.exe is required; build the Windows snapshot profile first")
+            run("bash", str(ROOT / ".github/actions/ffmpeg/build.sh"), "snapshot")
+        validate_binary(source, "windows", "amd64")
+    shutil.copy2(source, dest)
+    dest.chmod(0o755)
+    return dest
+
+
+def verify_legacy_update_probe(probe):
+    out = subprocess.check_output([str(probe), "-v"], text=True, timeout=10)
+    if out.strip() != "Owl desktop updater compatibility probe (no media server)":
+        raise ValueError("unexpected output from the legacy updater probe")
+    for args in ([], ["--version"], ["-v", "-v"], ["-c", "config.ini"]):
+        if subprocess.run([str(probe), *args], timeout=10).returncode != 2:
+            raise ValueError("legacy updater probe accepts an unsupported invocation")
+
+
+def package(args, *, output_dir=None):
     target = args.goos, args.goarch
     if target not in TARGETS:
         raise ValueError(f"unsupported {target}")
     goos, arch = target
     if goos == "darwin" and platform.system() != "Darwin":
         raise ValueError("macOS DMG packaging requires a macOS build host (hdiutil); use the macOS release runner")
-    output = ROOT / "build" / "desktop"
+    output = output_dir or ROOT / "build" / "desktop"
     output.mkdir(parents=True, exist_ok=True)
     name = f"owl-desktop-{goos}-{arch}"
 
@@ -760,40 +625,27 @@ def package(args):
         icon, ico = create_icons(www, assets, goos, tmp)
         player_source = copy_player_runtime(args, tmp, assets, goos, arch)
 
-        archive = tmp / "zlm.archive"
-        if args.zlm_archive:
-            if not args.zlm_sha256:
-                raise ValueError("--zlm-archive requires --zlm-sha256")
-            shutil.copyfile(args.zlm_archive, archive)
-            with archive.open("rb") as f:
-                digest = hashlib.file_digest(f, "sha256").hexdigest()
-            if digest != args.zlm_sha256.removeprefix("sha256:").lower():
-                raise ValueError("local ZLM archive SHA256 mismatch")
-            zlm_source = {"archive": Path(args.zlm_archive).name, "digest": "sha256:" + digest}
-        elif goos == "linux":
-            # No libav* dependency: the stock FFmpeg executable is still usable
-            # for Owl's optional preview and recording features.
-            zlm_source = release_asset(LINUX_BUILDS, args.zlm_release_tag,
-                                      f"zlmediakit_master_linux_{arch}_noffmpeg_latest.tar.gz", archive)
-        else:
-            zlm_source = zlm_artifact(goos, archive, args.zlm_artifact_id)
-        runtime_source = copy_zlm(archive, tmp / "zlm", assets / "zlm", goos, arch)
-        # ZLM's getSnap runs an external executable even with a static MediaServer.
         helper = "ffmpeg-snap.exe" if goos == "windows" else "ffmpeg-snap"
         source = ROOT / "build" / helper
-        if not source.is_file() and target == host_target():
-            run("bash", str(ROOT / ".github/actions/ffmpeg/build.sh"), "snapshot")
+        if target == host_target():
+            try:
+                muxers = subprocess.check_output((str(source), "-muxers"), text=True, stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.CalledProcessError):
+                muxers = ""
+            if not re.search(r"^\s*E\s+vob\s", muxers, re.MULTILINE):
+                run("bash", str(ROOT / ".github/actions/ffmpeg/build.sh"), "snapshot")
+        # Keep the legacy layout for asset replacement and snapshot paths.
+        (assets / "zlm").mkdir()
+        legacy_probe = copy_legacy_update_probe(assets, goos)
         snap = assets / "zlm" / helper
         shutil.copy2(source, snap)
         snap.chmod(0o755)
         if target == host_target():
             run(str(snap), "-version", timeout=10)
-        if runtime_source:
-            zlm_source["msvc_runtime"] = runtime_source
         # Old portable updaters require this entry and replace the old Python tree with it.
         if goos != "darwin":
             (assets / "analysis").mkdir()
-        notices = collect_notices(package_dir, tmp, web_source, zlm_source, player_source)
+        notices = collect_notices(package_dir, tmp, web_source, player_source)
         assert_clean_package(package_dir)
 
         exe = binary_dir / ("owl.exe" if goos == "windows" else "owl")
@@ -815,6 +667,8 @@ def package(args):
         build_desktop_executable(exe, env, tags, ldflags, icon, ico, notices)
         if goos == "darwin":
             run("codesign", "--force", "--deep", "--sign", "-", str(package_dir / "owl.app"))
+        if target == host_target():
+            verify_legacy_update_probe(legacy_probe)
         if args.smoke_test:
             if target != host_target():
                 raise ValueError("--smoke-test requires a native target")
@@ -847,7 +701,7 @@ def package(args):
                 if log.exists():
                     print(log.read_text(encoding="utf-8", errors="replace"), file=sys.stderr)
                 raise
-            print("Native Owl + ZLM + web smoke test passed")
+            print("Native Owl + embedded Go-ZLM + web smoke test passed")
         if goos == "windows":
             dest = output / (name + ".zip")
             with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
@@ -885,8 +739,4 @@ if __name__ == "__main__":
     parser.add_argument("--mpv-tag", default=os.getenv("OWL_MPV_TAG"), help="mpv-prebuilt release tag (default pinned for every target)")
     parser.add_argument("--player-archive", default=os.getenv("OWL_PLAYER_ARCHIVE"), help="optional prebuilt relocatable libmpv + SDL2 runtime archive")
     parser.add_argument("--player-sha256", default=os.getenv("OWL_PLAYER_SHA256"))
-    parser.add_argument("--zlm-release-tag", default=os.getenv("ZLM_RELEASE_TAG"))
-    parser.add_argument("--zlm-artifact-id", default=os.getenv("ZLM_ARTIFACT_ID"))
-    parser.add_argument("--zlm-archive", default=os.getenv("ZLM_ARCHIVE"))
-    parser.add_argument("--zlm-sha256", default=os.getenv("ZLM_SHA256"))
     package(parser.parse_args())

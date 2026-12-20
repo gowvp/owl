@@ -49,8 +49,8 @@ func TestEmbeddedINI(t *testing.T) {
 	if err := os.WriteFile(original, []byte(source), 0600); err != nil {
 		t.Fatal(err)
 	}
-	read := func(native bool) string {
-		path, cleanup, err := temporaryINI(dir, &node, native)
+	read := func() string {
+		path, cleanup, err := temporaryINI(dir, &node, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,7 +66,7 @@ func TestEmbeddedINI(t *testing.T) {
 		}
 		return string(data)
 	}
-	out := read(false)
+	out := read()
 	for _, key := range []string{"secret=old", "external", "port=81\n", "enable=1"} {
 		if strings.Contains(out, key) {
 			t.Errorf("retained %s", key)
@@ -77,18 +77,22 @@ func TestEmbeddedINI(t *testing.T) {
 			t.Errorf("missing %s", key)
 		}
 	}
-	if out == read(false) || node.Secret != "" {
+	if out == read() || node.Secret != "" {
 		t.Fatal("secret reused")
-	}
-	if !strings.Contains(read(true), "secret=old") || node.Secret != "old" {
-		t.Fatal("native secret lost")
 	}
 	if data, err := os.ReadFile(original); err != nil || string(data) != source {
 		t.Fatal("original config changed")
 	}
-	opts := Options{NativePath: filepath.Join(t.TempDir(), "MediaServer")}
-	if mediaHost(t.Context(), &conf.Bootstrap{}, opts).NativeAvailable() {
-		t.Fatal("missing executable")
+}
+
+func TestEmbeddedINILegacyDesktopPaths(t *testing.T) {
+	source := "[http]\nrootPath=../media\n[protocol]\nmp4_save_path=/custom/recordings\n[ffmpeg]\nbin=./ffmpeg-snap\n"
+	helper := filepath.Join(t.TempDir(), "zlm", "ffmpeg-snap")
+	got := runtimeINI(source, &sms.MediaServer{}, "test", helper)
+	for _, want := range []string{"rootPath=./media", "mp4_save_path=/custom/recordings", "bin=" + filepath.ToSlash(helper)} {
+		if !strings.Contains(got, want+"\n") {
+			t.Fatalf("missing %q in %q", want, got)
+		}
 	}
 }
 

@@ -7,6 +7,20 @@
     if (port?.postMessage) port.postMessage(data);
     else window._wails.invoke(data);
   };
+  // WKWebView does not necessarily create a new window for target="_blank".
+  // Route only Owl's known public links to the system browser.
+  const projects = {
+    "https://github.com/gowvp/owl": "project-owl",
+    "https://github.com/gowvp/go-zlmediakit": "project-media",
+    "https://s.apifox.cn/7b67c918-5f72-4f64-b71d-0593d7427b93": "project-docs",
+  };
+  document.addEventListener("click", (event) => {
+    if (!event.isTrusted || !event.target.closest) return;
+    const action = projects[event.target.closest('a[target="_blank"]')?.href];
+    if (!action) return;
+    event.preventDefault();
+    send(action);
+  }, true);
   const initial = isRemote ? location.origin : "";
   let expanded = isRemote, address = initial, waiting = false;
   const node = (tag, css) => {

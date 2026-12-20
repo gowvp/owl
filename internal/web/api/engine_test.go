@@ -72,13 +72,10 @@ func TestEngineAPI(t *testing.T) {
 	driver.ready.Store(true)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	host := sms.EngineHost{Context: ctx, NativeAvailable: func() bool { return true },
+	host := sms.EngineHost{Context: ctx,
 		Launch: func(_ context.Context, mode sms.EngineMode, n *sms.NodeManager, _ *sms.MediaServer) (func() error, error) {
 			if owned != 0 {
 				t.Fatal("duplicate owner")
-			}
-			if mode == sms.EngineNativeZLM {
-				return nil, errors.New("native failed")
 			}
 			n.RegisterDriver(sms.ProtocolZLMediaKit, &driver)
 			owned++
@@ -123,6 +120,8 @@ func TestEngineAPI(t *testing.T) {
 	}
 	const path = "/media_engine"
 	call("GET", path, "", false, 401)
+	call("GET", "/media_servers/receive-addresses", "", false, 401)
+	call("PUT", "/media_servers/local", `{"sdp_ip":"127.0.0.1"}`, true, 400)
 	call("PUT", path, `{"mode":"remote-zlm","confirm":true}`, false, 401)
 	for _, body := range []string{`{}`, `{"mode":"remote-zlm"}`, `{"mode":"bad","confirm":true}`, `{"mode":"native-zlm","confirm":false}`} {
 		call("PUT", path, body, true, 400)
@@ -135,7 +134,7 @@ func TestEngineAPI(t *testing.T) {
 	if json.Unmarshal([]byte(out), &status) != nil || status.Active != sms.EngineGoZLM || !status.Online || strings.Contains(out, "original") {
 		t.Fatal(out)
 	}
-	call("PUT", "/media_servers/local", `{"ip":"remote.invalid","hook_ip":"owl.invalid","secret":"original","type":"zlm","engine":"lal","is_default":true}`, true, 200)
+	call("PUT", "/media_servers/local", `{"ip":"remote.invalid","hook_ip":"owl.invalid","sdp_ip":"receive.example.org","secret":"original","type":"zlm","engine":"lal","is_default":true}`, true, 200)
 	list := call("GET", "/media_servers", "", true, 200)
 	if !strings.Contains(list, "remote.invalid") || core.PlaybackMedia(cfg.MediaSnapshot()).IP != "127.0.0.1" {
 		t.Fatal("settings and playback address mixed")
@@ -147,9 +146,9 @@ func TestEngineAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out = call("PUT", path, `{"mode":"native-zlm","confirm":true}`, true, 500)
+	out = call("PUT", path, `{"mode":"native-zlm","confirm":true}`, true, 400)
 	after, err := os.ReadFile(cfg.ConfigPath)
-	if err != nil || string(before) != string(after) || !strings.Contains(out, "go-zlm") || owned != 1 || starts != 2 || !core.EngineStatus().Online {
+	if err != nil || string(before) != string(after) || owned != 1 || starts != 1 || !core.EngineStatus().Online {
 		t.Fatal("rollback", out, err)
 	}
 	call("PUT", path, `{"mode":"remote-zlm","confirm":true}`, true, 200)
@@ -187,7 +186,7 @@ func TestEngineLateRemote(t *testing.T) {
 	if err := core.Run(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	core.StartEngine(sms.EngineHost{Context: t.Context(), NativeAvailable: func() bool { return false }})
+	core.StartEngine(sms.EngineHost{Context: t.Context()})
 	deadline := time.Now().Add(4 * time.Second)
 	for d.attempts.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)

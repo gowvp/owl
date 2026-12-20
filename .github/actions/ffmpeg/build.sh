@@ -11,8 +11,8 @@ case "$1" in
  snapshot)
     mkdir -p "$root/build"
     dst="$root/build/ffmpeg-snap"
-    profile=(--enable-protocol=file,pipe,rtmp,rtp,http,tcp,udp --enable-demuxer=rtsp,rtp,flv,mpegts,mpegps,h264,hevc
-      --enable-muxer=mjpeg --enable-parser=h264,hevc,mjpeg --enable-decoder=h264,hevc,mjpeg --enable-encoder=mjpeg --enable-filter=scale)
+    profile=(--enable-protocol=file,pipe,rtmp,rtp,http,tcp,udp --enable-demuxer=rtsp,rtp,flv,mpegts,mpegps,mov,h264,hevc
+      --enable-muxer=mjpeg,mpeg2vob --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb --enable-parser=h264,hevc,mjpeg --enable-decoder=h264,hevc,mjpeg --enable-encoder=mjpeg --enable-filter=scale)
     mux=mjpeg ;;
  *) exit 2 ;;
 esac
@@ -41,4 +41,14 @@ make -j4 "$exe"
 if [[ $(uname -s) == Darwin ]]; then codesign --force --sign - "$exe"; fi
 ./"$exe" -version
 ./"$exe" -muxers 2>/dev/null | grep -w "$mux"
+if [[ $1 == snapshot ]]; then
+ ./"$exe" -muxers 2>/dev/null | grep -w vob
+fi
 cp "$exe" "$dst"
+
+# Package the small native Windows probe with the toolchain already used here.
+# Unix uses a shell script and does not need a compiled compatibility binary.
+if [[ $1 == snapshot && $exe == ffmpeg.exe ]]; then
+ gcc -Os -s -nostdlib -Wl,--entry,mainCRTStartup -o "$root/build/owl-legacy-probe.exe" \
+  "$root/desktop/legacy-probe/probe.c" -lkernel32 -lshell32
+fi

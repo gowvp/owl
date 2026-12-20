@@ -70,9 +70,6 @@ func (s *EngineSwitch) Switch(ctx context.Context, target EngineMode) error {
 		return fmt.Errorf("停止当前流媒体引擎失败: %w", err)
 	}
 	if err := s.activate(ctx, target); err != nil {
-		if target == EngineNativeZLM {
-			previous = EngineGoZLM
-		}
 		return s.restore(previous, fmt.Errorf("启动目标流媒体引擎失败: %w", err))
 	}
 	if err := s.save(target); err != nil {

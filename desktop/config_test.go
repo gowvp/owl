@@ -13,7 +13,7 @@ func testLayout(t *testing.T) Layout {
 	t.Helper()
 	root := t.TempDir()
 	layout := Layout{Data: filepath.Join(root, "data"), Assets: filepath.Join(root, "assets")}
-	for _, path := range []string{filepath.Join(layout.Assets, "www", "index.html"), layout.MediaExecutable()} {
+	for _, path := range []string{filepath.Join(layout.Assets, "www", "index.html")} {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -64,17 +64,6 @@ func TestPrepareConfigAndMedia(t *testing.T) {
 	after, err := os.ReadFile(p)
 	if err != nil || string(after) != string(updated) {
 		t.Fatal("zlm configuration overwritten")
-	}
-}
-
-// TestMissingAssets 检查没有原生程序时仍能准备内嵌服务。
-func TestMissingAssets(t *testing.T) {
-	l := testLayout(t)
-	if err := os.Remove(l.MediaExecutable()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := l.Prepare(); err != nil {
-		t.Fatal(err)
 	}
 }
 

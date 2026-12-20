@@ -11,11 +11,10 @@ import (
 	"github.com/ixugo/goddd/pkg/reason"
 )
 
-// EngineHost 由宿主提供监听和子进程能力，业务层统一决定何时启动或回收。
+// EngineHost 由宿主提供监听能力，业务层统一决定何时启动或回收。
 type EngineHost struct {
-	Context         context.Context
-	NativeAvailable func() bool
-	Launch          func(context.Context, EngineMode, *NodeManager, *MediaServer) (func() error, error)
+	Context context.Context
+	Launch  func(context.Context, EngineMode, *NodeManager, *MediaServer) (func() error, error)
 }
 
 type EngineStatus struct {
@@ -29,10 +28,10 @@ type EngineStatus struct {
 func (n *NodeManager) availability() EngineAvailability {
 	m := n.config.MediaSnapshot()
 	endpoint := m.IP != "" && m.HTTPPort > 0 && m.HTTPPort <= 65535
-	return EngineAvailability{GoZLM: true, NativeZLM: n.host.NativeAvailable(), RemoteZLM: endpoint, Lal: endpoint}
+	return EngineAvailability{GoZLM: true, RemoteZLM: endpoint, Lal: endpoint}
 }
 
-// StartEngine 仅在启动时应用优先级，远端离线也保持选择，原生启动失败时保留偏好。
+// StartEngine 仅在启动时应用优先级，远端离线也保持选择。
 func (n *NodeManager) StartEngine(host EngineHost) {
 	n.host = host
 	n.engines = NewEngineSwitch(EngineOperations{
@@ -68,30 +67,6 @@ func (n *NodeManager) StartEngine(host EngineHost) {
 		return
 	}
 	slog.Error("媒体引擎启动失败", "mode", mode, "err", err)
-	n.fallback(preferred, mode, avail)
-}
-
-// fallback 仅在启动期间选择备选引擎，不改动配置中的偏好。
-func (n *NodeManager) fallback(preferred, mode EngineMode, avail EngineAvailability) {
-	host := n.host
-	if preferred == "" && mode == EngineGoZLM && host.Context.Err() == nil {
-		// 仅首次自动选择可以降级，运行中的网络故障不更换引擎。
-		for _, fallback := range []EngineMode{EngineNativeZLM, EngineLal} {
-			if !avail.has(fallback) {
-				continue
-			}
-			if err := n.engines.Start(host.Context, fallback); err == nil {
-				return
-			} else {
-				slog.Error("备选媒体引擎启动失败", "mode", fallback, "err", err)
-			}
-		}
-	}
-	if preferred == EngineNativeZLM && host.Context.Err() == nil {
-		if err := n.engines.Start(host.Context, EngineGoZLM); err != nil {
-			slog.Error("恢复 Go-ZLM 失败", "err", err)
-		}
-	}
 }
 
 // EngineStatus 在切换结束后读取偏好和当前连接状态。
@@ -100,8 +75,12 @@ func (n *NodeManager) EngineStatus() EngineStatus {
 	defer n.engines.mu.Unlock()
 	m := n.config.MediaSnapshot()
 	a := n.availability()
-	return EngineStatus{Preferred: EngineMode(cmp.Or(m.Engine, "auto")), Active: n.engines.active, Online: n.IsOnline(DefaultMediaServerID),
-		Available: map[EngineMode]bool{EngineGoZLM: a.GoZLM, EngineNativeZLM: a.NativeZLM, EngineRemoteZLM: a.RemoteZLM, EngineLal: a.Lal}}
+	preference := EngineMode(cmp.Or(m.Engine, "auto"))
+	if preference == legacyNativeZLM {
+		preference = EngineGoZLM
+	}
+	return EngineStatus{Preferred: preference, Active: n.engines.active, Online: n.IsOnline(DefaultMediaServerID),
+		Available: map[EngineMode]bool{EngineGoZLM: a.GoZLM, EngineRemoteZLM: a.RemoteZLM, EngineLal: a.Lal}}
 }
 
 // SwitchEngine 明确确认后由应用接管切换，浏览器断开不会中断回滚。
@@ -134,7 +113,7 @@ func engineNode(cfg conf.Media, mode EngineMode) MediaServer {
 	if mode == EngineLal {
 		node.Type = ProtocolLalmax
 	}
-	if mode == EngineNativeZLM || mode == EngineGoZLM {
+	if mode == EngineGoZLM {
 		node.IP = "127.0.0.1"
 		node.HookIP = "127.0.0.1"
 	}
@@ -149,7 +128,7 @@ func (n *NodeManager) attachEngine(op context.Context, mode EngineMode) (StopEng
 	node := engineNode(n.config.MediaSnapshot(), mode)
 	ctx, cancel := context.WithCancel(n.host.Context)
 	release := func() error { return nil }
-	if mode == EngineGoZLM || mode == EngineNativeZLM {
+	if mode == EngineGoZLM {
 		var err error
 		release, err = n.host.Launch(op, mode, n, &node)
 		if err != nil {
@@ -172,7 +151,7 @@ func (n *NodeManager) attachEngine(op context.Context, mode EngineMode) (StopEng
 	}, nil
 }
 
-// refreshEngine 读取当前引擎的媒体端口，首次连接或重连时配置回调。
+// refreshEngine 刷新媒体端口，并在重连或收流地址变更时同步 ZLM。
 func (n *NodeManager) refreshEngine(ctx context.Context, node *MediaServer) error {
 	driver, err := n.getDriver(node.Type)
 	if err != nil {
@@ -182,11 +161,22 @@ func (n *NodeManager) refreshEngine(ctx context.Context, node *MediaServer) erro
 	if err := driver.Connect(ctx, node); err != nil {
 		return err
 	}
-	node.Status = true
-	if !online && ctx.Err() == nil {
-		return driver.Setup(ctx, node, n.webhookURL(node, n.config.Server.HTTP.Port))
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return ctx.Err()
+	sdpIP := n.config.MediaSnapshot().SDPIP
+	// 国标 INVITE 直接使用最新配置；ZLM 的 ICE 候选也要跟上，否则信令成功后仍会黑屏。
+	if !online || (node.Type == ProtocolZLMediaKit && node.SDPIP != sdpIP) {
+		next := *node
+		next.SDPIP = sdpIP
+		if err := driver.Setup(ctx, &next, n.webhookURL(&next, n.config.Server.HTTP.Port)); err != nil {
+			node.Status = false
+			return err
+		}
+		*node = next
+	}
+	node.Status = true
+	return nil
 }
 
 // monitor 跟踪当前引擎的连接状态，断线只重连该引擎。

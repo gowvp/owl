@@ -8,7 +8,7 @@ import (
 )
 
 func TestResolveMediaEngine(t *testing.T) {
-	all := EngineAvailability{GoZLM: true, NativeZLM: true, Lal: true}
+	all := EngineAvailability{GoZLM: true, Lal: true}
 	for _, tc := range []struct {
 		name      string
 		mode      EngineMode
@@ -21,11 +21,7 @@ func TestResolveMediaEngine(t *testing.T) {
 		{"old defaults", "", conf.DefaultConfig().Media, all, EngineGoZLM, nil},
 		{"docker DNS is remote", "", conf.Media{IP: "zlmediakit", HTTPPort: 80, Type: "zlm"}, all, EngineRemoteZLM, nil},
 		{"same host external port", "", conf.Media{IP: "127.0.0.1", HTTPPort: 8080, Type: "zlm"}, all, EngineGoZLM, nil},
-		{"legacy lal", "", conf.Media{IP: "lalmax", HTTPPort: 8080, Type: "lalmax"}, all, EngineLal, nil},
-		{"manual native stays selected", EngineNativeZLM, conf.Media{IP: "zlmediakit", HTTPPort: 80}, all, EngineNativeZLM, nil},
-		{"no Go build", "", conf.Media{}, EngineAvailability{NativeZLM: true, Lal: true}, EngineNativeZLM, nil},
-		{"lal last", "", conf.Media{}, EngineAvailability{Lal: true}, EngineLal, nil},
-		{"manual native missing", EngineNativeZLM, conf.Media{}, EngineAvailability{GoZLM: true}, "", ErrEngineUnavailable},
+		{"legacy native migrates to embedded", legacyNativeZLM, conf.Media{IP: "zlmediakit", HTTPPort: 80}, all, EngineGoZLM, nil},
 		{"manual remote must be configured", EngineRemoteZLM, conf.Media{}, all, "", ErrEngineUnavailable},
 		{"unknown", "bad-mode", conf.Media{}, all, "", ErrEngineUnavailable},
 	} {

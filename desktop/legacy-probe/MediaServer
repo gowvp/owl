@@ -1,0 +1,3 @@
+#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = "-v" ] || exit 2
+printf '%s\n' 'Owl desktop updater compatibility probe (no media server)'

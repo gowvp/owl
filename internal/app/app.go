@@ -34,8 +34,6 @@ func Run(bc *conf.Bootstrap) {
 // Options 允许桌面端注入守护进程的启动方式，生命周期仍由 Serve 统一管理。
 type Options struct {
 	WorkDir     string
-	NativePath  string
-	StartNative func(context.Context, string) (<-chan error, error)
 	Desktop     bool
 	Listener    net.Listener
 	Ready       func()
@@ -93,12 +91,13 @@ func Serve(ctx context.Context, bc *conf.Bootstrap, opts Options) error {
 	// 校验并初始化 APISecret
 	initAPISecret(bc)
 
-	bc.AIAnalysisSupported = !opts.Desktop && runtime.GOOS == "linux" && inContainer(os.DirFS("/"))
+	bc.InContainer = runtime.GOOS == "linux" && inContainer(os.DirFS("/"))
+	bc.AIAnalysisSupported = !opts.Desktop && bc.InContainer
 	if bc.AIAnalysisEnabled() {
 		go setupAIClient(ctx, fmt.Sprintf("http://127.0.0.1:%d/ai", bc.Server.HTTP.Port), bc.Debug)
 	}
 
-	handler, cleanUp, err := wireApp(bc, log, mediaHost(ctx, bc, opts))
+	handler, cleanUp, err := wireApp(bc, log, mediaHost(ctx, bc))
 	if err != nil {
 		slog.Error("程序构建失败", "err", err)
 		return err

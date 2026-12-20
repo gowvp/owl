@@ -48,5 +48,3 @@ jobs:
       goos: ${{ matrix.goos }}
       goarch: ${{ matrix.goarch }}
       release_tag: ${{ inputs.release_tag || '' }}
-    secrets:
-      ZLM_ARTIFACT_TOKEN: ${{ secrets.ZLM_ARTIFACT_TOKEN }}

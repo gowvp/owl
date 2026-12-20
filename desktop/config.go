@@ -57,15 +57,7 @@ func LegacyDataDir() (string, error) {
 	return filepath.Join(data, "Owl"), nil
 }
 
-func (l Layout) MediaExecutable() string {
-	name := "MediaServer"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	return filepath.Join(l.Assets, "zlm", name)
-}
-
-// Prepare 只要求网页资源，原生程序由应用在选择时检查。
+// Prepare 只要求网页资源。
 func (l Layout) Prepare() (*conf.Bootstrap, error) {
 	if _, err := os.Stat(filepath.Join(l.Assets, "www", "index.html")); err != nil {
 		return nil, fmt.Errorf("missing web frontend: %w", err)
@@ -90,6 +82,10 @@ func (l Layout) Prepare() (*conf.Bootstrap, error) {
 	}
 	bc.ConfigDir, bc.ConfigPath = dir, path
 	bc.WebDir = filepath.Join(l.Assets, "www")
+	helper := filepath.Join(l.Assets, "zlm", snapshotBinary())
+	if info, err := os.Stat(helper); err == nil && info.Mode().IsRegular() {
+		bc.SimulatorFFmpeg = helper
+	}
 	if bc.Media.Type != "zlm" || bc.Media.IP != "127.0.0.1" {
 		return &bc, nil
 	}

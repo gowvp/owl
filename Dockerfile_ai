@@ -1,8 +1,6 @@
 # ============================================
 # 阶段 1: 构建 Python 依赖
 # ============================================
-# ZLMediaKit 基于 Ubuntu 24.04 编译，内嵌 Python 3.12 解释器，
-# pip 包必须与 Python 3.12 ABI 一致，否则 C 扩展模块无法加载
 FROM ubuntu:24.04 AS python-builder
 
 RUN sed -i 's|http://archive.ubuntu.com|http://mirrors.aliyun.com|g; s|http://security.ubuntu.com|http://mirrors.aliyun.com|g' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || \
@@ -31,8 +29,6 @@ RUN pip3 install --no-cache-dir --break-system-packages --target=/python-package
 # ============================================
 # 阶段 2: 最终运行镜像
 # ============================================
-# 与 ZLMediaKit 使用相同基础镜像，自带 Python 3.12，
-# 避免 libpython3.12 版本不匹配和额外复制
 FROM ubuntu:24.04
 
 ENV TZ=Asia/Shanghai
@@ -49,20 +45,17 @@ RUN sed -i 's|http://archive.ubuntu.com|http://mirrors.aliyun.com|g; s|http://se
 # 安装运行时依赖（极简版）
 # Ubuntu 24.04 已预装 libstdc++6, libgcc-s1, libssl3t64
 # python3: analysis 脚本需要解释器
-# libpython3.12: MediaServer 内嵌 Python 3.12 需要共享库（python3 包不含 .so）
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     tzdata \
     python3 \
-    libpython3.12 \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
 # 从构建阶段复制 Python 包
 COPY --from=python-builder /python-packages /python-packages
 
-# 从外部镜像复制 ZLMediaKit 和 ffmpeg
-COPY --from=zlmediakit/zlmediakit:master /opt/media/bin/MediaServer /opt/media/bin/default.pem /opt/media/bin/
+# 从外部镜像复制 FFmpeg
 COPY --from=mwader/static-ffmpeg:6.1 /ffmpeg /usr/local/bin/ffmpeg
 COPY --from=mwader/static-ffmpeg:6.1 /ffprobe /usr/local/bin/ffprobe
 
@@ -77,7 +70,7 @@ RUN mkdir -p configs && \
 LABEL Name=gowvp \
       Version=0.1.0 \
       Maintainer="xx@golang.space" \
-      Description="gowvp & zlmediakit & ai (ONNX Runtime)"
+      Description="gowvp & Go-ZLMediaKit & ai (ONNX Runtime)"
 
 ADD ./build/linux_${TARGETARCH}/bin ./gowvp
 ADD ./www ./www

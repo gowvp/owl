@@ -8,7 +8,9 @@ type Bootstrap struct {
 	BuildVersion        string `toml:"-" json:"-"`
 	ConfigDir           string `toml:"-" json:"-"`
 	WebDir              string `toml:"-" json:"-"`
+	SimulatorFFmpeg     string `toml:"-" json:"-"`
 	ConfigPath          string `toml:"-" json:"-"`
+	InContainer         bool   `toml:"-" json:"-"`
 	AIAnalysisSupported bool   `toml:"-" json:"-"`
 	// AISecret 进程内随机 UUID，用于 Python AI 回调鉴权，重启后失效，不写配置文件
 	AISecret string `toml:"-" json:"-"`
@@ -137,7 +139,7 @@ func (s *SIP) GetDomain() string {
 }
 
 type Media struct {
-	Engine               string `comment:"引擎选择，留空自动，支持 remote-zlm、go-zlm、native-zlm、lal" json:"-"`
+	Engine               string `comment:"引擎选择，留空自动，支持 remote-zlm、go-zlm、lal" json:"-"`
 	IP                   string `comment:"媒体服务器 IP"`
 	HTTPPort             int    `comment:"媒体服务器 HTTP 端口"`
 	Secret               string `comment:"媒体服务器密钥"`

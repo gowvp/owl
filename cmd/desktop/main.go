@@ -87,12 +87,6 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) == 5 && os.Args[1] == "--zlm-guardian" {
-		if err := desktop.GuardMedia(os.Args[2], os.Args[3], os.Args[4], os.Stdin); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
 	smoke := (len(os.Args) == 2 || len(os.Args) == 3) && os.Args[1] == "--smoke-test"
 	if err := run(smoke, trial); err != nil {
 		// Backend shutdown may have closed the active log writer.
@@ -204,10 +198,7 @@ func startLocal(ctx context.Context, layout desktop.Layout, updater *desktopUpda
 		defer close(serverDone)
 		serverDone <- app.Serve(ctx, bc, app.Options{
 			WorkDir: layout.Data, Desktop: true,
-			NativePath: layout.MediaExecutable(), Listener: lis,
-			StartNative: func(ctx context.Context, config string) (<-chan error, error) {
-				return desktop.StartMedia(ctx, layout, config)
-			},
+			Listener: lis,
 			WrapHandler: func(h http.Handler) http.Handler {
 				return desktop.WebUpdateHandler(layout.Assets, notice.Wrap(bridge.Wrap(h)))
 			},
@@ -380,6 +371,18 @@ func run(smoke bool, trial *loginAttempt) error {
 			// ExecJS, on this goroutine, so Wails cannot queue the reply forever.
 			readyOnce.Do(func() { window.HandleMessage("wails:runtime:ready") })
 			switch request.Action {
+			case "project-owl":
+				if err := application.Get().Browser.OpenURL("https://github.com/gowvp/owl"); err != nil {
+					log.Print("打开 Owl 项目失败: ", err)
+				}
+			case "project-media":
+				if err := application.Get().Browser.OpenURL("https://github.com/gowvp/go-zlmediakit"); err != nil {
+					log.Print("打开 Go-ZLMediaKit 项目失败: ", err)
+				}
+			case "project-docs":
+				if err := application.Get().Browser.OpenURL("https://s.apifox.cn/7b67c918-5f72-4f64-b71d-0593d7427b93"); err != nil {
+					log.Print("打开在线接口文档失败: ", err)
+				}
 			case "settings":
 				if showSettings != nil {
 					showSettings(nil)

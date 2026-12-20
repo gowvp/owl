@@ -14,9 +14,6 @@ on:
         required: true
       release_tag:
         type: string
-    secrets:
-      ZLM_ARTIFACT_TOKEN:
-        required: false
 
 jobs:
   player:
@@ -79,7 +76,6 @@ jobs:
     needs: player
     runs-on: ${{ inputs.runner }}
     env:
-      ZLM_ARTIFACT_TOKEN: ${{ secrets.ZLM_ARTIFACT_TOKEN }}
       OWL_GITHUB_TOKEN: ${{ github.token }}
       # Pin the matching Web release for this API migration, including repair builds.
       OWL_WEB_TAG: ${{ (github.event.release.tag_name || inputs.release_tag) == 'v1.6.0' && 'v1.6.0' || 'latest' }}

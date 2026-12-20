@@ -86,78 +86,6 @@ class PlayerBundleTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "player bundle missing"):
                         build.verify_player_runtime(Path(directory), goos, arch)
 
-    def test_zlm_rejects_non_system_macos_dependencies(self):
-        import lief
-
-        def mach_o(*dependencies):
-            binary = SimpleNamespace(libraries=[
-                SimpleNamespace(command=lief.MachO.LoadCommand.TYPE.LOAD_DYLIB, name=name)
-                for name in dependencies
-            ])
-
-            class FatBinary:
-                def __len__(self):
-                    return 1
-
-                def at(self, index):
-                    return binary
-
-            return FatBinary()
-
-        path = Path("MediaServer")
-        with patch.object(lief.MachO, "parse", return_value=mach_o("/usr/lib/libSystem.B.dylib")):
-            build.verify_zlm_static(path, "darwin", "arm64")
-        for dep in ("/opt/homebrew/opt/openssl/lib/libssl.3.dylib", "@rpath/libsrtp2.dylib"):
-            with self.subTest(dep=dep):
-                with patch.object(lief.MachO, "parse", return_value=mach_o("/usr/lib/libSystem.B.dylib", dep)):
-                    with self.assertRaisesRegex(ValueError, "non-system shared libraries"):
-                        build.verify_zlm_static(path, "darwin", "arm64")
-
-    def test_zlm_windows_crt_only(self):
-        import lief
-
-        def pe(*dependencies, delayed=()):
-            return SimpleNamespace(
-                imports=[SimpleNamespace(name=name) for name in dependencies],
-                delay_imports=[SimpleNamespace(name=name) for name in delayed])
-
-        required = {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"}
-        with patch.object(lief.PE, "parse", return_value=pe(
-                "KERNEL32.dll", "MSVCP140.dll", "VCRUNTIME140.dll",
-                delayed=("VCRUNTIME140_1.dll",))):
-            self.assertEqual(build.verify_zlm_static(Path("MediaServer.exe"), "windows", "amd64"), required)
-        for dep in ("libcrypto-3-x64.dll", "avcodec-63.dll", "vulkan-1.dll", "msvcp140d.dll"):
-            with self.subTest(dep=dep):
-                with patch.object(lief.PE, "parse", return_value=pe("MSVCP140.dll", dep)):
-                    with self.assertRaisesRegex(ValueError, "non-system shared libraries"):
-                        build.verify_zlm_static(Path("MediaServer.exe"), "windows", "amd64")
-
-    def test_copy_msvc_runtime_closure(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            crt = root / "14.44.35112" / "x64" / "Microsoft.VC143.CRT"
-            crt.mkdir(parents=True)
-            output = root / "zlm"
-            output.mkdir()
-            names = ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")
-            for name in names:
-                (crt / name).write_bytes(name.encode())
-            (crt / "libssl.dll").write_bytes(b"must not be copied")
-
-            def dependencies(path, goos, arch):
-                return {"vcruntime140.dll", "vcruntime140_1.dll"} if path.name == "msvcp140.dll" else set()
-
-            with patch.dict(os.environ, {"OWL_MSVC_REDIST_DIR": str(crt)}):
-                with patch.object(build, "validate_binary") as validate:
-                    with patch.object(build, "verify_zlm_static", side_effect=dependencies):
-                        result = build.copy_msvc_runtime(output, {"msvcp140.dll"})
-            self.assertEqual(validate.call_count, 3)
-            self.assertEqual(set(result["files"]), set(names))
-            self.assertEqual(result["version"], "14.44.35112")
-            self.assertEqual(set(p.name for p in output.iterdir()), set(names))
-            for name in names:
-                self.assertEqual(result["files"][name], hashlib.sha256(name.encode()).hexdigest())
-
     def test_copy_licenses_without_api(self):
         with TemporaryDirectory() as directory:
             dest = Path(directory) / "licenses"
@@ -166,8 +94,8 @@ class PlayerBundleTests(unittest.TestCase):
                 Path(args[-1]).write_text("license", encoding="utf-8")
             with patch.object(build, "get_json", side_effect=AssertionError("unexpected API call")):
                 with patch.object(build, "run", side_effect=fetch):
-                    build.copy_licenses(dest, {"commit": "deadbeef"})
-            self.assertEqual(len(list(dest.iterdir())), 5)
+                    build.copy_licenses(dest)
+            self.assertEqual(len(list(dest.iterdir())), 4)
 
     def test_distribution_docs_collected_for_embedding(self):
         files = {"README.md": "readme", "LICENSE": "root notice",
@@ -177,7 +105,7 @@ class PlayerBundleTests(unittest.TestCase):
                  "player/licenses/libmpv/manifest.txt": "build manifest",
                  "www/assets/LICENSE.txt": "web notice",
                  "www/index.html": "<html></html>",
-                 "zlm/MediaServer": "runtime"}
+                 "zlm/ffmpeg-snap": "runtime"}
         with TemporaryDirectory() as directory:
             root = Path(directory)
             package = root / "package"
@@ -187,14 +115,14 @@ class PlayerBundleTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(data, encoding="utf-8")
 
-            def notices(dest, source):
+            def notices(dest):
                 dest.mkdir()
                 (dest / "upstream.txt").write_text("upstream notice", encoding="utf-8")
 
             with patch.object(build, "copy_licenses", side_effect=notices):
-                data = build.collect_notices(package, root, {}, {}, {}).decode("utf-8")
+                data = build.collect_notices(package, root, {}, {}).decode("utf-8")
             names = {p.relative_to(package).as_posix() for p in package.rglob("*") if p.is_file()}
-            self.assertEqual(names, {"www/index.html", "zlm/MediaServer"})
+            self.assertEqual(names, {"www/index.html", "zlm/ffmpeg-snap"})
             build.assert_clean_package(package)
             for notice in ("root notice", "SDL notice", "build manifest", "web notice",
                            "upstream notice", "MIT License"):
@@ -210,6 +138,16 @@ class PlayerBundleTests(unittest.TestCase):
             (analysis / "main.py").write_text("", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "Unexpected Python source"):
                 build.assert_clean_package(package)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX compatibility probe")
+    def test_legacy_update_probe(self):
+        with TemporaryDirectory() as directory:
+            assets = Path(directory)
+            (assets / "zlm").mkdir()
+            probe = build.copy_legacy_update_probe(assets, "darwin")
+            self.assertEqual(probe.relative_to(assets).as_posix(), "zlm/MediaServer")
+            self.assertLess(probe.stat().st_size, 1024)
+            build.verify_legacy_update_probe(probe)
 
     def test_create_macos_icon(self):
         from PIL import Image

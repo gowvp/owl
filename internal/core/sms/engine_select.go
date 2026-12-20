@@ -15,7 +15,7 @@ type EngineMode string
 const (
 	EngineRemoteZLM EngineMode = "remote-zlm"
 	EngineGoZLM     EngineMode = "go-zlm"
-	EngineNativeZLM EngineMode = "native-zlm"
+	legacyNativeZLM EngineMode = "native-zlm"
 	EngineLal       EngineMode = "lal"
 )
 
@@ -26,13 +26,15 @@ var ErrEngineUnavailable = errors.New("流媒体引擎不可用")
 type EngineAvailability struct {
 	RemoteZLM bool
 	GoZLM     bool
-	NativeZLM bool
 	Lal       bool
 }
 
 // ResolveMediaEngine 在首次启动决定默认引擎；显式选择不会被启动优先级覆盖。
 func ResolveMediaEngine(preferred EngineMode, legacy conf.Media, available EngineAvailability) (EngineMode, error) {
 	available.RemoteZLM = available.RemoteZLM || legacyRemoteZLM(legacy)
+	if preferred == legacyNativeZLM {
+		preferred = EngineGoZLM
+	}
 	if preferred != "" {
 		if !available.has(preferred) {
 			return "", fmt.Errorf("%w: %s", ErrEngineUnavailable, preferred)
@@ -42,7 +44,7 @@ func ResolveMediaEngine(preferred EngineMode, legacy conf.Media, available Engin
 	if legacy.Type == ProtocolLalmax && available.Lal {
 		return EngineLal, nil
 	}
-	for _, candidate := range []EngineMode{EngineRemoteZLM, EngineGoZLM, EngineNativeZLM, EngineLal} {
+	for _, candidate := range []EngineMode{EngineRemoteZLM, EngineGoZLM, EngineLal} {
 		if available.has(candidate) {
 			return candidate, nil
 		}
@@ -57,8 +59,6 @@ func (a EngineAvailability) has(mode EngineMode) bool {
 		return a.RemoteZLM
 	case EngineGoZLM:
 		return a.GoZLM
-	case EngineNativeZLM:
-		return a.NativeZLM
 	case EngineLal:
 		return a.Lal
 	default:
