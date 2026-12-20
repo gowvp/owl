@@ -78,6 +78,13 @@ func (api UserAPI) initialize(_ *gin.Context, in *initializeInput) (gin.H, error
 	if err != nil || len(loginBody) > 190 {
 		return nil, reason.ErrBadRequest.WithMsg("账号和密码内容过长，请缩短后重试")
 	}
+	if in.Media == nil || in.Media.SDPIP == nil || strings.TrimSpace(*in.Media.SDPIP) == "" {
+		return nil, reason.ErrBadRequest.WithMsg("请填写国标收流地址")
+	}
+	host := strings.TrimSpace(*in.Media.SDPIP)
+	if !sms.ValidReceiveAddress(host) {
+		return nil, reason.ErrBadRequest.WithMsg("收流地址应为设备可达的 IPv4 或主机名")
+	}
 	restartRequired := false
 	err = api.conf.Update(func(next *conf.Bootstrap) error {
 		if next.Server.Username != "" && next.Server.Password != "" {
@@ -108,16 +115,8 @@ func (api UserAPI) initialize(_ *gin.Context, in *initializeInput) (gin.H, error
 				next.Sip.Password = *sip.Password
 			}
 		}
-		if in.Media != nil && in.Media.SDPIP != nil {
-			host := strings.TrimSpace(*in.Media.SDPIP)
-			ip := net.ParseIP(host)
-			if !validSIPHost(host) || (ip != nil && ip.To4() == nil) {
-				return reason.ErrBadRequest.WithMsg("收流地址应为设备可达的 IPv4 或主机名")
-			}
-			// 返回模型的地址会即时更新，但 ZLM 的 rtc.externIP 仍需重启平台后重新下发。
-			restartRequired = next.Media.Type == sms.ProtocolZLMediaKit && next.Media.SDPIP != host
-			next.Media.SDPIP = host
-		}
+		restartRequired = next.Media.Type == sms.ProtocolZLMediaKit && next.Media.SDPIP != host
+		next.Media.SDPIP = host
 		if in.ONVIFPassword != nil && *in.ONVIFPassword != "" {
 			next.ONVIF.Password = *in.ONVIFPassword
 		}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gowvp/owl/internal/conf"
+	"github.com/gowvp/owl/internal/core/sms"
 )
 
 type initializeInfo struct {
@@ -26,8 +27,9 @@ type initializeONVIFDefaults struct {
 	Username string `json:"username"`
 }
 type initializeMediaDefaults struct {
-	SDPIP string `json:"sdp_ip"`
-	Type  string `json:"type"`
+	SDPIP  string   `json:"sdp_ip"`
+	Type   string   `json:"type"`
+	LANIPs []string `json:"lan_ips"`
 }
 
 type initializePort struct {
@@ -51,7 +53,8 @@ func (api UserAPI) getInitialization(c *gin.Context, _ *struct{}) (*initializeIn
 	}
 	out.SIP = &initializeSIPDefaults{Host: cfg.Sip.Host, Port: cfg.Sip.Port, ID: cfg.Sip.ID}
 	out.ONVIF = &initializeONVIFDefaults{Username: cfg.ONVIF.Username}
-	out.Media = &initializeMediaDefaults{SDPIP: cfg.Media.SDPIP, Type: cfg.Media.Type}
+	lanIPs := sms.LANReceiveAddresses()
+	out.Media = &initializeMediaDefaults{SDPIP: sms.DefaultReceiveAddress(cfg.Media.SDPIP, lanIPs, cfg.InContainer), Type: cfg.Media.Type, LANIPs: lanIPs}
 	out.Firewall = initializationPorts(cfg)
 	if api.mediaPorts != nil {
 		rtsp, rtmp, known := api.mediaPorts()

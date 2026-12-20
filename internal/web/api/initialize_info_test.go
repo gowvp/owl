@@ -109,7 +109,7 @@ func TestInitializeReceiveIP(t *testing.T) {
 	for _, tc := range []struct {
 		host string
 		code int
-	}{{"198.51.100.9", 200}, {"media.example.com", 200}, {"https://invalid/path", 400}, {"2001:db8::1", 400}} {
+	}{{"198.51.100.9", 200}, {"media.example.com", 200}, {"https://invalid/path", 400}, {"2001:db8::1", 400}, {"127.0.0.1", 400}, {"", 400}, {"  ", 400}} {
 		t.Run(tc.host, func(t *testing.T) {
 			api, r := newLoginTestAPI(t)
 			api.conf.Server.Username = ""
@@ -189,5 +189,14 @@ func TestInitializationPortsFollowConfiguration(t *testing.T) {
 		if (row["id"] == "rtsp" || row["id"] == "rtmp") && row["ports"] != "" {
 			t.Fatal("ZLM default port incorrectly applied to another media type")
 		}
+	}
+}
+
+func TestInitReceiveAddressesClosedAfterSetup(t *testing.T) {
+	_, r := newLoginTestAPI(t)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/init/receive-addresses", nil))
+	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "lan_ips") {
+		t.Fatalf("unexpected response: %d %s", w.Code, w.Body.String())
 	}
 }

@@ -27,6 +27,7 @@ func initRequest(t *testing.T, api UserAPI, r http.Handler, optional map[string]
 	if err := json.Unmarshal([]byte(encryptedLoginBody(t, api, `{"username":"operator","password":"chosen-password"}`)), &body); err != nil {
 		t.Fatal(err)
 	}
+	body["media"] = map[string]any{"sdp_ip": "192.0.2.40"}
 	for key, value := range optional {
 		body[key] = value
 	}
@@ -101,7 +102,7 @@ func TestInitializeConcurrent(t *testing.T) {
 	api, r := newLoginTestAPI(t)
 	api.conf.Server.Username = ""
 	api.conf.ConfigPath = filepath.Join(t.TempDir(), "config.toml")
-	body := encryptedLoginBody(t, api, `{"username":"operator","password":"chosen-password"}`)
+	body := strings.Replace(encryptedLoginBody(t, api, `{"username":"operator","password":"chosen-password"}`), "{", `{"media":{"sdp_ip":"192.0.2.40"},`, 1)
 	results := make(chan int, 12)
 	var wg sync.WaitGroup
 	for range 12 {
@@ -143,6 +144,7 @@ func TestInitializeOptionsAndValidation(t *testing.T) {
 			api, r := newLoginTestAPI(t)
 			api.conf.Server.Username = ""
 			api.conf.ConfigPath = filepath.Join(t.TempDir(), "config.toml")
+			api.conf.Media.SDPIP = "192.0.2.40"
 			w := initRequest(t, api, r, tc.options)
 			if w.Code != tc.status {
 				t.Fatalf("got %d want %d: %s", w.Code, tc.status, w.Body.String())

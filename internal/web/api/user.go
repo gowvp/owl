@@ -95,6 +95,7 @@ func NewUserAPI(conf *conf.Bootstrap) UserAPI {
 func RegisterUser(r gin.IRouter, api UserAPI, mid ...gin.HandlerFunc) {
 	r.POST("/login", api.guard.middleware, web.WrapH(api.login))
 	r.GET("/init", web.WrapH(api.getInitialization))
+	r.GET("/init/receive-addresses", web.RateLimiter(rate.Every(2*time.Second), 5), web.WrapH(api.initialReceiveAddresses))
 	r.POST("/init", func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
 		c.Next()

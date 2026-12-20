@@ -93,7 +93,7 @@ func TestInitializeMediaRestartRequired(t *testing.T) {
 		{"invalid address", sms.ProtocolZLMediaKit, map[string]any{"media": map[string]any{"sdp_ip": "http://invalid/path"}}, false},
 		{"changed ZLM address", sms.ProtocolZLMediaKit, map[string]any{"media": map[string]any{"sdp_ip": "198.51.100.40"}}, true},
 		{"same ZLM address", sms.ProtocolZLMediaKit, map[string]any{"media": map[string]any{"sdp_ip": " 192.0.2.40 "}}, false},
-		{"omitted address", sms.ProtocolZLMediaKit, nil, false},
+		{"omitted address", sms.ProtocolZLMediaKit, map[string]any{"media": nil}, false},
 		{"immediate settings", sms.ProtocolZLMediaKit, map[string]any{"sip": map[string]any{"host": "192.0.2.50"}, "onvif_password": "new-onvif"}, false},
 		{"changed lalmax address", sms.ProtocolLalmax, map[string]any{"media": map[string]any{"sdp_ip": "198.51.100.40"}}, false},
 	} {
@@ -103,7 +103,7 @@ func TestInitializeMediaRestartRequired(t *testing.T) {
 			api.conf.ConfigPath = filepath.Join(t.TempDir(), "config.toml")
 			api.conf.Media.Type, api.conf.Media.SDPIP = tc.mediaType, "192.0.2.40"
 			response := initRequest(t, api, router, tc.options)
-			if tc.name == "invalid address" {
+			if tc.name == "invalid address" || tc.name == "omitted address" {
 				if response.Code != 400 || !api.conf.NeedsInit() || api.conf.Snapshot().Media.SDPIP != "192.0.2.40" {
 					t.Fatalf("invalid input changed configuration: %d %s", response.Code, response.Body.String())
 				}

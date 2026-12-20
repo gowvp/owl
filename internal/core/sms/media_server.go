@@ -4,6 +4,7 @@ package sms
 import (
 	"context"
 	"log/slog"
+	"strings"
 
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
@@ -71,6 +72,10 @@ func (c Core) CreateMediaServer(ctx context.Context, in *AddMediaServerInput) (*
 func (c Core) UpdateMediaServer(ctx context.Context, in *EditMediaServerInput, id string) (*MediaServer, error) {
 	if id != DefaultMediaServerID {
 		return nil, reason.ErrNotFound.WithMsg("仅支持默认流媒体服务器")
+	}
+	in.SDPIP = strings.TrimSpace(in.SDPIP)
+	if !ValidReceiveAddress(in.SDPIP) {
+		return nil, reason.ErrBadRequest.WithMsg("请填写设备可达的国标收流地址（IPv4 或主机名）")
 	}
 	out := MediaServer{ID: id}
 	if err := c.storer.MediaServer().Update(ctx, &out, func(b *MediaServer) error {

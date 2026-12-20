@@ -53,6 +53,7 @@ func registerSms(g gin.IRouter, api SmsAPI, handler ...gin.HandlerFunc) {
 	{
 		group := g.Group("/media_servers", handler...)
 		group.GET("", web.WrapH(api.listMediaServers))
+		group.GET("/receive-addresses", web.WrapH(receiveAddresses))
 		group.PUT("/:id", web.WrapH(api.updateMediaServer))
 
 		// group.GET("/:id", web.WrapH(api.getMediaServer))
