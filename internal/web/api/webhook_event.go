@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gowvp/owl/internal/core/event"
+	"github.com/gowvp/owl/internal/notify"
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
 	"github.com/ixugo/goddd/pkg/system"
@@ -136,7 +137,9 @@ func (w WebHookAPI) handleAIEvents(c *gin.Context) {
 		})
 		if err != nil {
 			w.log.ErrorContext(ctx, "save event failed", "label", det.Label, "err", err)
+			continue
 		}
+		notify.Robot(notify.AIAlarm, fmt.Sprintf("AI 检测告警：通道 %s 检测到 %s（置信度 %.0f%%）", in.CameraID, det.Label, det.Confidence*100))
 	}
 
 	web.Success(c, newAIWebhookOutputOK())

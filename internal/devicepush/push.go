@@ -1,4 +1,4 @@
-// Package devicepush delivers ephemeral online/offline events to chat robots.
+// Package devicepush delivers selected notification events to chat robots.
 package devicepush
 
 import (
@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gowvp/owl/internal/conf"
+	"github.com/gowvp/owl/internal/notify"
 )
 
 type provider struct {
@@ -58,7 +59,7 @@ func Validate(cfg conf.DevicePush) error {
 			return fmt.Errorf("请检查%s机器人的 Webhook 地址和签名密钥", providers[i].name)
 		}
 	}
-	if !cfg.HasBot() && (cfg.Online || cfg.Offline) {
+	if !cfg.HasBot() && cfg.HasEvents() {
 		return errors.New("请至少配置一个机器人")
 	}
 	return nil
@@ -138,6 +139,25 @@ func (s *Sender) Notify(cfg conf.DevicePush, id, name string, online bool) {
 		state = "上线"
 	}
 	text := fmt.Sprintf("【Owl】设备%s\n名称：%s\n编号：%s\n时间：%s", state, name, id, time.Now().Format(time.DateTime))
+	s.enqueue(cfg, text)
+}
+
+func (s *Sender) NotifyEvent(cfg conf.DevicePush, key notify.Kind, message string) {
+	enabled := false
+	switch key {
+	case notify.GBAlarm:
+		enabled = cfg.GBAlarm
+	case notify.AIAlarm:
+		enabled = cfg.AIAlarm
+	case notify.SystemWarning:
+		enabled = cfg.SystemWarning
+	}
+	if enabled {
+		s.enqueue(cfg, "【Owl】"+message)
+	}
+}
+
+func (s *Sender) enqueue(cfg conf.DevicePush, text string) {
 	for i, b := range bots(cfg) {
 		if b.URL == "" {
 			continue

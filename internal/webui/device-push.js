@@ -20,7 +20,15 @@
     return result;
   }
 
-  function createPanel() {
+  function createPanel(english) {
+    const t = (zh, en) => english ? en : zh;
+    const events = [
+      ["online", t("设备上线", "Device online"), "#10b981"],
+      ["offline", t("设备离线", "Device offline"), "#f97316"],
+      ["gb_alarm", t("国标设备报警", "GB28181 alarm"), "#e11d48"],
+      ["ai_alarm", t("AI 检测告警", "AI detection alert"), "#7c3aed"],
+      ["system_warning", t("系统警告", "System warning"), "#d97706"],
+    ];
     const panel = document.createElement("section");
     panel.id = "owl-device-push";
     panel.innerHTML = `
@@ -53,19 +61,17 @@
       nav:has(#owl-push-nav[aria-pressed=true]) button:not(#owl-push-nav){background:none;color:#475569;box-shadow:none}
       nav:has(#owl-push-nav[aria-pressed=true]) button:not(#owl-push-nav) svg{color:#94a3b8}
       </style>
-      <h4>设备状态通知</h4>
-      <p>设备状态变化时，向已配置的群机器人发送消息。</p>
+      <h4>${t("通知类型", "Notification types")}</h4>
+      <p>${t("选择要发送到群机器人的通知。AI 告警仅在启用 AI 分析时产生。", "Choose which notifications to send to group bots. AI alerts require AI analysis.")}</p>
       <fieldset disabled>
         <div class="events">
-          <label><i></i>设备上线<input type="checkbox" name="online" role="switch"></label>
-          <label><i style="background:#f97316"></i>设备离线<input type="checkbox" name="offline" role="switch"></label>
+          ${events.map(([key, label, color]) => `<label><i style="background:${color}"></i>${label}<input type="checkbox" name="${key}" role="switch"></label>`).join("")}
         </div>
         <div class="bots"></div>
-        <label>Webhook 地址<input type="password" name="url" autocomplete="new-password" maxlength="2048"></label>
-        <p class="wecom-note" style="min-height:62px;margin-bottom:10px;padding:10px 12px;background:#f8fafc;border-radius:10px">在企业微信群中添加群机器人，复制 Webhook 地址并粘贴到上方。<br>请妥善保管地址，避免泄露机器人密钥。</p>
-        <label>签名密钥（选填）<input type="password" name="secret" autocomplete="new-password" maxlength="256" placeholder="启用加签校验时填写"></label>
-        <p>清空地址并保存可移除机器人。消息不入库，失败不重试。</p>
-        <footer><output role="status"></output><button class="test" type="button">发送测试</button><button class="save" type="button">保存设置</button></footer>
+        <label>${t("Webhook 地址", "Webhook URL")}<input type="password" name="url" autocomplete="new-password" maxlength="2048"></label>
+        <p class="wecom-note" style="min-height:62px;margin-bottom:10px;padding:10px 12px;background:#f8fafc;border-radius:10px">在企业微信群中添加群机器人，复制 ${t("Webhook 地址", "Webhook URL")}并粘贴到上方。<br>请妥善保管地址，避免泄露机器人密钥。</p>
+        <label>${t("签名密钥（选填）", "Signing secret (optional)")}<input type="password" name="secret" autocomplete="new-password" maxlength="256" placeholder="${t("启用加签校验时填写", "Enter if signature verification is enabled")}"></label>
+        <footer><output role="status"></output><button class="test" type="button">${t("发送测试", "Send test")}</button><button class="save" type="button">${t("保存设置", "Save settings")}</button></footer>
       </fieldset>`;
     const get = selector => panel.querySelector(selector);
     const output = get("output"), fieldset = get("fieldset");
@@ -96,12 +102,12 @@
       get(".wecom-note").hidden = !!i;
       secret.parentElement.style.display = i ? "" : "none";
       refresh();
-      message(feedback ?? (dirty ? "保存后可测试" : url.value ? "已配置" : ""));
+      message(feedback ?? (dirty ? t("保存后可测试", "Save before testing") : url.value ? t("已配置", "Configured") : ""));
     }
     platforms.forEach(([,label], i) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = label;
+      button.textContent = t(label, ["WeCom", "DingTalk", "Feishu"][i]);
       button.onclick = () => select(i);
       get(".bots").append(button);
     });
@@ -116,24 +122,24 @@
       }
       dirty = true;
       refresh();
-      message("保存后可测试");
+      message(t("保存后可测试", "Save before testing"));
     };
     async function run(action) {
       // Lock interaction without triggering disabled styles across the form.
       if (fieldset.inert) return;
       fieldset.inert = true;
       panel.setAttribute("aria-busy", "true");
-      const progress = setTimeout(() => message(action === "test" ? "正在发送…" :
-        action === "save" ? "正在保存…" : "正在加载…"), 350);
+      const progress = setTimeout(() => message(action === "test" ? t("正在发送…", "Sending…") :
+        action === "save" ? t("正在保存…", "Saving…") : t("正在加载…", "Loading…")), 350);
       try {
         if (action === "test") {
           await request("/test/" + platforms[index][0]);
-          message("测试消息已发送");
+          message(t("测试消息已发送", "Test message sent"));
         } else {
           config = await request("", action === "save" ? config : undefined);
           dirty = false;
-          for (const key of ["online","offline"]) get("[name="+key+"]").checked = config[key];
-          select(index, action === "save" ? "已保存，立即生效" : undefined);
+          for (const [key] of events) get("[name="+key+"]").checked = Boolean(config[key]);
+          select(index, action === "save" ? t("已保存，立即生效", "Saved and active") : undefined);
         }
       } catch (err) { message(err.message, true); }
       finally {
@@ -151,8 +157,8 @@
 
   function mount() {
     for (const nav of document.querySelectorAll("nav")) {
-      if (nav.querySelector("#owl-push-nav") || !nav.textContent.includes("账户设置") ||
-          !nav.textContent.includes("收流配置") || nav.textContent.includes("Webhook")) continue;
+      if (nav.querySelector("#owl-push-nav") || (!nav.hasAttribute("data-owl-settings-nav") &&
+          (!nav.textContent.includes("账户设置") || !nav.textContent.includes("收流配置")))) continue;
       const content = nav.nextElementSibling;
       if (!content) continue;
       const button = document.createElement("button");
@@ -163,8 +169,11 @@
       nav.insertBefore(button,nav.lastElementChild);
       let panel;
       button.onclick = () => {
-        if (!panel) {
-          panel = createPanel();
+        const english = /^en/i.test(nav.dataset.owlSettingsLang || localStorage.getItem("i18nextLng") || "zh");
+        if (!panel || panel.dataset.english !== String(english)) {
+          panel?.remove();
+          panel = createPanel(english);
+          panel.dataset.english = String(english);
           content.after(panel);
         }
         content.hidden = true;

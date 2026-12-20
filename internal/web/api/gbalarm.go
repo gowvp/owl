@@ -54,8 +54,10 @@ func NewGBAlarmCore(db *gorm.DB, bc *conf.Bootstrap) gbalarm.Core {
 		if err != nil {
 			return err
 		}
-		notify.IPCInfo(fmt.Sprintf("报警事件：设备 %s 级别 %s 方式 %s 时间 %s",
-			alarm.DeviceID, alarm.AlarmPriority, alarm.AlarmMethod, alarm.AlarmTime), alarm.DeviceID, "")
+		msg := fmt.Sprintf("国标报警：设备 %s 级别 %s 方式 %s 时间 %s",
+			alarm.DeviceID, alarm.AlarmPriority, alarm.AlarmMethod, alarm.AlarmTime)
+		notify.IPCInfo(msg, alarm.DeviceID, "")
+		notify.Robot(notify.GBAlarm, msg)
 		return nil
 	})
 	return core

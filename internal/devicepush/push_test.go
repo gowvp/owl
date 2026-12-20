@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gowvp/owl/internal/conf"
+	"github.com/gowvp/owl/internal/notify"
 )
 
 func testConfig() conf.DevicePush {
@@ -106,5 +107,45 @@ func TestTestMessageRejectsBusinessError(t *testing.T) {
 		if err := s.Test(context.Background(), testConfig(), platform); err == nil || strings.Contains(err.Error(), "secret") {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestNotificationCategories(t *testing.T) {
+	for _, tc := range []struct {
+		kind notify.Kind
+		cfg  conf.DevicePush
+	}{
+		{notify.GBAlarm, conf.DevicePush{GBAlarm: true}},
+		{notify.AIAlarm, conf.DevicePush{AIAlarm: true}},
+		{notify.SystemWarning, conf.DevicePush{SystemWarning: true}},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			if Validate(tc.cfg) == nil {
+				t.Fatal("enabled event requires a bot")
+			}
+			s := New()
+			calls := make(chan string, 4)
+			s.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+				raw, _ := io.ReadAll(r.Body)
+				calls <- string(raw)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"errcode":0}`))}, nil
+			})
+			cfg := tc.cfg
+			cfg.WeCom = testConfig().WeCom
+			for _, kind := range []notify.Kind{notify.GBAlarm, notify.AIAlarm, notify.SystemWarning, "unknown"} {
+				if kind != tc.kind {
+					s.NotifyEvent(cfg, kind, "disabled")
+				}
+			}
+			s.NotifyEvent(cfg, tc.kind, "enabled")
+			select {
+			case msg := <-calls:
+				if !strings.Contains(msg, "enabled") {
+					t.Fatal(msg)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("delivery timeout")
+			}
+		})
 	}
 }

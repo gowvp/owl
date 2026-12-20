@@ -174,16 +174,23 @@ func (d *Duration) Duration() time.Duration {
 
 // DevicePush is separate from the durable alarm webhook pipeline.
 type DevicePush struct {
-	Online   bool `json:"online"`
-	Offline  bool `json:"offline"`
-	WeCom    Bot  `json:"wecom"`
-	DingTalk Bot  `json:"dingtalk"`
-	Feishu   Bot  `json:"feishu"`
+	Online        bool `json:"online"`
+	Offline       bool `json:"offline"`
+	GBAlarm       bool `json:"gb_alarm"`
+	AIAlarm       bool `json:"ai_alarm"`
+	SystemWarning bool `json:"system_warning"`
+	WeCom         Bot  `json:"wecom"`
+	DingTalk      Bot  `json:"dingtalk"`
+	Feishu        Bot  `json:"feishu"`
 }
 
 type Bot struct {
 	URL    string `json:"url"`
 	Secret string `json:"secret"`
+}
+
+func (p DevicePush) HasEvents() bool {
+	return p.Online || p.Offline || p.GBAlarm || p.AIAlarm || p.SystemWarning
 }
 
 func (p DevicePush) HasBot() bool {

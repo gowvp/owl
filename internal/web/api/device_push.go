@@ -50,6 +50,9 @@ func registerDevicePush(r *gin.Engine, bc *conf.Bootstrap, auth gin.HandlerFunc)
 	notify.SetStatusFunc(func(id, name string, online bool) {
 		sender.Notify(bc.Snapshot().DevicePush, id, name, online)
 	})
+	notify.SetRobotFunc(func(kind notify.Kind, msg string) {
+		sender.NotifyEvent(bc.Snapshot().DevicePush, kind, msg)
+	})
 	g := r.Group(pushPath, func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16384)
 	}, auth, func(c *gin.Context) {
@@ -72,9 +75,9 @@ func registerDevicePush(r *gin.Engine, bc *conf.Bootstrap, auth gin.HandlerFunc)
 			input.WeCom = mergeBot(input.WeCom, old.WeCom)
 			input.DingTalk = mergeBot(input.DingTalk, old.DingTalk)
 			input.Feishu = mergeBot(input.Feishu, old.Feishu)
-			// Removing the last configured destination also disables both switches.
+			// Removing the last destination also disables all switches.
 			if old.HasBot() && !input.HasBot() {
-				input.Online, input.Offline = false, false
+				input = conf.DevicePush{}
 			}
 			invalid = devicepush.Validate(input)
 			next.DevicePush = input

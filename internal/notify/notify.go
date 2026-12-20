@@ -26,11 +26,31 @@ func SetIPCInfoFunc(fn func(msg, deviceID, name string)) {
 	ipcInfoFunc.Store(fn)
 }
 
+// Kind identifies an actual robot notification source, not free-form WebSocket text.
+type Kind string
+
+const (
+	GBAlarm       Kind = "gb_alarm"
+	AIAlarm       Kind = "ai_alarm"
+	SystemWarning Kind = "system_warning"
+)
+
+var robotFunc atomic.Value
+
+func SetRobotFunc(fn func(Kind, string)) { robotFunc.Store(fn) }
+
+func Robot(kind Kind, msg string) {
+	if fn, _ := robotFunc.Load().(func(Kind, string)); fn != nil {
+		fn(kind, msg)
+	}
+}
+
 // Warn 向所有已连接的 WebSocket 客户端广播一条通用警告通知
 func Warn(msg string) {
 	if fn, ok := warnFunc.Load().(func(string)); ok && fn != nil {
 		fn(msg)
 	}
+	Robot(SystemWarning, msg)
 }
 
 // IPCWarn 向所有已连接的 WebSocket 客户端广播一条设备相关警告通知
