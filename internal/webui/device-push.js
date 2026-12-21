@@ -23,11 +23,11 @@
   function createPanel(english) {
     const t = (zh, en) => english ? en : zh;
     const events = [
-      ["online", t("设备上线", "Device online"), "#10b981"],
-      ["offline", t("设备离线", "Device offline"), "#f97316"],
-      ["gb_alarm", t("国标设备报警", "GB28181 alarm"), "#e11d48"],
-      ["ai_alarm", t("AI 检测告警", "AI detection alert"), "#7c3aed"],
-      ["system_warning", t("系统警告", "System warning"), "#d97706"],
+      ["online", t("设备上线", "Device online")],
+      ["offline", t("设备离线", "Device offline")],
+      ["gb_alarm", t("国标设备报警", "GB28181 alarm")],
+      ["ai_alarm", t("AI 检测告警", "AI detection alert")],
+      ["system_warning", t("系统警告", "System warning")],
     ];
     const panel = document.createElement("section");
     panel.id = "owl-device-push";
@@ -39,13 +39,17 @@
       #owl-device-push button{cursor:pointer;border-radius:10px;font-weight:600;padding:9px 15px}
       #owl-device-push fieldset{border:0;padding:0;margin:0;min-width:0}
       #owl-device-push fieldset:disabled,#owl-device-push button:disabled{opacity:.55;cursor:default}
-      #owl-device-push .events{display:flex;gap:12px;margin:16px 0 20px;flex-wrap:wrap}
-      #owl-device-push .events label{flex:1;display:flex;align-items:center;gap:7px;background:#f8fafc;border:1px solid #e5eaf0;border-radius:12px;padding:11px;min-width:124px;cursor:pointer;font-weight:600}
+      #owl-device-push .events{display:flex;gap:8px;margin:14px 0 20px;flex-wrap:wrap}
+      #owl-device-push .event-option{position:relative;display:inline-flex;max-width:100%;cursor:pointer}
+      #owl-device-push .event-option input{position:absolute;width:1px;height:1px;padding:0;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+      #owl-device-push .event-tag{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:5px 10px 5px 12px;border-radius:999px;border:1px solid #dfe5ed;background:#f8fafc;color:#475569;line-height:1.4}
+      #owl-device-push .event-check{width:12px;height:12px;flex:none;visibility:hidden}
+      #owl-device-push .event-option:hover .event-tag{border-color:#b0bfd2}
+      #owl-device-push .event-option input:checked+.event-tag{border-color:#96b5dc;background:#eaf2ff;color:#244e8a}
+      #owl-device-push .event-option input:checked+.event-tag .event-check{visibility:visible}
+      #owl-device-push .event-option input:focus-visible+.event-tag{outline:2px solid #3b6db4;outline-offset:2px}
+      #owl-device-push fieldset:disabled .event-option{cursor:default}
       #owl-device-push i{display:inline-block;width:7px;height:7px;border-radius:50%;background:#10b981}
-      #owl-device-push input[type=checkbox]{appearance:none;background:#cbd5e1;width:31px;height:18px;padding:3px;border-radius:16px;margin-left:auto;cursor:pointer}
-      #owl-device-push input[type=checkbox]:checked{background:#2563eb}
-      #owl-device-push input[type=checkbox]:before{display:block;content:"";width:12px;height:12px;border-radius:50%;background:white;transition:transform .15s}
-      #owl-device-push input[type=checkbox]:checked:before{transform:translateX(13px)}
       #owl-device-push .bots{display:flex;gap:4px;padding:4px;background:#f1f5f9;border-radius:12px;margin-bottom:15px}
       #owl-device-push .bots button{flex:1;padding:7px 2px;color:#64748b}
       #owl-device-push .bots [aria-pressed=true]{color:#0f172a;background:white;box-shadow:0 1px 4px #0f172a18}
@@ -61,11 +65,14 @@
       nav:has(#owl-push-nav[aria-pressed=true]) button:not(#owl-push-nav){background:none;color:#475569;box-shadow:none}
       nav:has(#owl-push-nav[aria-pressed=true]) button:not(#owl-push-nav) svg{color:#94a3b8}
       </style>
-      <h4>${t("通知类型", "Notification types")}</h4>
+      <h4 id="owl-device-push-events">${t("通知类型", "Notification types")}</h4>
       <p>${t("选择要发送到群机器人的通知。AI 告警仅在启用 AI 分析时产生。", "Choose which notifications to send to group bots. AI alerts require AI analysis.")}</p>
       <fieldset disabled>
-        <div class="events">
-          ${events.map(([key, label, color]) => `<label><i style="background:${color}"></i>${label}<input type="checkbox" name="${key}" role="switch"></label>`).join("")}
+        <div class="events" role="group" aria-labelledby="owl-device-push-events">
+          ${events.map(([key, label]) => `<label class="event-option">
+            <input type="checkbox" name="${key}">
+            <span class="event-tag">${label}<svg class="event-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 8 3 3 6-6"/></svg></span>
+          </label>`).join("")}
         </div>
         <div class="bots"></div>
         <label>${t("Webhook 地址", "Webhook URL")}<input type="password" name="url" autocomplete="new-password" maxlength="2048"></label>

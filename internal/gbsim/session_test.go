@@ -36,7 +36,14 @@ func TestSessionPersistence(t *testing.T) {
 	if st.Running || st.Config != defaults || len(st.Channels) != 1 || st.Channels[0] != (Channel{id, "UPDATE", false}) {
 		t.Fatalf("unexpected state: %+v", st)
 	}
-	if err := reopened.Change("DEL", id, ""); err != nil {
+	if err := reopened.Change("DEL", id, ""); err == nil || len(reopened.Status().Channels) != 1 {
+		t.Fatal("deleted the last channel")
+	}
+	const second = "34010000001320000002"
+	if err := reopened.Change("ADD", second, "Second channel"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Change("DEL", second, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(path); err != nil {
@@ -45,7 +52,7 @@ func TestSessionPersistence(t *testing.T) {
 	if err := os.Mkdir(path, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if reopened.Change("ADD", id, "cannot persist") == nil || len(reopened.Status().Channels) != 0 {
+	if reopened.Change("ADD", second, "cannot persist") == nil || len(reopened.Status().Channels) != 1 {
 		t.Fatal("failed disk write changed memory")
 	}
 }
@@ -68,11 +75,8 @@ func TestSessionUploadStartStop(t *testing.T) {
 	}
 	defer s.Close()
 	const id = "34010000001320000001"
-	if err := s.Change("ADD", id, "Video channel"); err != nil {
-		t.Fatal(err)
-	}
-	if s.Start(tool) == nil {
-		t.Fatal("started without user video")
+	if err := s.Start(tool); err == nil || err.Error() != "请先选择视频" {
+		t.Fatalf("expected missing video error, got %v", err)
 	}
 	if err := s.Upload(tool, "invalid.mp4", bytes.NewBufferString("invalid")); err == nil || s.Status().Source != "" {
 		t.Fatal("invalid video accepted")
@@ -89,8 +93,17 @@ func TestSessionUploadStartStop(t *testing.T) {
 	if err := s.Upload(tool, "Uploaded.mp4", file); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.Start(tool); err == nil || err.Error() != "请先添加模拟通道" {
+		t.Fatalf("expected missing channel error, got %v", err)
+	}
+	if err := s.Change("ADD", id, "Video channel"); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Start(tool); err != nil {
 		t.Fatal(err)
+	}
+	if err := s.Change("DEL", id, ""); err == nil || len(s.Status().Channels) != 1 {
+		t.Fatal("deleted the last channel while running")
 	}
 	if err := s.Change("UPDATE", id, "Renamed while running"); err != nil {
 		t.Fatal(err)

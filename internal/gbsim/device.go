@@ -400,6 +400,9 @@ func channelChange(previous []Channel, event, id, name string) ([]Channel, Chann
 		}
 		switch event {
 		case "DEL":
+			if len(channels) == 1 {
+				return nil, Channel{}, errors.New("至少保留 1 个模拟通道")
+			}
 			channels = slices.Delete(channels, i, i+1)
 		case "ON", "OFF":
 			ch.Online = event == "ON"

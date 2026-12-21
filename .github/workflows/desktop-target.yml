@@ -77,8 +77,8 @@ jobs:
     runs-on: ${{ inputs.runner }}
     env:
       OWL_GITHUB_TOKEN: ${{ github.token }}
-      # Pin the matching Web release for this API migration, including repair builds.
-      OWL_WEB_TAG: ${{ (github.event.release.tag_name || inputs.release_tag) == 'v1.6.0' && 'v1.6.0' || 'latest' }}
+      # Releases with a versioned Web package use that exact version, not the moving latest.
+      OWL_WEB_TAG: ${{ contains(fromJSON('["v1.6.0","v1.6.8"]'), github.event.release.tag_name || inputs.release_tag) && (github.event.release.tag_name || inputs.release_tag) || 'latest' }}
       OWL_BUILD_VERSION: ${{ github.event.release.tag_name || inputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
