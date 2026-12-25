@@ -104,6 +104,11 @@ func (d *Device) SetSource(source *MP4) {
 
 func (d *Device) Close() {
 	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		d.workers.Wait()
+		return
+	}
 	d.closed = true
 	if d.state.Registered {
 		d.register(0)
@@ -116,6 +121,9 @@ func (d *Device) Close() {
 	d.state.Registered = false
 	d.mu.Unlock()
 	d.workers.Wait()
+	d.mu.Lock()
+	d.log("模拟器已停止")
+	d.mu.Unlock()
 }
 func (d *Device) run() {
 	buf := make([]byte, 65535)
@@ -152,9 +160,15 @@ func (d *Device) contact() string {
 }
 func (d *Device) register(ttl int) {
 	d.nextRegister = time.Now().Add(10 * time.Second)
-	d.request("REGISTER", d.call, fmt.Sprintf("Expires: %d\r\n", ttl)+d.auth, "")
+	purpose := "注册"
+	if ttl == 0 {
+		purpose = "注销"
+	} else if d.auth != "" {
+		purpose = "Digest"
+	}
+	d.request("REGISTER", d.call, fmt.Sprintf("Expires: %d\r\n", ttl)+d.auth, "", purpose)
 }
-func (d *Device) request(method, call, extra, body string) {
+func (d *Device) request(method, call, extra, body, purpose string) {
 	d.seq++
 	from := d.contact() + ";tag=" + d.tag
 	to := "<" + d.platform() + ">"
@@ -170,7 +184,9 @@ func (d *Device) request(method, call, extra, body string) {
 	}
 	msg := fmt.Sprintf("%s %s SIP/2.0\r\nVia: SIP/2.0/UDP %s;rport;branch=z9hG4bK%s\r\nFrom: %s\r\nTo: %s\r\nContact: %s\r\nCall-ID: %s\r\nCSeq: %d %s\r\nMax-Forwards: 70\r\n%sContent-Length: %d\r\n\r\n%s", method, d.platform(), d.conn.LocalAddr(), token(), from, to, d.contact(), call, d.seq, method, extra, len(body), body)
 	if _, err := d.conn.Write([]byte(msg)); err != nil {
-		d.log("发送失败 %v", err)
+		d.log("SIP 发送失败 · %s", method)
+	} else {
+		d.traceSIP("→", fmt.Sprintf("%d %s", d.seq, method), call, "", purpose)
 	}
 }
 func (d *Device) reply(h textproto.MIMEHeader, status, extra, body string) {
@@ -182,16 +198,22 @@ func (d *Device) reply(h textproto.MIMEHeader, status, extra, body string) {
 		msg += name + ": " + h.Get(name) + "\r\n"
 	}
 	msg += "Contact: " + d.contact() + "\r\n" + extra + fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body)
-	d.conn.Write([]byte(msg))
+	if _, err := d.conn.Write([]byte(msg)); err != nil {
+		d.log("SIP 响应发送失败")
+	} else {
+		d.traceSIP("→", h.Get("CSeq"), h.Get("Call-ID"), status, "")
+	}
 }
 func (d *Device) receive(raw string) {
 	header, body, ok := strings.Cut(raw, "\r\n\r\n")
 	if !ok {
+		d.log("SIP ← 无效报文")
 		return
 	}
 	lines := strings.Split(header, "\r\n")
 	fields := strings.Fields(lines[0])
 	if len(fields) < 2 {
+		d.log("SIP ← 无效报文")
 		return
 	}
 	h := make(textproto.MIMEHeader)
@@ -204,13 +226,10 @@ func (d *Device) receive(raw string) {
 		return
 	}
 	if fields[0] == "SIP/2.0" {
+		d.traceSIP("←", h.Get("CSeq"), call, fields[1], "")
 		if call != d.call || !strings.HasSuffix(h.Get("CSeq"), " REGISTER") {
-			if !strings.HasPrefix(fields[1], "2") {
-				d.log("%s · %s", h.Get("CSeq"), lines[0])
-			}
 			return
 		}
-		d.log("REGISTER · %s", fields[1])
 		switch fields[1] {
 		case "401":
 			if d.auth != "" {
@@ -236,6 +255,7 @@ func (d *Device) receive(raw string) {
 		}
 		return
 	}
+	d.traceSIP("←", h.Get("CSeq"), call, "", "")
 	if !d.state.Registered {
 		d.reply(h, "480 Temporarily Unavailable", "", "")
 		return
@@ -262,7 +282,7 @@ func (d *Device) receive(raw string) {
 		if secs > 0 {
 			d.notify(nil, "")
 		} else {
-			d.request("NOTIFY", call, "Event: "+h.Get("Event")+"\r\nSubscription-State: terminated;reason=timeout\r\n", "")
+			d.request("NOTIFY", call, "Event: "+h.Get("Event")+"\r\nSubscription-State: terminated;reason=timeout\r\n", "", "Catalog")
 			d.sub = nil
 		}
 	case "MESSAGE":
@@ -275,7 +295,10 @@ func (d *Device) receive(raw string) {
 			return
 		}
 		d.reply(h, "200 OK", "", "")
-		d.log("收到 %s %s", q.CmdType, q.PTZCmd)
+		d.log("收到 %s", traceCommand(q.CmdType))
+		if q.CmdType == "DeviceControl" && q.PTZCmd != "" {
+			d.log("收到 DeviceControl · PTZ")
+		}
 		payload := "<Result>OK</Result>"
 		switch q.CmdType {
 		case "Catalog":
@@ -333,7 +356,7 @@ func (d *Device) sendXML(root, cmd string, sn uint64, id, payload string) {
 		call = d.sub.Get("Call-ID")
 		extra = fmt.Sprintf("Event: %s\r\nSubscription-State: active;expires=%d\r\n", d.sub.Get("Event"), max(1, int(time.Until(d.expires).Seconds())))
 	}
-	d.request(method, call, extra, msg)
+	d.request(method, call, extra, msg, traceCommand(cmd))
 }
 func catalog(list []Channel, event string) string {
 	var b strings.Builder

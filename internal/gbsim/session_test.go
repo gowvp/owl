@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -109,6 +110,10 @@ func TestSessionUploadStartStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Stop()
+	stopped := s.Status()
+	if stopped.Running || !strings.Contains(strings.Join(stopped.Log, "\n"), "SIP → REGISTER") || !strings.Contains(strings.Join(stopped.Log, "\n"), "模拟器已停止") {
+		t.Fatalf("diagnostic lost after stop: %+v", stopped.Log)
+	}
 	reopened, err := OpenSession(path, Config{})
 	if err != nil {
 		t.Fatal(err)

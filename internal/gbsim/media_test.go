@@ -94,6 +94,7 @@ func testLive(t *testing.T, source *MP4, dims []string) {
 			}
 		}
 		var ps bytes.Buffer
+		var receivedPackets, receivedBytes uint64
 		start := time.Now()
 		for frames := 0; frames < 3 || (source != nil && time.Since(start) < 1500*time.Millisecond); {
 			b := readPacket()
@@ -103,6 +104,8 @@ func testLive(t *testing.T, source *MP4, dims []string) {
 			if b[1]&127 != 96 {
 				t.Fatal("invalid payload type")
 			}
+			receivedPackets++
+			receivedBytes += uint64(len(b))
 			ps.Write(b[12:])
 			if b[1]&128 != 0 {
 				frames++
@@ -115,6 +118,29 @@ func testLive(t *testing.T, source *MP4, dims []string) {
 		read(platform)
 		if !bytes.HasPrefix(ps.Bytes(), []byte{0, 0, 1, 0xba}) || d.State().Streams != 0 {
 			t.Fatal("invalid PS or stream not closed")
+		}
+		dialog := traceDialog(fmt.Sprintf("play%d", k))
+		var finalPackets, finalBytes uint64
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			for _, line := range d.State().Log {
+				if !strings.Contains(line, "RTP 结束") || !strings.Contains(line, "dialog="+dialog) {
+					continue
+				}
+				_, stats, _ := strings.Cut(line, "packets=")
+				fmt.Sscanf(stats, "%d · bytes=%d", &finalPackets, &finalBytes)
+			}
+			if finalPackets > 0 {
+				break
+			}
+		}
+		if finalPackets < receivedPackets || finalBytes < receivedBytes {
+			t.Fatalf("RTP diagnostic omitted actual received data: sent %d/%d, received %d/%d", finalPackets, finalBytes, receivedPackets, receivedBytes)
+		}
+		log := strings.Join(d.State().Log, "\n")
+		for _, want := range []string{"SIP ← INVITE", "SIP ← ACK", "SIP ← BYE", "RTP 已连接", "RTP 首包", "RTP 结束", "packets=", "bytes="} {
+			if !strings.Contains(log, want) {
+				t.Fatalf("missing RTP/SIP diagnostic %q: %s", want, log)
+			}
 		}
 		if path, err := exec.LookPath("ffprobe"); err == nil {
 			cmd := exec.Command(path, "-v", "error", "-f", "mpeg", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x", "pipe:0")

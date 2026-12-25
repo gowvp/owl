@@ -33,6 +33,7 @@ type Session struct {
 	path     string
 	settings settings
 	device   *Device
+	logs     []string
 	closed   bool
 }
 
@@ -80,7 +81,7 @@ func (s *Session) save(next settings) error {
 func (s *Session) Status() SessionState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	state := State{Channels: append([]Channel{}, s.settings.Channels...)}
+	state := State{Channels: append([]Channel{}, s.settings.Channels...), Log: append([]string{}, s.logs...)}
 	if s.device != nil {
 		state = s.device.State()
 	}
@@ -139,6 +140,9 @@ func (s *Session) StartLocal(tool, server, platform string) error {
 		cfg.Platform = platform
 	}
 	s.device, err = start(cfg, s.settings.Channels, src)
+	if err == nil {
+		s.logs = nil
+	}
 	return err
 }
 
@@ -235,6 +239,7 @@ func (s *Session) Close() {
 func (s *Session) stop() {
 	if s.device != nil {
 		s.device.Close()
+		s.logs = s.device.State().Log
 		s.device = nil
 	}
 }

@@ -44,6 +44,7 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 	}
 	if !found || len(d.streams) >= 8 {
 		d.reply(h, "480 Temporarily Unavailable", "", "")
+		d.log("INVITE 拒绝 · 通道不可用或达到推流上限")
 		return
 	}
 	s := &stream{channel: channel, source: d.source}
@@ -80,13 +81,14 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	d.streams[id] = s
 	d.reply(h, "200 OK", "Content-Type: application/sdp\r\n", s.answer)
-	d.log("INVITE · %s · %s", channel, map[bool]string{true: "子码流", false: "主码流"}[s.sub])
+	d.log("INVITE · %s · %s · SSRC=%d · %s · dialog=%s", channel, map[bool]string{true: "子码流", false: "主码流"}[s.sub], s.ssrc, proto, traceDialog(id))
 	time.AfterFunc(10*time.Second, func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		if d.streams[id] == s && !s.started {
 			s.cancel()
 			delete(d.streams, id)
+			d.log("INVITE · ACK 超时 · dialog=%s", traceDialog(id))
 		}
 	})
 }
@@ -104,15 +106,29 @@ func (d *Device) push(id string, s *stream) {
 	if s.tcp {
 		network = "tcp4"
 	}
+	var packets, bytesSent uint64
+	reason := "媒体已结束"
+	dialog := traceDialog(id)
+	nextReport := time.Now().Add(15 * time.Second)
+	report := func(event string) {
+		d.mu.Lock()
+		d.log("RTP %s · %s · SSRC=%d · dialog=%s · packets=%d · bytes=%d", event, network, s.ssrc, dialog, packets, bytesSent)
+		d.mu.Unlock()
+	}
+	defer func() {
+		if s.ctx.Err() != nil {
+			reason = "已停止"
+		}
+		report("结束 · " + reason)
+	}()
 	dial := net.Dialer{Timeout: 5 * time.Second}
 	conn, err := dial.DialContext(s.ctx, network, s.dest)
 	if err != nil {
-		d.mu.Lock()
-		d.log("媒体连接失败 %v", err)
-		d.mu.Unlock()
+		reason = "媒体连接失败"
 		return
 	}
 	defer conn.Close()
+	report("已连接")
 	stop := context.AfterFunc(s.ctx, func() { conn.Close() })
 	defer stop()
 	var seq uint16
@@ -138,16 +154,25 @@ func (d *Device) push(id string, s *stream) {
 			}
 			conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			if _, err := conn.Write(b); err != nil {
+				reason = "媒体发送失败"
 				return err
+			}
+			packets++
+			bytesSent += uint64(12 + count)
+			if packets == 1 {
+				report("首包")
+			} else if time.Now().After(nextReport) {
+				report("统计")
+				nextReport = time.Now().Add(15 * time.Second)
 			}
 		}
 		return nil
 	}
 	if s.source != nil {
 		if err := s.source.play(s.ctx, send); err != nil && s.ctx.Err() == nil {
-			d.mu.Lock()
-			d.log("MP4 推流失败 · %v", err)
-			d.mu.Unlock()
+			if reason != "媒体发送失败" {
+				reason = "MP4 推流失败"
+			}
 		}
 		return
 	}
