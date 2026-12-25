@@ -1,12 +1,16 @@
 package api
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gowvp/owl/internal/gbsim"
@@ -105,30 +109,99 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 	})
 	group.POST("/stop", func(c *gin.Context) { sim.Stop(); respond(c, nil) })
 	group.POST("/channel", func(c *gin.Context) {
-		var in struct{ Event, ID, Name string }
+		var in struct{ Event, ID, Name, SourceID string }
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
 		if err := c.ShouldBindJSON(&in); err != nil {
 			respond(c, err)
 			return
 		}
-		respond(c, sim.Change(in.Event, in.ID, in.Name))
+		respond(c, sim.ChangeSource(in.Event, in.ID, in.Name, in.SourceID))
+	})
+	group.POST("/live", func(c *gin.Context) {
+		var in struct {
+			URL, Name string
+			Transcode bool
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
+		if err := c.ShouldBindJSON(&in); err != nil {
+			respond(c, err)
+			return
+		}
+		respond(c, sim.AddLive(tool(), in.URL, in.Name, in.Transcode))
+	})
+	group.POST("/source/transcode", func(c *gin.Context) {
+		var in struct {
+			ID        string
+			Transcode bool
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
+		if err := c.ShouldBindJSON(&in); err != nil {
+			respond(c, err)
+			return
+		}
+		respond(c, sim.SetSourceTranscode(tool(), in.ID, in.Transcode))
 	})
 	group.POST("/video", func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 257<<20)
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, int64(2)<<30)
 		reader, err := c.Request.MultipartReader()
 		if err != nil {
 			respond(c, err)
 			return
 		}
-		part, err := reader.NextPart()
-		if err != nil {
-			respond(c, err)
-			return
+		transcode, _ := strconv.ParseBool(c.Query("transcode"))
+		added := 0
+		for {
+			part, err := reader.NextPart()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				respond(c, err)
+				return
+			}
+			if part.FormName() == "Transcode" && part.FileName() == "" {
+				var raw [16]byte
+				n, _ := io.ReadFull(part, raw[:])
+				if v, parseErr := strconv.ParseBool(strings.TrimSpace(string(raw[:n]))); parseErr == nil {
+					transcode = v
+				}
+				part.Close()
+				continue
+			}
+			if part.FormName() != "video" || part.FileName() == "" {
+				part.Close()
+				continue
+			}
+			uploadErr := sim.Upload(tool(), part.FileName(), part, transcode)
+			part.Close()
+			if uploadErr != nil {
+				respond(c, uploadErr)
+				return
+			}
+			added++
 		}
-		if part.FormName() != "video" || part.FileName() == "" {
+		if added == 0 {
 			respond(c, fmt.Errorf("请选择 MP4 视频"))
 			return
 		}
-		respond(c, sim.Upload(tool(), part.FileName(), part))
+		respond(c, nil)
+	})
+	group.POST("/source/reprobe", func(c *gin.Context) {
+		var in struct{ ID string }
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
+		if err := c.ShouldBindJSON(&in); err != nil {
+			respond(c, err)
+			return
+		}
+		respond(c, sim.Reprobe(tool(), in.ID))
+	})
+	group.POST("/source/delete", func(c *gin.Context) {
+		var in struct{ ID string }
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
+		if err := c.ShouldBindJSON(&in); err != nil {
+			respond(c, err)
+			return
+		}
+		respond(c, sim.DeleteSource(in.ID))
 	})
 }

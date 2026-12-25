@@ -11,7 +11,7 @@ runs:
       if: runner.os == 'Windows'
       with:
         msystem: MINGW64
-        install: make mingw-w64-x86_64-gcc curl tar diffutils
+        install: make pkgconf mingw-w64-x86_64-gcc curl tar diffutils mingw-w64-x86_64-amf-headers mingw-w64-x86_64-libmfx
     - name: Build minimal FFmpeg 4.4.6 (Windows)
       if: runner.os == 'Windows'
       shell: msys2 {0}

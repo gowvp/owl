@@ -15,10 +15,16 @@ import (
 // Test fixtures are injected only by the test build.
 var mainVideo, subVideo []byte
 
+// source 是国标模拟器的媒体源，MP4 与直播流都实现该接口。
+type source interface {
+	Label() string
+	play(ctx context.Context, send func([]byte, uint64) error) error
+}
+
 type stream struct {
 	started      bool
 	channel      string
-	source       *MP4
+	source       source
 	ctx          context.Context
 	cancel       context.CancelFunc
 	dest, answer string
@@ -48,7 +54,11 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 		d.log("INVITE 拒绝 · 通道不可用或达到推流上限")
 		return
 	}
-	s := &stream{channel: channel, source: d.source}
+	src := d.source
+	if channelSource, ok := d.sources[channel]; ok {
+		src = channelSource
+	}
+	s := &stream{channel: channel, source: src}
 	var port int
 	var proto, addr, session, timing string
 	for _, line := range strings.Split(body, "\n") {
@@ -89,8 +99,11 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 	} else {
 		timing = "0 0"
 	}
-	// Do not allow an INVITE to redirect synthetic media to another host.
-	if !net.ParseIP(addr).Equal(d.conn.RemoteAddr().(*net.UDPAddr).IP) || port < 1 || port > 65535 || (!s.tcp && proto != "RTP/AVP") || strings.Contains(body, "a=setup:active") || (session != "Play" && !s.playback) || !strings.Contains(body, "96 PS/90000") {
+	// Do not allow an INVITE to redirect synthetic media to another host. The
+	// platform's media address may differ from its SIP peer address when the
+	// simulator connects over loopback; accept any address owned by this host.
+	peer := d.conn.RemoteAddr().(*net.UDPAddr).IP
+	if !allowedMediaIP(addr, peer) || port < 1 || port > 65535 || (!s.tcp && proto != "RTP/AVP") || strings.Contains(body, "a=setup:active") || (session != "Play" && !s.playback) || !strings.Contains(body, "96 PS/90000") {
 		d.reply(h, "488 Not Acceptable Here", "", "")
 		d.log("拒绝不支持的 SDP 或非平台媒体地址")
 		return
@@ -105,7 +118,11 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	d.streams[id] = s
 	d.reply(h, "200 OK", "Content-Type: application/sdp\r\n", s.answer)
-	d.log("INVITE · %s · %s · %s · SSRC=%d · %s · dialog=%s", session, channel, map[bool]string{true: "子码流", false: "主码流"}[s.sub], s.ssrc, proto, traceDialog(id))
+	srcLabel := "默认测试图"
+	if src != nil {
+		srcLabel = src.Label()
+	}
+	d.log("INVITE · %s · %s · %s · %s · SSRC=%d · %s · dialog=%s", session, channel, map[bool]string{true: "子码流", false: "主码流"}[s.sub], srcLabel, s.ssrc, proto, traceDialog(id))
 	time.AfterFunc(10*time.Second, func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -116,6 +133,29 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 		}
 	})
 }
+
+// allowedMediaIP 允许对端地址，或本机任一网卡地址，避免内嵌模拟器连回环
+// 信令时拒绝平台广播的局域网收流地址；其他地址仍拒绝以防媒体被重定向到第三方。
+func allowedMediaIP(addr string, peer net.IP) bool {
+	ip := net.ParseIP(addr)
+	if ip == nil {
+		return false
+	}
+	if ip.Equal(peer) {
+		return true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Device) release(id string, s *stream) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -156,10 +196,11 @@ func (d *Device) push(id string, s *stream) {
 	stop := context.AfterFunc(s.ctx, func() { conn.Close() })
 	defer stop()
 	var seq uint16
+	packet := make([]byte, 2+12+1200)
+	pacer := newRTPPacer(rtpPaceRate, rtpPaceBurst)
 	send := func(ps []byte, pts uint64) error {
 		for len(ps) > 0 {
 			count := min(1200, len(ps))
-			var packet [1214]byte
 			b := packet[2 : 14+count]
 			b[0] = 0x80
 			b[1] = 96
@@ -173,8 +214,10 @@ func (d *Device) push(id string, s *stream) {
 			copy(b[12:], ps[:count])
 			ps = ps[count:]
 			if s.tcp {
-				binary.BigEndian.PutUint16(packet[:], uint16(len(b)))
+				binary.BigEndian.PutUint16(packet[:2], uint16(len(b)))
 				b = packet[:len(b)+2]
+			} else if err := pacer.wait(s.ctx, len(b)); err != nil {
+				return err
 			}
 			conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			if _, err := conn.Write(b); err != nil {
@@ -195,8 +238,11 @@ func (d *Device) push(id string, s *stream) {
 	if s.source != nil {
 		if err := s.source.play(s.ctx, send); err != nil && s.ctx.Err() == nil {
 			if reason != "媒体发送失败" {
-				reason = "MP4 推流失败"
+				reason = "媒体推流失败"
 			}
+			d.mu.Lock()
+			d.log("媒体推流失败 · %v", err)
+			d.mu.Unlock()
 		}
 		return
 	}
@@ -239,17 +285,5 @@ func pack(frame []byte, t uint64) []byte {
 }
 
 func programMap(codec, id byte) []byte {
-	m := []byte{0, 0, 1, 0xbc, 0, 14, 0xe0, 0xff, 0, 0, 0, 4, codec, id, 0, 0}
-	crc := uint32(0xffffffff)
-	for _, v := range m {
-		crc ^= uint32(v) << 24
-		for range 8 {
-			if crc&0x80000000 != 0 {
-				crc = crc<<1 ^ 0x04c11db7
-			} else {
-				crc <<= 1
-			}
-		}
-	}
-	return binary.BigEndian.AppendUint32(m, crc)
+	return programMapStreams([]psStream{{streamType: codec, streamID: id}})
 }

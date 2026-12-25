@@ -1,8 +1,11 @@
 openapi: 3.1.0
 info:
   title: Owl 内嵌国标模拟器
-  version: 1.0.0
-  description: 仅管理员可用。配置写入 simulator.toml；只能注册到当前 Owl 实例。视频须手动上传，不提供默认视频。
+  version: 1.1.0
+  description: >-
+    仅管理员可用。配置写入 simulator.toml；只能注册到当前 Owl 实例。
+    媒体源库支持多个 MP4 视频与多个 RTSP/RTMP/UDP(MPEG-TS) 直播流源，
+    加入后自动解析编码、分辨率、帧率、音频与可用性；每个模拟通道可分别绑定一个媒体源。
 security:
   - adminToken: []
 paths:
@@ -11,7 +14,7 @@ paths:
       summary: 读取模拟器状态
       responses: &state
         '200':
-          description: 当前状态，包含通道和配置；不返回 SIP 密码
+          description: 当前状态，包含媒体源库、通道绑定和配置；不返回 SIP 密码
           content:
             application/json:
               schema:
@@ -43,7 +46,7 @@ paths:
   /simulator/start:
     post:
       summary: 注册到本机 SIP 服务
-      description: 须已上传视频并添加至少一个模拟通道。
+      description: 须至少有一个模拟通道，且每个通道绑定可用媒体源；启动时会重新解析所选媒体源并持久化结果。
       responses: *state
   /simulator/stop:
     post:
@@ -68,12 +71,26 @@ paths:
                   pattern: '^[0-9]{20}$'
                 Name:
                   type: string
-                  description: 新增或重命名时必填
+                  description: 新增或编辑时必填
+                SourceID:
+                  type: string
+                  description: >-
+                    绑定的媒体源 ID。ADD 省略时默认选择首个可用源；UPDATE 省略时保持原绑定；
+                    UPDATE 提供时更新绑定，运行中切换会先重新解析目标源。
       responses: *state
   /simulator/video:
     post:
-      summary: 上传 MP4 视频，替换模拟器的视频源
-      description: 最大 256 MiB，支持 H.264 和 H.265，须先停止模拟器。
+      summary: 上传一个或多个 MP4 视频到媒体源库
+      description: >-
+        每个 video 文件最大 256 MiB，支持 H.264 和 H.265；须先停止模拟器。
+        一次请求可包含多个 video 分片，逐个加入媒体源库并自动解析媒体信息；解析失败的文件仍会加入并标记为不可用。
+        transcode=true 时视频文件将自动选择当前设备可用的硬件/软件编码器转码为基线 H.264（仅视频轨），实际编码器写入 TranscodeEncoder。
+      parameters:
+        - name: transcode
+          in: query
+          required: false
+          schema: {type: boolean, default: false}
+          description: 是否将本次上传的 MP4 转码为无 B 帧基线 H.264
       requestBody:
         required: true
         content:
@@ -85,6 +102,84 @@ paths:
                 video:
                   type: string
                   format: binary
+                  description: 可重复提供多个 video 分片
+                Transcode:
+                  type: boolean
+                  default: false
+                  description: 可选的转码开关，需出现在 video 分片之前；query transcode 优先生效
+      responses: *state
+  /simulator/live:
+    post:
+      summary: 添加 RTSP/RTMP/UDP(MPEG-TS) 直播流源
+      description: >-
+        须先停止模拟器。地址格式错误返回 400；连通性或编码探测失败时仍保存源并标记不可用及原因，可用重解析接口重试。
+        支持 H.264/H.265 视频和 AAC/G711A/G711U 音频。Transcode 为 true 时自动选择当前设备可用的硬件 H.264 编码器（NVENC/QSV/AMF/VideoToolbox/MediaFoundation），不可用时回退 libx264，输出无 B 帧的基线 H.264；实际编码器写入该源 TranscodeEncoder。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [URL]
+              properties:
+                URL:
+                  type: string
+                  description: rtsp://、rtmp:// 或 udp://host:port
+                Name:
+                  type: string
+                  maxLength: 96
+                  description: 显示名称，省略时使用脱敏地址
+                Transcode:
+                  type: boolean
+                  default: false
+                  description: 是否转码为无 B 帧的基线 H.264；自动优先设备硬件编码，无可用硬件时使用 libx264
+      responses: *state
+  /simulator/source/transcode:
+    post:
+      summary: 切换媒体源的基线 H.264 转码模式
+      description: >-
+        须先停止模拟器，适用于直播流源与本地 MP4 源。切换后会重新检测可用硬件/软件编码器并重新探测源、持久化实际编码器；
+        本地 MP4 转码仅输出视频轨。若 FFmpeg 无可用 H.264 编码器或探测失败，仍返回 200 并在该源 Available/Error 中标记不可用原因。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ID, Transcode]
+              properties:
+                ID: {type: string}
+                Transcode: {type: boolean}
+      responses: *state
+  /simulator/source/reprobe:
+    post:
+      summary: 重新解析媒体源信息与可用性
+      description: 须先停止模拟器。探测失败时仍返回 200，原因写入该源的 Available 与 Error 字段。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ID]
+              properties:
+                ID:
+                  type: string
+      responses: *state
+  /simulator/source/delete:
+    post:
+      summary: 删除媒体源
+      description: 须先停止模拟器，且没有通道绑定该源。上传到模拟器目录的视频文件会一并删除。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ID]
+              properties:
+                ID:
+                  type: string
       responses: *state
 components:
   securitySchemes:
@@ -92,6 +187,28 @@ components:
       type: http
       scheme: bearer
   schemas:
+    SimulatorSource:
+      type: object
+      properties:
+        ID: {type: string, description: 媒体源唯一 ID}
+        Kind: {type: string, enum: [file, live]}
+        Name: {type: string}
+        Path: {type: string, description: MP4 本地路径（仅文件源）}
+        URL: {type: string, description: 直播流地址（仅直播源，含原始凭据）}
+        Transcode: {type: boolean, description: 是否启用基线 H.264 转码（去 B 帧，直播源与本地 MP4 源均支持）}
+        TranscodeEncoder:
+          type: string
+          description: 转码时实际选用的编码器名称，如 h264_nvenc、h264_qsv、h264_amf、h264_mf、h264_videotoolbox、libx264；未转码时为空
+        VideoCodec: {type: string, description: H264 / H265 或解析到的实际编码}
+        AudioCodec: {type: string, description: AAC / G711A / G711U 等}
+        Width: {type: integer}
+        Height: {type: integer}
+        FPS: {type: number}
+        SampleRate: {type: integer}
+        AudioChannels: {type: integer}
+        Duration: {type: number, description: 文件时长（秒），直播流为 0}
+        Available: {type: boolean, description: 最近一次解析结果是否可用于推流}
+        Error: {type: string, description: 不可用原因；为空且 Available=false 表示尚未解析}
     SimulatorState:
       type: object
       properties:
@@ -99,7 +216,9 @@ components:
         Registered: {type: boolean}
         Subscribed: {type: boolean}
         Streams: {type: integer}
-        Source: {type: string}
+        Source: {type: string, description: 媒体源摘要；单个源时为标签，多个源时为数量摘要}
+        SourceType: {type: string}
+        StreamURL: {type: string}
         HasPassword: {type: boolean}
         Config:
           type: object
@@ -109,6 +228,10 @@ components:
             Device: {type: string}
             Password: {type: string, description: 固定为空，不回传密码}
             SubscriptionSeconds: {type: integer}
+        Sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/SimulatorSource'
         Channels:
           type: array
           items:
@@ -116,6 +239,7 @@ components:
             properties:
               ID: {type: string}
               Name: {type: string}
+              SourceID: {type: string, description: 绑定的媒体源 ID}
               Online: {type: boolean}
         Log:
           type: [array, 'null']

@@ -17,7 +17,7 @@ func TestRecordInfoOverUDP(t *testing.T) {
 	}
 	defer platform.Close()
 	const channel = "34010000001320000001"
-	d, err := start(Config{Server: platform.LocalAddr().String(), Platform: "34010000002000000001", Device: "34010000001110000001"}, []Channel{{channel, "Camera", true}, {"34010000001320000003", "Offline", false}}, &MP4{file: "/private/path/hidden.mp4"})
+	d, err := start(Config{Server: platform.LocalAddr().String(), Platform: "34010000002000000001", Device: "34010000001110000001"}, []Channel{{ID: channel, Name: "Camera", Online: true}, {ID: "34010000001320000003", Name: "Offline", Online: false}}, &MP4{file: "/private/path/hidden.mp4"})
 	if err != nil {
 		t.Fatal(err)
 	}

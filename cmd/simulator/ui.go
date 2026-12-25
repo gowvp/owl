@@ -20,7 +20,7 @@ type interfaceHandler struct {
 	mu      sync.Mutex
 	version string
 	sim     *gbsim.Session
-	pick    func() (string, error)
+	pick    func() ([]string, error)
 	tool    string
 	closed  bool
 }
@@ -48,17 +48,18 @@ func (h *interfaceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		gbsim.Config
-		Event, ID, Name string
+		Event, ID, Name, URL, SourceID string
+		Transcode                      bool
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in); err != nil {
 		http.Error(w, "请求格式错误", 400)
 		return
 	}
 	// Never hold the shutdown lock while the native file picker is open.
-	var file string
+	var files []string
 	var err error
 	if r.URL.Path == "/source" {
-		file, err = h.pick()
+		files, err = h.pick()
 		if err != nil {
 			http.Error(w, err.Error(), 400)
 			return
@@ -82,17 +83,37 @@ func (h *interfaceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			err = h.sim.Start(tool)
 		}
 	case "/source":
-		if file != "" {
+		if len(files) > 0 {
 			var tool string
 			tool, err = h.prepareTool()
-			if err == nil {
-				err = h.sim.Video(tool, file, filepath.Base(file))
+			for _, file := range files {
+				if err != nil {
+					break
+				}
+				err = h.sim.AddVideo(tool, file, filepath.Base(file), in.Transcode)
 			}
 		}
 	case "/stop":
 		h.sim.Stop()
 	case "/channel":
-		err = h.sim.Change(in.Event, in.ID, in.Name)
+		err = h.sim.ChangeSource(in.Event, in.ID, in.Name, in.SourceID)
+	case "/live":
+		var tool string
+		if tool, err = h.prepareTool(); err == nil {
+			err = h.sim.AddLive(tool, in.URL, in.Name, in.Transcode)
+		}
+	case "/source-transcode":
+		var tool string
+		if tool, err = h.prepareTool(); err == nil {
+			err = h.sim.SetSourceTranscode(tool, in.ID, in.Transcode)
+		}
+	case "/reprobe":
+		var tool string
+		if tool, err = h.prepareTool(); err == nil {
+			err = h.sim.Reprobe(tool, in.ID)
+		}
+	case "/source-delete":
+		err = h.sim.DeleteSource(in.ID)
 	case "/state":
 	default:
 		http.NotFound(w, r)

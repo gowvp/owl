@@ -95,6 +95,10 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 		c.Header("Cache-Control", "no-cache")
 		c.Data(200, "application/javascript; charset=utf-8", webui.SettingsJS)
 	})
+	r.GET(webui.SimulatorScriptPath, func(c *gin.Context) {
+		c.Header("Cache-Control", "no-cache")
+		c.Data(200, "application/javascript; charset=utf-8", webui.SimulatorJS)
+	})
 	serveIndex := func(c *gin.Context) {
 		html, err := os.ReadFile(filepath.Join(staticDir, "index.html"))
 		if err != nil {

@@ -6,27 +6,34 @@
 header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
 header{background:white;border-bottom:1px solid #e1e6ec;padding:18px 30px}
 strong{font-size:20px;letter-spacing:-.6px}small,label,#empty{font-size:13px;color:#657489}small{margin-left:9px}
-main{max-width:1440px;margin:auto;display:grid;grid-template-columns:306px 1fr;gap:20px;padding:24px}
+main{max-width:1440px;margin:auto;display:grid;grid-template-columns:306px minmax(0,1fr);gap:20px;padding:24px}
 section,dialog{background:white;border-radius:16px;padding:21px;border:1px solid #e1e6ed;box-shadow:0 3px 10px #233c5905}
 h2{font-size:16px;margin:0 0 14px}label{display:block;margin:14px 0}
-input,button{font:inherit;border-radius:8px;padding:8px 12px}
-input{width:100%;color:#273347;border:1px solid #d9e0ea;margin-top:5px;background:#fafbfd;outline-color:#3759c7}
+input,button,select{font:inherit;border-radius:8px;padding:8px 12px}
+input,select{width:100%;color:#273347;border:1px solid #d9e0ea;margin-top:5px;background:#fafbfd;outline-color:#3759c7}
 button{border:0;cursor:pointer;background:#edf2fc;color:#3051aa;font-weight:550}
 button:hover{filter:brightness(.94)}button:disabled{opacity:.48;cursor:default}
 .primary{background:#1e387c;color:white}.danger{background:#fff0ef;color:#b3423c}
 #control{width:100%;margin-top:5px}aside{display:grid;gap:18px;align-content:start;min-width:0}
-.tag{border-radius:20px;background:#edf1f5;color:#657489;padding:4px 10px;font-size:12px;white-space:nowrap}.on{background:#e2f7f0;color:#087959}
-pre{font:13px/1.9 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;background:#142035;border-radius:10px;color:#c7d8f4;padding:14px 17px;height:188px;margin:0}
-#rows{overflow:auto;min-height:133px;max-height:245px;margin-top:14px}
+.tag{border-radius:20px;background:#edf1f5;color:#657489;padding:4px 10px;font-size:12px;white-space:nowrap}.on{background:#e2f7f0;color:#087959}.bad{background:#fff0ef;color:#b3423c}
+pre{font:13px/1.9 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;background:#142035;border-radius:10px;color:#c7d8f4;padding:14px 17px;height:170px;margin:0}
+#rows,#video-list,#live-list{overflow:auto;max-height:260px}
 .item{border-top:1px solid #eef1f5;padding:12px 0;display:flex;align-items:center;gap:8px}
 .item div{flex:1;min-width:0;overflow-wrap:anywhere}.item button{padding:5px 9px;font-size:13px}
-code{display:block;font-size:12px;color:#758297}
-#empty{text-align:center;padding:42px 0}
-dialog{width:380px}dialog::backdrop{background:#0a183b55}
+.source{border-top:1px solid #eef1f5;padding:11px 0}
+.source .row{justify-content:flex-start}.source b{overflow-wrap:anywhere}
+.source .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:7px}.source .actions button{padding:4px 9px;font-size:12px}
+.subhead{font-size:12px;font-weight:600;color:#657489;margin:14px 0 4px}
+.inline{display:flex;align-items:center;gap:8px;margin:8px 0}.inline input{margin-top:0;flex:1;min-width:0}
+code{display:block;font-size:12px;color:#758297;margin-top:2px;overflow-wrap:anywhere;white-space:normal}
+.check{display:flex;align-items:center;gap:7px;margin:8px 0;color:#657489;font-size:13px;cursor:pointer}.check input{width:auto;margin:0;flex:none}
+.err{font-size:12px;color:#b3423c;margin-top:3px;overflow-wrap:anywhere}
+#empty{text-align:center;padding:22px 0}
+dialog{width:400px}dialog::backdrop{background:#0a183b55}
 p{color:#758297;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13px;overflow-wrap:anywhere}
 </style>
 <header><div><strong>Owl · 设备模拟器</strong><small id="version"></small></div>
-<div class="row"><span id="reg" class="tag">未注册</span><span id="sub" class="tag">未订阅</span><span id="live" class="tag">0 路推流</span></div></header>
+<div class="row"><span id="reg" class="tag">未注册</span><span id="sub" class="tag">未订阅</span><span id="streams" class="tag">0 路推流</span></div></header>
 <main>
 <section><div class="row"><h2>平台连接</h2><span class="tag">SIP / UDP</span></div>
 <form id="settings">
@@ -39,20 +46,29 @@ p{color:#758297;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13
 <p>使用测试设备编号，避免与真实设备冲突。配置保存至本机 TOML。</p>
 </section>
 <aside>
-<section><div class="row"><h2 style="margin:0">推流视频源</h2><div class="row"><button id="source">选择 MP4</button></div></div>
-<div id="clip" style="overflow-wrap:anywhere;margin-top:8px">未选择视频</div>
-<p>平台点播时循环推流。支持 H.264 / H.265 视频，切换后下次点播生效。</p></section>
+<section><div class="row"><h2 style="margin:0">媒体源库</h2><span class="tag" id="source-count"></span></div>
+<div class="row" style="margin-top:10px"><button id="source">＋ 选择 MP4（可多选）</button></div>
+<label class="check"><input type="checkbox" id="video-transcode"> 本地 MP4 转码为基线 H.264（自动优先 GPU/核显硬件编码）</label>
+<div class="subhead">视频文件</div><div id="video-list"></div>
+<div class="subhead" style="margin-top:16px">直播流源</div>
+<div class="inline"><input id="stream-url" placeholder="rtsp:// / rtmp:// / udp://..."></div>
+<div class="inline"><input id="stream-name" maxlength="96" placeholder="名称（可选）"><button id="live">添加直播流</button></div>
+<label class="check"><input type="checkbox" id="stream-transcode"> 转码为基线 H.264（自动优先 GPU/核显硬件编码，提升 WebRTC 兼容性）</label>
+<div id="live-list"></div>
+<p>加入后自动解析编码、分辨率、帧率与音频信息并标记是否可用；可在通道中分别选择视频文件或直播流源。本地 MP4 添加时可勾选转码，也可在源列表随时切换；MP4 转码仅输出视频轨。转码会自动选择当前设备可用的硬件编码器（NVENC / QSV / AMF / VideoToolbox），不可用时回退 libx264。停止模拟器后可重新解析、切换转码模式或删除源。</p></section>
 <section><div class="row"><strong style="font-size:16px">模拟通道 <small id="count"></small></strong><button id="add" disabled>＋ 添加通道</button></div>
-<div id="rows"></div><p>订阅生效后自动推送目录变化。MP4 使用原视频分辨率。</p></section>
+<div id="rows"></div><p>订阅生效后自动推送目录变化。每个通道按所选媒体源推流：MP4 循环播放，直播流按需拉流转 PS 并自动重连。</p></section>
 <section><h2>信令日志</h2><pre id="log"></pre></section>
 </aside></main>
 <dialog id="editor"><form id="edit"><h2 id="title"></h2>
 <label>国标通道编号<input name="ID" pattern="[0-9]{20}" required></label>
 <label>通道名称<input name="Name" maxlength="32" required></label>
+<label id="source-field">媒体源<select name="SourceID" id="edit-source" required></select></label>
 <div class="row"><button type="button" id="cancel">取消</button><button class="primary" id="save">保存</button></div></form></dialog>
 <script>
 const $=id=>document.getElementById(id),form=$('settings'),edit=$('edit')
-let current={},generation=0
+let current={},generation=0,initialized=false,picking=false,sourceSig='',channelSig=''
+function make(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n}
 async function call(path,data={}){
  const seq=++generation
  try{
@@ -64,66 +80,144 @@ async function call(path,data={}){
  return true
  }catch(err){$('error').textContent=err.message;return false}
 }
-function tag(id,on,text){$(id).className='tag'+(on?' on':'');$(id).textContent=text}
-function render(s){
- if(!current.Config){
-  for(const input of form.querySelectorAll('input'))input.value=s.Config?.[input.name]||''
+function tag(node,on,text){node.className='tag'+(on?' on':'');node.textContent=text}
+function fmtNum(v){return Number.isInteger(v)?String(v):String(Math.round(v*100)/100)}
+function fmtDuration(seconds){const t=Math.round(seconds),h=Math.floor(t/3600),m=Math.floor((t%3600)/60),s=t%60;return (h?h+':':'')+String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')}
+function maskURL(raw){try{const u=new URL(raw);if(u.password)u.password='***';return u.toString()}catch{return raw}}
+function statusOf(src){if(src.Available)return['可用','on'];if(src.Error)return['不可用','bad'];return['待解析','']}
+function detailOf(src){
+ const parts=[]
+ if(src.VideoCodec){let v=src.VideoCodec;if(src.Width&&src.Height)v+=' '+src.Width+'x'+src.Height;if(src.FPS)v+=' '+fmtNum(src.FPS)+'fps';parts.push(v)}
+ if(src.AudioCodec){let a=src.AudioCodec;if(src.SampleRate)a+=' '+src.SampleRate+'Hz';if(src.AudioChannels)a+=' '+src.AudioChannels+'ch';parts.push(a)}else if(src.Available)parts.push('无音频')
+ if(src.Duration)parts.push(fmtDuration(src.Duration))
+ if(src.Kind==='live')parts.push(maskURL(src.URL||''));else if(src.Path)parts.push(src.Path)
+ return parts.join(' · ')||(src.Error?'':'尚未解析')
+}
+function sourceByID(id){return (current.Sources||[]).find(x=>x.ID===id)}
+function renderSources(s){
+ $('source-count').textContent=(s.Sources||[]).length+' 个'
+ const running=Boolean(s.Running)
+ $('source').disabled=running
+ $('video-transcode').disabled=running
+ $('live').disabled=running
+ $('stream-url').disabled=running
+ $('stream-name').disabled=running
+ $('stream-transcode').disabled=running
+ for(const [listID,kind] of [['video-list','file'],['live-list','live']]){
+  const list=$(listID);list.replaceChildren()
+  const items=(s.Sources||[]).filter(x=>x.Kind===kind)
+  if(!items.length){const empty=make('div','',kind==='file'?'暂无视频文件':'暂无直播流源');empty.id='empty';list.append(empty);continue}
+  for(const src of items){
+   const item=make('div','source')
+   const head=make('div','row')
+   head.append(make('b','',src.Name||(src.Kind==='file'?'未命名视频':'直播流')))
+   const [text,cls]=statusOf(src);head.append(make('span','tag'+(cls?' '+cls:''),text))
+   item.append(head)
+   item.append(make('code','',detailOf(src)))
+   item.append(make('code','',src.Transcode?'模式：转码为基线 H.264 去B帧 '+(src.TranscodeEncoder||'自动选择'):'模式：'+(src.Kind==='live'?'直通拷贝':'直通封装')))
+   if(src.Error)item.append(make('div','err',src.Error))
+   const actions=make('div','actions')
+   const mode=make('button',src.Transcode?'':'',src.Transcode?'关闭转码':'转码基线');mode.disabled=running
+   mode.onclick=async()=>{mode.disabled=true;await call('source-transcode',{ID:src.ID,Transcode:!src.Transcode});if(mode.isConnected)mode.disabled=Boolean(current.Running)}
+   actions.append(mode)
+   const re=make('button','','重新解析');re.disabled=running
+   re.onclick=async()=>{re.disabled=true;await call('reprobe',{ID:src.ID});if(re.isConnected)re.disabled=Boolean(current.Running)}
+   const del=make('button','danger','删除');del.disabled=running
+   del.onclick=async()=>{del.disabled=true;await call('source-delete',{ID:src.ID});if(del.isConnected)del.disabled=Boolean(current.Running)}
+   actions.append(re,del);item.append(actions)
+   list.append(item)
+  }
  }
- $('clip').textContent=s.Source||'未选择视频'
- $('source').disabled=s.Running
- $('save-config').disabled=s.Running
- $('version').textContent='GB/T 28181 · '+s.Version
- tag('reg',s.Registered,s.Registered?'已注册':s.Running?'等待注册':'未注册')
- tag('sub',s.Subscribed,s.Subscribed?'目录已订阅':'目录未订阅')
- tag('live',s.Streams>0,s.Streams+' 路推流')
- for(const input of form.querySelectorAll('input'))input.disabled=s.Running
- $('control').textContent=s.Running?'注销并停止':'注册设备'
- $('control').className=s.Running?'danger':'primary'
- $('add').disabled=false
- const log=$('log'),text=(s.Log||[]).join('\n')||'等待连接平台…'
- if(text!==log.textContent){log.textContent=text;log.scrollTop=log.scrollHeight}
- if(JSON.stringify(s.Channels)!==JSON.stringify(current.Channels)){
+}
+function renderChannels(s){
  const rows=$('rows');rows.replaceChildren()
  $('count').textContent=(s.Channels||[]).length+' / 32'
- if(!s.Channels?.length)rows.innerHTML='<div id="empty">暂无通道</div>'
+ $('add').disabled=!(s.Sources||[]).length
+ if(!(s.Channels||[]).length){rows.append(make('div','','暂无通道'));rows.firstChild.id='empty';return}
  for(const ch of s.Channels||[]){
- const row=document.createElement('div');row.className='item'
- row.innerHTML='<div><b></b><code></code></div><span></span>'
- row.querySelector('b').textContent=ch.Name;row.querySelector('code').textContent=ch.ID
- const badge=row.querySelector('span');badge.className=ch.Online?'tag on':'tag';badge.textContent=ch.Online?'在线':'离线'
- for(const [label,action] of [['改名','UPDATE'],[ch.Online?'下线':'上线',ch.Online?'OFF':'ON'],['删除','DEL']]){
- const btn=document.createElement('button');btn.textContent=label
- if(action==='DEL')btn.className='danger'
- btn.onclick=()=>['OFF','ON'].includes(action)?call('channel',{Event:action,...ch}):openEditor(action,ch)
- row.append(btn)
+  const row=make('div','item')
+  const info=make('div')
+  info.append(make('b','',ch.Name))
+  info.append(make('code','',ch.ID))
+  const src=sourceByID(ch.SourceID)
+  const srcLine=make('code','')
+  if(src){const [text]=statusOf(src);srcLine.textContent='媒体源：'+src.Name+'（'+text+'）';srcLine.style.color=src.Available?'#087959':'#b3423c'}
+  else srcLine.textContent='未选择媒体源'
+  info.append(srcLine)
+  const badge=make('span',ch.Online?'tag on':'tag',ch.Online?'在线':'离线')
+  row.append(info,badge)
+  for(const [label,action] of [['编辑','UPDATE'],[ch.Online?'下线':'上线',ch.Online?'OFF':'ON'],['删除','DEL']]){
+   const btn=make('button',action==='DEL'?'danger':'',label)
+   btn.onclick=()=>['OFF','ON'].includes(action)?call('channel',{Event:action,...ch}):openEditor(action,ch)
+   row.append(btn)
+  }
+  rows.append(row)
  }
- rows.append(row)
+}
+function render(s){
+ if(!initialized&&s.Config){
+  initialized=true
+  for(const input of form.querySelectorAll('input'))input.value=s.Config[input.name]||''
  }
- }
+ $('version').textContent='GB/T 28181 · '+s.Version
+ tag($('reg'),s.Registered,s.Registered?'已注册':s.Running?'等待注册':'未注册')
+ tag($('sub'),s.Subscribed,s.Subscribed?'目录已订阅':'目录未订阅')
+ tag($('streams'),s.Streams>0,s.Streams+' 路推流')
+ for(const input of form.querySelectorAll('input'))input.disabled=s.Running
+ $('save-config').disabled=s.Running
+ $('control').textContent=s.Running?'注销并停止':'注册设备'
+ $('control').className=s.Running?'danger':'primary'
+ const nextSourceSig=JSON.stringify([s.Sources,s.Running])
+ if(nextSourceSig!==sourceSig){sourceSig=nextSourceSig;renderSources(s)}
+ const nextChannelSig=JSON.stringify([s.Channels,s.Sources])
+ if(nextChannelSig!==channelSig){channelSig=nextChannelSig;renderChannels(s)}
+ const log=$('log'),text=(s.Log||[]).join('\n')||'等待连接平台…'
+ if(text!==log.textContent){log.textContent=text;log.scrollTop=log.scrollHeight}
  current=s
+}
+function fillSourceOptions(selected){
+ const sel=$('edit-source');sel.replaceChildren()
+ const placeholder=make('option','',(current.Sources||[]).length?'请选择媒体源':'暂无媒体源，请先添加')
+ placeholder.value='';sel.append(placeholder)
+ for(const [kind,label] of [['file','视频文件'],['live','直播流源']]){
+  const items=(current.Sources||[]).filter(x=>x.Kind===kind);if(!items.length)continue
+  const group=make('optgroup');group.label=label
+  for(const src of items){const opt=make('option','',src.Name+(src.Available?'（可用）':'（不可用）'));opt.value=src.ID;group.append(opt)}
+  sel.append(group)
+ }
+ sel.value=selected||''
 }
 function openEditor(action,ch){
  edit.dataset.action=action
- $('title').textContent={ADD:'添加通道',UPDATE:'通道改名',DEL:'确认删除通道？'}[action]
+ $('title').textContent={ADD:'添加通道',UPDATE:'编辑通道',DEL:'确认删除通道？'}[action]
  edit.elements.ID.readOnly=action!=='ADD'
  edit.elements.Name.readOnly=action==='DEL'
  edit.elements.ID.value=ch?.ID||''
  edit.elements.Name.value=ch?.Name||''
+ $('source-field').style.display=action==='DEL'?'none':''
+ if(action!=='DEL')fillSourceOptions(ch?.SourceID||'')
  $('save').textContent=action==='DEL'?'确认删除':'保存'
  $('editor').showModal()
 }
 $('cancel').onclick=()=>$('editor').close()
 $('add').onclick=()=>openEditor('ADD')
-edit.onsubmit=async e=>{e.preventDefault();const data={Event:edit.dataset.action,...Object.fromEntries(new FormData(edit))};$('editor').close();await call('channel',data)}
+edit.onsubmit=async e=>{
+ e.preventDefault()
+ const action=edit.dataset.action
+ const data={Event:action,ID:edit.elements.ID.value,Name:edit.elements.Name.value}
+ if(action!=='DEL')data.SourceID=edit.elements.SourceID.value
+ $('editor').close();await call('channel',data)
+}
 form.onsubmit=async e=>{e.preventDefault();$('control').disabled=true;await call(current.Running?'stop':'start',Object.fromEntries(new FormData(form)));$('control').disabled=false}
 $('save-config').onclick=()=>{if(form.reportValidity())call('save',Object.fromEntries(new FormData(form)))}
-let picking=false
-$('source').onclick=async()=>{
- picking=true
- $('source').disabled=true
- await call('source')
- $('source').disabled=Boolean(current.Running)
- picking=false
+$('source').onclick=async()=>{picking=true;$('source').disabled=true;await call('source',{Transcode:$('video-transcode').checked});$('source').disabled=Boolean(current.Running);picking=false}
+$('live').onclick=async()=>{
+ const url=$('stream-url').value.trim()
+ if(!url){$('error').textContent='请填写直播流地址';return}
+ $('live').disabled=true
+ const ok=await call('live',{URL:url,Name:$('stream-name').value.trim(),Transcode:$('stream-transcode').checked})
+ if(ok){$('stream-url').value='';$('stream-name').value=''}
+ $('live').disabled=Boolean(current.Running)
 }
 async function poll(){if(!picking)await call('state');setTimeout(poll,900)}poll()
 </script></html>

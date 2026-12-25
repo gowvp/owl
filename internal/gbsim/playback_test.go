@@ -17,7 +17,7 @@ func TestPlaybackAdmission(t *testing.T) {
 	}
 	defer platform.Close()
 	const ch = "34010000001320000001"
-	d, err := start(Config{Server: platform.LocalAddr().String(), Platform: "34010000002000000001", Device: "34010000001110000001"}, []Channel{{ch, "Cam", true}}, nil)
+	d, err := start(Config{Server: platform.LocalAddr().String(), Platform: "34010000002000000001", Device: "34010000001110000001"}, []Channel{{ID: ch, Name: "Cam", Online: true}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

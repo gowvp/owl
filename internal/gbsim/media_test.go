@@ -12,6 +12,32 @@ import (
 	"time"
 )
 
+// TestAllowedMediaIP 验证模拟器接受对端地址和本机局域网地址，拒绝其他主机地址。
+func TestAllowedMediaIP(t *testing.T) {
+	peer := net.ParseIP("127.0.0.1")
+	if !allowedMediaIP("127.0.0.1", peer) {
+		t.Fatal("应接受 SIP 对端地址")
+	}
+	if allowedMediaIP("203.0.113.1", peer) || allowedMediaIP("", peer) || allowedMediaIP("not-an-ip", peer) {
+		t.Fatal("应拒绝非本机或非法媒体地址")
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok || n.IP.IsLoopback() || n.IP.To4() == nil {
+			continue
+		}
+		if !allowedMediaIP(n.IP.String(), peer) {
+			t.Fatalf("应接受本机网卡地址 %s", n.IP)
+		}
+		return
+	}
+	t.Skip("未找到非回环 IPv4 网卡地址")
+}
+
 // Simulate a SIP peer, receive actual RTP datagrams, and check the PS and
 // media dimensions. FFprobe is optional and never needed by the simulator.
 func TestLiveStreams(t *testing.T) {

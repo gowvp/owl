@@ -26,6 +26,7 @@ type Config struct {
 }
 type Channel struct {
 	ID, Name string
+	SourceID string
 	Online   bool
 }
 type State struct {
@@ -37,7 +38,8 @@ type State struct {
 type Device struct {
 	mu                              sync.Mutex
 	cfg                             Config
-	source                          *MP4
+	source                          source
+	sources                         map[string]source
 	workers                         sync.WaitGroup
 	closed                          bool
 	conn                            *net.UDPConn
@@ -56,7 +58,25 @@ func Start(cfg Config) (*Device, error) {
 	return start(cfg, nil, nil)
 }
 
-func start(cfg Config, channels []Channel, source *MP4) (*Device, error) {
+func nonNilSource(src source) source {
+	if src == nil {
+		return nil
+	}
+	if v, ok := src.(*MP4); ok && v == nil {
+		return nil
+	}
+	if v, ok := src.(*Live); ok && v == nil {
+		return nil
+	}
+	return src
+}
+
+func start(cfg Config, channels []Channel, src source) (*Device, error) {
+	return startSources(cfg, channels, nil, src)
+}
+
+func startSources(cfg Config, channels []Channel, sources map[string]source, fallback source) (*Device, error) {
+	fallback = nonNilSource(fallback)
 	if !validID.MatchString(cfg.Platform) || !validID.MatchString(cfg.Device) || cfg.Device == cfg.Platform {
 		return nil, errors.New("平台与设备编号应为不同的 20 位数字")
 	}
@@ -68,11 +88,16 @@ func start(cfg Config, channels []Channel, source *MP4) (*Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &Device{cfg: cfg, conn: conn, tag: token(), call: token(), streams: make(map[string]*stream)}
-	d.source = source
+	d := &Device{cfg: cfg, conn: conn, tag: token(), call: token(), streams: make(map[string]*stream), sources: make(map[string]source)}
+	for id, src := range sources {
+		if s := nonNilSource(src); s != nil {
+			d.sources[id] = s
+		}
+	}
+	d.source = fallback
 	d.state.Channels = channels
 	if channels == nil {
-		d.state.Channels = []Channel{{cfg.Device[:10] + "1320000001", "模拟摄像机 01", true}}
+		d.state.Channels = []Channel{{ID: cfg.Device[:10] + "1320000001", Name: "模拟摄像机 01", Online: true}}
 	}
 	d.register(3600)
 	go d.run()
@@ -96,10 +121,33 @@ func (d *Device) State() State {
 }
 
 // SetSource affects new INVITEs only. Existing sessions keep their own source.
-func (d *Device) SetSource(source *MP4) {
+func (d *Device) SetSource(src source) {
+	src = nonNilSource(src)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.source = source
+	d.source = src
+}
+
+// SetChannelSource 为指定通道绑定或解绑媒体源，只影响后续 INVITE。
+func (d *Device) SetChannelSource(id string, src source) {
+	src = nonNilSource(src)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if src == nil {
+		delete(d.sources, id)
+		return
+	}
+	d.sources[id] = src
+}
+
+// SourceLabel 返回当前推流源标签，供状态展示。
+func (d *Device) SourceLabel() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.source == nil {
+		return ""
+	}
+	return d.source.Label()
 }
 
 func (d *Device) Close() {
@@ -401,7 +449,7 @@ func (d *Device) Change(event, id, name string) error {
 func (d *Device) change(event, id, name string, save func([]Channel) error) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	channels, ch, err := channelChange(d.state.Channels, event, id, name)
+	channels, ch, err := channelChange(d.state.Channels, nil, event, id, name, "")
 	if err != nil {
 		return err
 	}
@@ -410,6 +458,22 @@ func (d *Device) change(event, id, name string, save func([]Channel) error) erro
 			return err
 		}
 	}
+	return d.applyChangeLocked(event, id, channels, ch)
+}
+
+// changeChannels 应用上层预计算的通道变更（含媒体源绑定）并持久化。
+func (d *Device) changeChannels(event, id string, channels []Channel, ch Channel, save func([]Channel) error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if save != nil {
+		if err := save(channels); err != nil {
+			return err
+		}
+	}
+	return d.applyChangeLocked(event, id, channels, ch)
+}
+
+func (d *Device) applyChangeLocked(event, id string, channels []Channel, ch Channel) error {
 	d.state.Channels = channels
 	if event == "OFF" || event == "DEL" {
 		for call, stream := range d.streams {
@@ -423,8 +487,9 @@ func (d *Device) change(event, id, name string, save func([]Channel) error) erro
 	return nil
 }
 
-func channelChange(previous []Channel, event, id, name string) ([]Channel, Channel, error) {
+func channelChange(previous []Channel, sources []Source, event, id, name, sourceID string) ([]Channel, Channel, error) {
 	name = strings.TrimSpace(name)
+	sourceID = strings.TrimSpace(sourceID)
 	if !validID.MatchString(id) || len(name) > 96 || ((event == "ADD" || event == "UPDATE") && name == "") {
 		return nil, Channel{}, errors.New("请填写 20 位通道编号和有效名称")
 	}
@@ -444,6 +509,12 @@ func channelChange(previous []Channel, event, id, name string) ([]Channel, Chann
 			channels[i] = ch
 		case "UPDATE":
 			ch.Name = name
+			if sourceID != "" {
+				if sourceIndex(sources, sourceID) < 0 {
+					return nil, Channel{}, errors.New("所选媒体源不存在")
+				}
+				ch.SourceID = sourceID
+			}
 			channels[i] = ch
 		default:
 			return nil, Channel{}, errors.New("通道编号重复或操作无效")
@@ -453,6 +524,11 @@ func channelChange(previous []Channel, event, id, name string) ([]Channel, Chann
 	if event != "ADD" || len(channels) >= 32 {
 		return nil, Channel{}, errors.New("通道不存在或已达到 32 路上限")
 	}
-	ch := Channel{id, name, true}
+	if sourceID == "" {
+		sourceID = pickDefaultSource(sources)
+	} else if sourceIndex(sources, sourceID) < 0 {
+		return nil, Channel{}, errors.New("所选媒体源不存在")
+	}
+	ch := Channel{ID: id, Name: name, SourceID: sourceID, Online: true}
 	return append(channels, ch), ch, nil
 }
