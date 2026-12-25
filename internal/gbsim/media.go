@@ -23,6 +23,7 @@ type stream struct {
 	cancel       context.CancelFunc
 	dest, answer string
 	tcp, sub     bool
+	playback     bool
 	ssrc         uint32
 }
 
@@ -49,10 +50,14 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 	}
 	s := &stream{channel: channel, source: d.source}
 	var port int
-	var proto, addr string
+	var proto, addr, session, timing string
 	for _, line := range strings.Split(body, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
+		case strings.HasPrefix(line, "s="):
+			session = strings.TrimPrefix(line, "s=")
+		case strings.HasPrefix(line, "t="):
+			timing = strings.TrimPrefix(line, "t=")
 		case strings.HasPrefix(line, "m=video "):
 			fmt.Sscanf(line, "m=video %d %s", &port, &proto)
 		case strings.HasPrefix(line, "c=IN IP4 "):
@@ -65,15 +70,34 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 		}
 	}
 	s.tcp = proto == "TCP/RTP/AVP"
+	s.playback = session == "Playback"
+	// Historic timing is only validated and echoed, never used as an offset.
+	// Owl GB28181 SDP uses Unix seconds, not SDP NTP seconds.
+	if s.playback {
+		fields := strings.Fields(timing)
+		if len(fields) != 2 || s.source == nil || s.ssrc == 0 {
+			d.reply(h, "488 Not Acceptable Here", "", "")
+			return
+		}
+		start, err1 := strconv.ParseInt(fields[0], 10, 64)
+		end, err2 := strconv.ParseInt(fields[1], 10, 64)
+		if err1 != nil || err2 != nil || start < 0 || end <= start {
+			d.reply(h, "488 Not Acceptable Here", "", "")
+			return
+		}
+		timing = fmt.Sprintf("%d %d", start, end)
+	} else {
+		timing = "0 0"
+	}
 	// Do not allow an INVITE to redirect synthetic media to another host.
-	if !net.ParseIP(addr).Equal(d.conn.RemoteAddr().(*net.UDPAddr).IP) || port < 1 || port > 65535 || (!s.tcp && proto != "RTP/AVP") || strings.Contains(body, "a=setup:active") || !strings.Contains(body, "s=Play\r") || !strings.Contains(body, "96 PS/90000") {
+	if !net.ParseIP(addr).Equal(d.conn.RemoteAddr().(*net.UDPAddr).IP) || port < 1 || port > 65535 || (!s.tcp && proto != "RTP/AVP") || strings.Contains(body, "a=setup:active") || (session != "Play" && !s.playback) || !strings.Contains(body, "96 PS/90000") {
 		d.reply(h, "488 Not Acceptable Here", "", "")
 		d.log("拒绝不支持的 SDP 或非平台媒体地址")
 		return
 	}
 	s.dest = net.JoinHostPort(addr, strconv.Itoa(port))
 	ip := d.conn.LocalAddr().(*net.UDPAddr).IP.String()
-	s.answer = fmt.Sprintf("v=0\r\no=%s 0 0 IN IP4 %s\r\ns=Play\r\nc=IN IP4 %s\r\nt=0 0\r\nm=video 9 %s 96\r\na=sendonly\r\na=rtpmap:96 PS/90000\r\n", channel, ip, ip, proto)
+	s.answer = fmt.Sprintf("v=0\r\no=%s 0 0 IN IP4 %s\r\ns=%s\r\nc=IN IP4 %s\r\nt=%s\r\nm=video 9 %s 96\r\na=sendonly\r\na=rtpmap:96 PS/90000\r\n", channel, ip, session, ip, timing, proto)
 	if s.tcp {
 		s.answer += "a=setup:active\r\na=connection:new\r\n"
 	}
@@ -81,7 +105,7 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	d.streams[id] = s
 	d.reply(h, "200 OK", "Content-Type: application/sdp\r\n", s.answer)
-	d.log("INVITE · %s · %s · SSRC=%d · %s · dialog=%s", channel, map[bool]string{true: "子码流", false: "主码流"}[s.sub], s.ssrc, proto, traceDialog(id))
+	d.log("INVITE · %s · %s · %s · SSRC=%d · %s · dialog=%s", session, channel, map[bool]string{true: "子码流", false: "主码流"}[s.sub], s.ssrc, proto, traceDialog(id))
 	time.AfterFunc(10*time.Second, func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()

@@ -288,10 +288,15 @@ func (d *Device) receive(raw string) {
 	case "MESSAGE":
 		var q struct {
 			CmdType, DeviceID, TeleBoot, PTZCmd string
+			StartTime, EndTime, Type            string
 			SN                                  uint64
 		}
 		if sip.XMLDecode([]byte(body), &q) != nil || !validID.MatchString(q.DeviceID) {
 			d.reply(h, "400 Bad Request", "", "")
+			return
+		}
+		if q.CmdType == "RecordInfo" {
+			d.recordInfo(h, q.DeviceID, q.SN, q.StartTime, q.EndTime, q.Type)
 			return
 		}
 		d.reply(h, "200 OK", "", "")
@@ -335,6 +340,13 @@ func (d *Device) receive(raw string) {
 			s.started = true
 			d.workers.Add(1)
 			go func() { defer d.workers.Done(); d.push(call, s) }()
+		}
+	case "INFO":
+		if s := d.streams[call]; s != nil && s.playback {
+			d.reply(h, "501 Not Implemented", "", "")
+			d.log("Playback · 不支持暂停、倍速或跳转控制")
+		} else {
+			d.reply(h, "405 Method Not Allowed", "", "")
 		}
 	case "BYE":
 		if s := d.streams[call]; s != nil {

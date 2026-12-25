@@ -33,7 +33,8 @@ func TestMP4LiveStreams(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			testLive(t, m, []string{"352x288"})
+			testLive(t, m, []string{"352x288"}, false)
+			testLive(t, m, []string{"352x288"}, true)
 		})
 	}
 }
