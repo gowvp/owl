@@ -257,6 +257,8 @@ func (g *GB28181API) handlerRegister(ctx *sip.Context) {
 func (g *GB28181API) login(ctx *sip.Context, fn func(d *ipc.Device) error) {
 	slog.Info("status change 设备上线", "device_id", ctx.DeviceID)
 	g.svr.memoryStorer.Change(ctx.DeviceID, fn, func(d *Device) {
+		d.registerWithKeepaliveMutex.Lock()
+		defer d.registerWithKeepaliveMutex.Unlock()
 		d.conn = ctx.Request.GetConnection()
 		d.source = ctx.Source
 		d.to = ctx.To
