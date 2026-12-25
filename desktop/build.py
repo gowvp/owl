@@ -81,8 +81,87 @@ def release_asset(repo, tag, filename, dest):
             "digest": asset["digest"]}
 
 
+def patch_web_frontend(www):
+    """Fix upstream WebRTC player stale retry / duplicate play causing channel cross-talk.
+
+    The upstream bundle starts a new async play loop on every play() call without
+    invalidating the previous loop. Switching channels quickly leaves the old
+    loop retrying the old stream, whose ontrack handler then overwrites the shared
+    <video> with the previous channel. It also invokes play() twice on open via
+    both the success callback and the link effect. Patch both until upstream fixes.
+    """
+    patched = 0
+    for file in sorted((www / "assets").glob("*.js")):
+        text = file.read_text(encoding="utf-8")
+        if "WebRTCPlayer ~ play ~ link:" not in text:
+            continue
+        replacements = [
+            (
+                "function Qu({ref:e,onTrackReady:t,onPlayFailed:n}){let r=(0,U.useRef)(null),i=(0,U.useRef)(null),a=(0,U.useRef)(null),o=(0,U.useRef)(null),[s,c]=(0,U.useState)(null);",
+                "function Qu({ref:e,onTrackReady:t,onPlayFailed:n}){let r=(0,U.useRef)(null),i=(0,U.useRef)(null),a=(0,U.useRef)(null),o=(0,U.useRef)(null),[s,c]=(0,U.useState)(null);let zzGen=(0,U.useRef)(0);",
+            ),
+            (
+                "let l=(0,U.useCallback)(()=>{if(o.current&&=",
+                "let l=(0,U.useCallback)(()=>{zzGen.current++;if(o.current&&=",
+            ),
+            (
+                "u=(0,U.useCallback)((e,n,s)=>{if(a.current?.abort(),a.current=null,i.current){try{i.current.close()}catch{}i.current=null}return new Promise((c,l)=>{let u=new RTCPeerConnection;i.current=u;",
+                "u=(0,U.useCallback)((e,n,s)=>{if(a.current?.abort(),a.current=null,i.current){try{i.current.close()}catch{}i.current=null}let zzGenNow=zzGen.current;return new Promise((c,l)=>{let u=new RTCPeerConnection;i.current=u;",
+            ),
+            (
+                "u.ontrack=e=>{Gu.info(`WebRTCPlayer ~ attempt ${n} ontrack:`,e.track.kind);",
+                "u.ontrack=e=>{if(zzGen.current!==zzGenNow){try{u.close()}catch{}return}Gu.info(`WebRTCPlayer ~ attempt ${n} ontrack:`,e.track.kind);",
+            ),
+            (
+                "o.current=setTimeout(()=>{if(i.current===u&&!r.current?.srcObject){",
+                "o.current=setTimeout(()=>{if(zzGen.current===zzGenNow&&i.current===u&&!r.current?.srcObject){",
+            ),
+            (
+                "await u.setLocalDescription(t),await Zu(u);let r=u.localDescription?.sdp||t.sdp||``;",
+                "await u.setLocalDescription(t),await Zu(u);if(zzGen.current!==zzGenNow)throw Error(`superseded`);let r=u.localDescription?.sdp||t.sdp||``;",
+            ),
+            (
+                "}finally{clearTimeout(o)}if(!c.ok)throw Error(`signaling http ${c.status}`);",
+                "}finally{clearTimeout(o)}if(zzGen.current!==zzGenNow)throw Error(`superseded`);if(!c.ok)throw Error(`signaling http ${c.status}`);",
+            ),
+            (
+                "d=(0,U.useCallback)(async e=>{Gu.info(`WebRTCPlayer ~ play ~ link:`,e),l(),c(null);let t=Xu(e);if(!t){c(Ku);return}for(let e=1;e<=qu;e++){let n=e===qu?Yu:Ju;try{if(await u(t,e,n)){Gu.info(`WebRTCPlayer ~ attempt ${e} succeeded`);return}Gu.warn(`WebRTCPlayer ~ attempt ${e}/${qu} timed out, ${e<qu?`retrying...`:`giving up`}`)}catch(t){if(Gu.error(`WebRTCPlayer ~ attempt ${e}/${qu} error:`,t),e>=qu)break;Gu.info(`WebRTCPlayer ~ retrying after error...`)}}Gu.error(`WebRTCPlayer ~ all ${qu} attempts failed`),l(),c(Ku)},[l,u]);",
+                "d=(0,U.useCallback)(async e=>{Gu.info(`WebRTCPlayer ~ play ~ link:`,e),l(),c(null);let zzPlayId=zzGen.current,t=Xu(e);if(!t){c(Ku);return}for(let e=1;e<=qu;e++){if(zzGen.current!==zzPlayId)return;let n=e===qu?Yu:Ju;try{if(await u(t,e,n)){if(zzGen.current!==zzPlayId)return;Gu.info(`WebRTCPlayer ~ attempt ${e} succeeded`);return}if(zzGen.current!==zzPlayId)return;Gu.warn(`WebRTCPlayer ~ attempt ${e}/${qu} timed out, ${e<qu?`retrying...`:`giving up`}`)}catch(t){if(zzGen.current!==zzPlayId)return;if(Gu.error(`WebRTCPlayer ~ attempt ${e}/${qu} error:`,t),e>=qu)break;Gu.info(`WebRTCPlayer ~ retrying after error...`)}}if(zzGen.current!==zzPlayId)return;Gu.error(`WebRTCPlayer ~ all ${qu} attempts failed`),l(),c(Ku)},[l,u]);",
+            ),
+            (
+                "oe(o),M(o===a?.webrtc?`WebRTC`:`WS-FLV`),ie.current?.play(o),i&&r!==void 0&&",
+                "oe(o),M(o===a?.webrtc?`WebRTC`:`WS-FLV`),i&&r!==void 0&&",
+            ),
+            (
+                "open(e,t){if(console.log(`打开播放详情，ID:`,e.id),y.current=e.id,",
+                "open(e,t){if(console.log(`打开播放详情，ID:`,e.id),ie.current?.destroy(),oe(``),y.current=e.id,",
+            ),
+            (
+                "le=(0,U.useCallback)(e=>{if(y.current=e.id,",
+                "le=(0,U.useCallback)(e=>{ie.current?.destroy(),oe(``);if(y.current=e.id,",
+            ),
+        ]
+        for old, new in replacements:
+            if text.count(old) != 1:
+                raise RuntimeError(f"unsupported web frontend bundle, patch target missing: {old[:72]}")
+            text = text.replace(old, new, 1)
+        file.write_text(text, encoding="utf-8")
+        # 换文件名规避浏览器对同哈希入口脚本的长期缓存。
+        fixed = file if file.stem.endswith("-owlfix") else file.with_name(file.stem + "-owlfix.js")
+        if fixed != file:
+            file.rename(fixed)
+            index = www / "index.html"
+            if index.is_file():
+                html = index.read_text(encoding="utf-8")
+                html = html.replace(f"/web/assets/{file.name}", f"/web/assets/{fixed.name}")
+                index.write_text(html, encoding="utf-8")
+        patched += 1
+    if patched != 1:
+        raise RuntimeError(f"expected one web frontend bundle with WebRTCPlayer, patched {patched}")
+
+
 def download_web_frontend(args, tmp, assets):
-    """Reuse the upstream Release www.zip byte-for-byte; no frontend rebuild."""
+    """Reuse the upstream Release www.zip; only apply the local WebRTC player fix."""
     archive = tmp / "www.zip"
     source = release_asset(WEB_REPO, args.web_tag or "latest", "www.zip", archive)
     stage = tmp / "web"
@@ -90,7 +169,11 @@ def download_web_frontend(args, tmp, assets):
     www = stage / "www"
     if not (www / "index.html").is_file() or not (www / "favicon.ico").is_file():
         raise ValueError("web release must contain www/index.html and www/favicon.ico")
-    shutil.copytree(www, assets / "www")
+    target = assets / "www"
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(www, target)
+    patch_web_frontend(target)
     return source
 
 
