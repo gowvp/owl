@@ -3,18 +3,18 @@ package app
 import (
 	"context"
 
-	"github.com/gowvp/go-zlmediakit/embedded"
+	"github.com/gowvp/go-zlmediakit/mediaserver"
 )
 
 // startGoZLM keeps the running engine under the application's context. The
 // operation context may cancel startup, but not a successfully started engine.
-func startGoZLM(appCtx, operationCtx context.Context, options embedded.Options) (*embedded.Server, error) {
+func startGoZLM(appCtx, operationCtx context.Context, options mediaserver.Options) (*mediaserver.Server, error) {
 	if err := operationCtx.Err(); err != nil {
 		return nil, err
 	}
 	runCtx, stopRuntime := context.WithCancel(appCtx)
 	stopStartup := context.AfterFunc(operationCtx, stopRuntime)
-	server, err := embedded.Start(runCtx, options)
+	server, err := mediaserver.Start(runCtx, options)
 	if err != nil {
 		stopStartup()
 		stopRuntime()

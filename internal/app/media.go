@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/gowvp/go-zlmediakit/embedded"
+	"github.com/gowvp/go-zlmediakit/mediaserver"
 	"github.com/gowvp/owl/internal/conf"
 	"github.com/gowvp/owl/internal/core/sms"
 )
@@ -101,17 +101,17 @@ func temporaryINI(dir string, node *sms.MediaServer, helper string) (string, fun
 }
 
 // embeddedOptions 从 Owl 工作目录定位媒体资源和可选证书，避免使用临时配置目录。
-func embeddedOptions(path string) (embedded.Options, error) {
+func embeddedOptions(path string) (mediaserver.Options, error) {
 	dir, err := os.Getwd()
 	if err != nil {
-		return embedded.Options{}, fmt.Errorf("获取 Go-ZLM 工作目录失败: %w", err)
+		return mediaserver.Options{}, fmt.Errorf("获取 Go-ZLM 工作目录失败: %w", err)
 	}
-	opts := embedded.Options{ConfigPath: path, AssetDir: dir}
+	opts := mediaserver.Options{ConfigPath: path, AssetDir: dir}
 	cert := filepath.Join(dir, "default.pem")
 	if _, err := os.Stat(cert); err == nil {
 		opts.SSLPath = cert
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return embedded.Options{}, fmt.Errorf("检查 Go-ZLM 证书失败: %w", err)
+		return mediaserver.Options{}, fmt.Errorf("检查 Go-ZLM 证书失败: %w", err)
 	}
 	return opts, nil
 }

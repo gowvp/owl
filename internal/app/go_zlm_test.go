@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowvp/go-zlmediakit/embedded"
+	"github.com/gowvp/go-zlmediakit/mediaserver"
 )
 
 func TestGoZLMLifetimeOutlivesOperation(t *testing.T) {
@@ -45,7 +45,7 @@ enable=0
 	defer shutdown()
 	opCtx, finishOperation := context.WithTimeout(t.Context(), 3*time.Second)
 	defer finishOperation()
-	server, err := startGoZLM(appCtx, opCtx, embedded.Options{ConfigPath: path})
+	server, err := startGoZLM(appCtx, opCtx, mediaserver.Options{ConfigPath: path})
 	if err != nil {
 		t.Fatal(err)
 	}

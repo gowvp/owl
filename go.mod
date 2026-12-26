@@ -13,7 +13,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/google/wire v0.7.0
 	github.com/gorilla/websocket v1.5.3
-	github.com/gowvp/go-zlmediakit v0.0.2
+	github.com/gowvp/go-zlmediakit v0.1.0
 	github.com/gowvp/onvif v0.0.15
 	github.com/grafov/m3u8 v0.12.1
 	github.com/ixugo/goddd v1.8.1
