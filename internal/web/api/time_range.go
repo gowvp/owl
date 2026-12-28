@@ -15,7 +15,7 @@ type deviceRangeInput struct {
 	ID   string `uri:"id" json:"-" binding:"required"`
 	Type string `json:"type"`
 	// QueryID 本次检索的操作身份（客户端生成，同通道唯一；仅录像目录查询使用）。
-	// 进度轮询与分片合并都以它为准，与 SIP 协议层 SN 无关。
+	// 进度轮询以它为准，与 SIP 协议层 SN 无关。
 	QueryID string   `json:"query_id"`
 	StartAt orm.Time `json:"start_at"`
 	EndAt   orm.Time `json:"end_at"`
@@ -39,14 +39,8 @@ func mergeTime(dst *orm.Time, values ...orm.Time) error {
 	return nil
 }
 
-// validateQuerySpan 录像目录查询的最大时间跨度校验（避免长窗口拆出巨量分片；
-// 常规 7 天/30 天查询不受影响，超限快速 400）。
-func validateQuerySpan(start, end time.Time) error {
-	if end.Sub(start) > gbs.MaxRecordQuerySpan {
-		return reason.ErrBadRequest.WithMsg("查询时间跨度超出上限（最多 90 天）")
-	}
-	return nil
-}
+// validateQuerySpan 与国标层统一按本地自然日校验、结束排他。
+func validateQuerySpan(start, end time.Time) error { return gbs.ValidateRecordRange(start, end) }
 
 // validateQueryID 校验客户端生成的 query_id：仅字母、数字、下划线、短横线，最长 64 字符。
 func validateQueryID(id string) error {

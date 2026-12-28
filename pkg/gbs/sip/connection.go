@@ -3,6 +3,7 @@ package sip
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"net"
@@ -76,25 +77,28 @@ type connection struct {
 	laddr    net.Addr
 	raddr    net.Addr
 	// mu       sync.RWMutex
-	logKey string
+	logKey      string
+	writePermit chan struct{}
 }
 
 func NewUDPConnection(baseConn net.Conn) Connection {
 	conn := &connection{
-		baseConn: baseConn,
-		laddr:    baseConn.LocalAddr(),
-		raddr:    baseConn.RemoteAddr(),
-		logKey:   "udp ",
+		baseConn:    baseConn,
+		laddr:       baseConn.LocalAddr(),
+		raddr:       baseConn.RemoteAddr(),
+		logKey:      "udp ",
+		writePermit: make(chan struct{}, 1),
 	}
 	return conn
 }
 
 func NewTCPConnection(baseConn net.Conn) Connection {
 	conn := &connection{
-		baseConn: baseConn,
-		laddr:    baseConn.LocalAddr(),
-		raddr:    baseConn.RemoteAddr(),
-		logKey:   "tcp ",
+		baseConn:    baseConn,
+		laddr:       baseConn.LocalAddr(),
+		raddr:       baseConn.RemoteAddr(),
+		logKey:      "tcp ",
+		writePermit: make(chan struct{}, 1),
 	}
 	return conn
 }
@@ -123,32 +127,43 @@ func (conn *connection) ReadFrom(buf []byte) (num int, raddr net.Addr, err error
 	return num, raddr, err
 }
 
+// 所有写操作共用许可；仅当前写者可设置临时写截止，避免污染其他 SIP 消息。
 func (conn *connection) Write(buf []byte) (int, error) {
-	var (
-		num int
-		err error
-	)
-
-	num, err = conn.baseConn.Write(buf)
-	if err != nil {
-		return num, err
-		//  NewError(err, conn.logKey, "write", conn.baseConn.LocalAddr().String())
-	}
-	return num, err
+	return conn.writeContext(context.Background(), buf, nil, true)
 }
-
-func (conn *connection) WriteTo(buf []byte, raddr net.Addr) (num int, err error) {
-	if conn.Network() == "tcp" {
-		num, err = conn.baseConn.Write(buf)
-	} else {
-		num, err = conn.baseConn.(net.PacketConn).WriteTo(buf, raddr)
+func (conn *connection) WriteTo(buf []byte, addr net.Addr) (int, error) {
+	return conn.writeContext(context.Background(), buf, addr, false)
+}
+func (conn *connection) WriteToContext(ctx context.Context, buf []byte, addr net.Addr) (int, error) {
+	return conn.writeContext(ctx, buf, addr, false)
+}
+func (conn *connection) writeContext(ctx context.Context, buf []byte, addr net.Addr, direct bool) (int, error) {
+	select {
+	case conn.writePermit <- struct{}{}:
+	case <-ctx.Done():
+		return 0, ctx.Err()
 	}
-	if err != nil {
-		return num, err
-		//  NewError(err, conn.logKey, "writeTo", conn.baseConn.LocalAddr().String(), raddr.String())
+	defer func() { <-conn.writePermit }()
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
-	// logrus.Tracef("writeTo %d , %s -> %s \n %s", num, conn.baseConn.LocalAddr(), raddr.String(), string(buf[:num]))
-	return num, err
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := conn.baseConn.SetWriteDeadline(deadline); err != nil {
+			return 0, err
+		}
+		done := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() { _ = conn.baseConn.SetWriteDeadline(time.Now()); close(done) })
+		defer func() {
+			if !stop() {
+				<-done
+			}
+			_ = conn.baseConn.SetWriteDeadline(time.Time{})
+		}()
+	}
+	if direct || conn.Network() == "tcp" {
+		return conn.baseConn.Write(buf)
+	}
+	return conn.baseConn.(net.PacketConn).WriteTo(buf, addr)
 }
 
 func (conn *connection) LocalAddr() net.Addr {

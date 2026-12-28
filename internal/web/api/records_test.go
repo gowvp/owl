@@ -58,17 +58,19 @@ func TestValidateQueryID(t *testing.T) {
 	}
 }
 
-// TestValidateQuerySpan 查询跨度上限校验：常规 7 天/30 天/90 天通过，超出返回 400 + msg（快速失败）。
+// 最多覆盖连续三个本地自然日，历史年龄不限，截止日为排他边界。
 func TestValidateQuerySpan(t *testing.T) {
-	now := time.Now()
-	for _, d := range []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour, gbs.MaxRecordQuerySpan} {
-		if err := validateQuerySpan(now, now.Add(d)); err != nil {
-			t.Fatalf("跨度 %s 应通过校验: %v", d, err)
+	start := time.Date(2024, 3, 3, 0, 0, 0, 0, time.Local)
+	for _, end := range []time.Time{start.Add(time.Hour), start.AddDate(0, 0, 1), start.AddDate(0, 0, 3)} {
+		if err := validateQuerySpan(start, end); err != nil {
+			t.Fatalf("valid range rejected %v", err)
 		}
 	}
-	err := validateQuerySpan(now, now.Add(100*24*time.Hour))
-	ri, ok := err.(reason.ErrorInfoer)
-	if !ok || ri.GetHTTPCode() != 400 || !strings.Contains(ri.GetMessage(), "跨度") {
-		t.Fatalf("超出最大跨度应返回带 msg 的 400 reason 错误，实际 %v", err)
+	for _, end := range []time.Time{start.AddDate(0, 0, 3).Add(time.Second), start.AddDate(0, 0, 4)} {
+		err := validateQuerySpan(start, end)
+		ri, ok := err.(reason.ErrorInfoer)
+		if !ok || ri.GetHTTPCode() != 400 {
+			t.Fatalf("invalid range got %v", err)
+		}
 	}
 }

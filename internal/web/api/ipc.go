@@ -253,7 +253,7 @@ func (a IPCAPI) restartDevice(c *gin.Context, in *deviceIDInput) (gin.H, error) 
 // queryRecords 查询通道的设备侧录像目录（GB28181 RecordInfo）
 func (a IPCAPI) queryRecords(c *gin.Context, in *deviceRangeInput) (any, error) {
 	// 整次检索的总 deadline 从 HTTP 请求进入即起算（含通道查询等前置耗时）：
-	// 设备排队、SIP 发送、逐片等待与全部分片共用同一份剩余预算，客户端断开则立即中断。
+	// 设备排队、SIP 发送与回复等待共用同一份剩余预算，客户端断开则立即中断。
 	ctx, cancel := context.WithTimeout(c.Request.Context(), gbs.RecordQueryTotalBudget)
 	defer cancel()
 	if err := in.validate(); err != nil {

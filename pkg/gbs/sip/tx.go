@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -224,6 +225,19 @@ func (tx *Transaction) Request(req *Request) error {
 	s := unsafe.Slice(unsafe.StringData(str), len(str))
 	// logrus.Traceln("send request,to:", req.dest.String(), "txkey:", tx.key, "message: \n", req.String())
 	_, err := tx.conn.WriteTo(s, req.dest)
+	return err
+}
+
+// RequestContext sends through a context-aware owned connection, never spawning a detached write.
+func (tx *Transaction) RequestContext(ctx context.Context, req *Request) error {
+	c, ok := tx.conn.(interface {
+		WriteToContext(context.Context, []byte, net.Addr) (int, error)
+	})
+	if !ok {
+		return errors.New("SIP connection does not support context-aware writes")
+	}
+	str := req.String()
+	_, err := c.WriteToContext(ctx, unsafe.Slice(unsafe.StringData(str), len(str)), req.dest)
 	return err
 }
 

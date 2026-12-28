@@ -1,6 +1,7 @@
 package gbs
 
 import (
+	"context"
 	"encoding/xml"
 	"log/slog"
 	"net"
@@ -105,6 +106,9 @@ type RequestOption func(*sip.Request)
 
 // wrapRequest 构造并发送一个通用 SIP 请求。
 func (s *Server) wrapRequest(t Targeter, method string, contentType *sip.ContentType, body []byte, opts ...RequestOption) (*sip.Transaction, error) {
+	return s.wrapRequestContext(nil, t, method, contentType, body, opts...)
+}
+func (s *Server) wrapRequestContext(ctx context.Context, t Targeter, method string, contentType *sip.ContentType, body []byte, opts ...RequestOption) (*sip.Transaction, error) {
 	to := t.To()
 	conn := t.Conn()
 	source := t.Source()
@@ -156,5 +160,8 @@ func (s *Server) wrapRequest(t Targeter, method string, contentType *sip.Content
 		opt(req)
 	}
 
+	if ctx != nil {
+		return s.RequestContext(ctx, req)
+	}
 	return s.Request(req)
 }

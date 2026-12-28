@@ -384,7 +384,11 @@ func (s *Server) handlerResponse(msg *Response) {
 }
 
 // Request Request
-func (s *Server) Request(req *Request) (*Transaction, error) {
+func (s *Server) Request(req *Request) (*Transaction, error) { return s.request(nil, req) }
+func (s *Server) RequestContext(ctx context.Context, req *Request) (*Transaction, error) {
+	return s.request(ctx, req)
+}
+func (s *Server) request(ctx context.Context, req *Request) (*Transaction, error) {
 	viaHop, ok := req.ViaHop()
 	if !ok {
 		return nil, fmt.Errorf("missing required 'Via' header")
@@ -405,6 +409,13 @@ func (s *Server) Request(req *Request) (*Transaction, error) {
 	slog.Debug("SIP 最终发送报文", "method", req.Method(), "request", req.String())
 
 	tx := s.mustTX(req)
+	if ctx != nil {
+		err := tx.RequestContext(ctx, req)
+		if err != nil {
+			tx.Close()
+		}
+		return tx, err
+	}
 	return tx, tx.Request(req)
 }
 
