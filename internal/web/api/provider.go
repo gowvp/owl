@@ -50,7 +50,7 @@ var (
 		NewConfigAPI,
 		NewUserAPI, NewAPITokenCore,
 		NewAIWebhookAPIWithDeps,
-		NewNotifier, wire.Bind(new(event.Dispatcher), new(*push.Notifier)), NewEventCoreWithNotifier, NewEventAPI,
+		NewNotifier, NewEventCoreWithNotifier, NewEventAPI,
 		NewGBAlarmCore, NewGBAlarmAPI,
 		// Recording: Store -> SMSProvider(adapter) -> IPCProvider(adapter) -> PlayProvider(adapter) -> Core -> API
 		NewRecordingStore, NewSMSProviderAdapter, NewIPCProviderAdapter, NewPlayProviderAdapter,
@@ -220,7 +220,7 @@ func NewPlayProviderAdapter(smsCore sms.Core) recording.PlayProvider {
 }
 
 // NewNotifier 创建 webhook 推送器，Targets 为空时返回 nil（不推送）
-func NewNotifier(conf *conf.Bootstrap) *push.Notifier {
+func NewNotifier(conf *conf.Bootstrap) event.Dispatcher {
 	cfg := conf.Server.Webhook
 	if len(cfg.Targets) == 0 {
 		return nil

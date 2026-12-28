@@ -2,6 +2,8 @@ package gbalarmdb
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	"github.com/gowvp/owl/internal/core/gbalarm"
 	"github.com/ixugo/goddd/pkg/orm"
@@ -63,4 +65,28 @@ func (d GBAlarmDB) List(ctx context.Context, in *gbalarm.ListGBAlarmInput) ([]*g
 	}
 	var out []*gbalarm.GBAlarm
 	return out, total, db.Limit(in.Limit()).Offset(in.Offset()).Find(&out).Error
+}
+
+func (d GBAlarmDB) DeleteBefore(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		return 0, fmt.Errorf("invalid alarm cleanup batch size")
+	}
+	var threshold any = cutoff
+	if d.db.Dialector.Name() == "sqlite" {
+		// Platform-generated CURRENT_TIMESTAMP is UTC with second resolution.
+		// A matching text representation preserves exact-equality boundaries
+		// and enables the created_at index (unlike wrapping the column in datetime()).
+		threshold = cutoff.UTC().Format(time.DateTime)
+	}
+	db := d.db.WithContext(ctx)
+	var ids []int64
+	if err := db.Model(new(gbalarm.GBAlarm)).Where("created_at < ?", threshold).
+		Order("created_at, id").Limit(limit).Pluck("id", &ids).Error; err != nil {
+		return 0, err
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res := db.Where("id IN ? AND created_at < ?", ids, threshold).Delete(new(gbalarm.GBAlarm))
+	return res.RowsAffected, res.Error
 }

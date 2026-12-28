@@ -23,7 +23,7 @@ type GBAlarm struct {
 	AlarmType      string   `gorm:"column:alarm_type;notNull;default:'';comment:扩展报警类型" json:"alarm_type"`
 	AlarmTypeParam string   `gorm:"column:alarm_type_param;notNull;default:'';comment:报警类型参数" json:"alarm_type_param"`
 	SN             int      `gorm:"column:sn;notNull;default:0;comment:命令序列号" json:"sn"`
-	CreatedAt      orm.Time `gorm:"column:created_at;notNull;default:CURRENT_TIMESTAMP;comment:平台接收时间" json:"created_at"`
+	CreatedAt      orm.Time `gorm:"column:created_at;index:idx_gb_alarms_created_at;notNull;default:CURRENT_TIMESTAMP;comment:平台接收时间" json:"created_at"`
 }
 
 // TableName database table name

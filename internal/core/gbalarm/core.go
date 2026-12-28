@@ -3,6 +3,7 @@ package gbalarm
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
@@ -15,6 +16,7 @@ type GBAlarmStorer interface {
 	Create(context.Context, *GBAlarm) error
 	List(context.Context, *ListGBAlarmInput) ([]*GBAlarm, int64, error)
 	GetByID(context.Context, int64) (*GBAlarm, error)
+	DeleteBefore(context.Context, time.Time, int) (int64, error)
 }
 
 // Storer 持久层聚合入口
