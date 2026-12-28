@@ -74,12 +74,32 @@ func TestMCPDiscoveryAndRESTToken(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.HasPrefix(path, "/mcp") || strings.HasPrefix(path, "/api-docs") {
+		if strings.HasPrefix(path, "/mcp") || strings.HasPrefix(path, "/api-docs") || strings.HasPrefix(path, "/install/mcp") {
 			if resp.Header.Get("Cache-Control") != "no-store" {
 				t.Fatal("missing no-store")
 			}
 		}
 		return resp.StatusCode, data
+	}
+	// Installing only exposes static instructions, never authenticated discovery.
+	installCode, installBody := request("GET", "/install/mcp", "", "")
+	if installCode != 200 || !strings.Contains(string(installBody), "Streamable HTTP") ||
+		!strings.Contains(string(installBody), "向用户索取") || !strings.Contains(string(installBody), "get_api_docs") ||
+		strings.Contains(string(installBody), cfg.Server.HTTP.APISecret) || strings.Contains(string(installBody), "openapi_index") {
+		t.Fatal("incorrect public installation instructions")
+	}
+	forged := httptest.NewRequest(http.MethodGet, "/install/mcp", nil)
+	forged.Host = "evil.invalid:9999"
+	forged.Header.Set("X-Forwarded-Host", "evil.invalid")
+	forged.Header.Set("X-Forwarded-Proto", "https")
+	forged.Header.Set("Authorization", "Bearer synthetic-secret")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, forged)
+	if rec.Code != 200 || rec.Body.String() != string(installBody) || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") {
+		t.Fatal("public install reflected host, header or auth")
+	}
+	if code, body := request("GET", "/install/mcp?token=synthetic-secret", "", ""); code != 400 || strings.Contains(string(body), "synthetic-secret") {
+		t.Fatal("install URL token was not rejected")
 	}
 	for _, token := range []string{"", "invalid-token"} {
 		for _, path := range []string{"/mcp", "/mcp/info", "/api-docs", "/api-docs/ipc.go.yaml"} {

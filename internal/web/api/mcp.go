@@ -65,9 +65,35 @@ func requireMCPBearer(c *gin.Context) {
 	c.Next()
 }
 
+// The public instructions never reflect Host, forwarded headers, query
+// parameters, or credentials. The client derives the exact trusted origin
+// from the install URL it was given, not from untrusted response data.
+const mcpInstallInstructions = `安装 Owl MCP（Streamable HTTP）
+
+1. 在当前 AI 客户端中添加名为 owl 的 MCP 服务，保留现有 MCP 配置。使用客户端自身支持的配置方式。
+2. MCP URL：从用户提供的 /install/mcp URL 保留协议、主机和端口，仅将路径替换为 /mcp。必须使用同一可信来源，不要向其他来源提交 Token。若出现跨来源重定向，请先向用户确认。
+3. 向用户索取在 Owl 开发者选项创建的 API Token，并引导其通过客户端安全填写。请求头为 Authorization: Bearer <OWL_API_TOKEN>。不要在聊天、日志或 URL 中输出、回显或传输真实 Token。
+4. 保存配置后验证 MCP initialize，调用 tools/list 和 get_api_docs 读取经鉴权的 OpenAPI 文档。后续调用该 Owl 服务的 REST API 时使用同一 Bearer Token。
+`
+
+func installMCP(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	query := c.Request.URL.Query()
+	if query.Has("token") {
+		query.Del("token")
+		c.Request.URL.RawQuery = query.Encode()
+		c.Request.RequestURI = c.Request.URL.RequestURI()
+		c.String(http.StatusBadRequest, "请勿在 URL 中传递 Token")
+		return
+	}
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(mcpInstallInstructions))
+}
+
 // registerMCP uses the existing REST listener and authentication; it adds just
 // one read-only MCP discovery tool. All business operations stay in REST.
 func registerMCP(r *gin.Engine, auth gin.HandlerFunc) {
+	r.GET("/install/mcp", installMCP)
 	handler := mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
 		info := mcpInfo(req)
 		srv := mcp.NewServer(&mcp.Implementation{Name: "owl", Title: "Owl", Version: "1.0.0"}, nil)
