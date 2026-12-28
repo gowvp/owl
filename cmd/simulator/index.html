@@ -9,8 +9,8 @@ strong{font-size:20px;letter-spacing:-.6px}small,label,#empty{font-size:13px;col
 main{max-width:1440px;margin:auto;display:grid;grid-template-columns:306px 1fr;gap:20px;padding:24px}
 section,dialog{background:white;border-radius:16px;padding:21px;border:1px solid #e1e6ed;box-shadow:0 3px 10px #233c5905}
 h2{font-size:16px;margin:0 0 14px}label{display:block;margin:14px 0}
-input,button{font:inherit;border-radius:8px;padding:8px 12px}
-input{width:100%;color:#273347;border:1px solid #d9e0ea;margin-top:5px;background:#fafbfd;outline-color:#3759c7}
+input,select,button{font:inherit;border-radius:8px;padding:8px 12px}
+input,select{width:100%;color:#273347;border:1px solid #d9e0ea;margin-top:5px;background:#fafbfd;outline-color:#3759c7}
 button{border:0;cursor:pointer;background:#edf2fc;color:#3051aa;font-weight:550}
 button:hover{filter:brightness(.94)}button:disabled{opacity:.48;cursor:default}
 .primary{background:#1e387c;color:white}.danger{background:#fff0ef;color:#b3423c}
@@ -33,6 +33,7 @@ p{color:#758297;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13
 <label>平台地址和端口<input name="Server" value="127.0.0.1:15060" required></label>
 <label>平台国标编号<input name="Platform" pattern="[0-9]{20}" value="34010000002000000001" required></label>
 <label>模拟设备编号<input name="Device" pattern="[0-9]{20}" value="34010000001110000001" required></label>
+<label>国标协议版本<select name="Version"><option value="2016">GB/T 28181-2016</option><option value="2022" selected>GB/T 28181-2022</option></select></label>
 <label>注册密码<input name="Password" type="password" autocomplete="off" placeholder="平台未设置密码时留空"></label>
 <button type="button" id="save-config">保存配置</button><button class="primary" id="control">注册设备</button></form>
 <div id="error" role="alert"></div>
@@ -67,7 +68,7 @@ async function call(path,data={}){
 function tag(id,on,text){$(id).className='tag'+(on?' on':'');$(id).textContent=text}
 function render(s){
  if(!current.Config){
-  for(const input of form.querySelectorAll('input'))input.value=s.Config?.[input.name]||''
+  for(const input of form.querySelectorAll('input,select'))input.value=s.Config?.[input.name]||''
  }
  $('clip').textContent=s.Source||'未选择视频'
  $('source').disabled=s.Running
@@ -76,7 +77,7 @@ function render(s){
  tag('reg',s.Registered,s.Registered?'已注册':s.Running?'等待注册':'未注册')
  tag('sub',s.Subscribed,s.Subscribed?'目录已订阅':'目录未订阅')
  tag('live',s.Streams>0,s.Streams+' 路推流')
- for(const input of form.querySelectorAll('input'))input.disabled=s.Running
+ for(const input of form.querySelectorAll('input,select'))input.disabled=s.Running
  $('control').textContent=s.Running?'注销并停止':'注册设备'
  $('control').className=s.Running?'danger':'primary'
  $('add').disabled=false

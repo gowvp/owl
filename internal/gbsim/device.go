@@ -23,6 +23,7 @@ import (
 type Config struct {
 	Server, Platform, Device, Password string
 	SubscriptionSeconds                int
+	Version                            string // 2016 or 2022; only the advertised X-GB-Ver changes.
 }
 type Channel struct {
 	ID, Name string
@@ -49,6 +50,28 @@ type Device struct {
 	streams                         map[string]*stream
 }
 
+const defaultVersion = "2022"
+
+// normalizeVersion keeps legacy simulator.toml files usable while rejecting
+// unsupported years before opening a socket or persisting a new selection.
+func (c *Config) normalizeVersion() error {
+	switch c.Version {
+	case "":
+		c.Version = defaultVersion
+	case "2016", "2022":
+	default:
+		return errors.New("国标协议版本仅支持 2016 或 2022")
+	}
+	return nil
+}
+
+func (c Config) versionHeader() string {
+	if c.Version == "2016" {
+		return "X-GB-Ver: 2.0\r\n"
+	}
+	return "X-GB-Ver: 3.0\r\n"
+}
+
 var validID = regexp.MustCompile(`^[0-9]{20}$`)
 
 func token() string { return rand.Text()[:16] }
@@ -57,6 +80,9 @@ func Start(cfg Config) (*Device, error) {
 }
 
 func start(cfg Config, channels []Channel, source *MP4) (*Device, error) {
+	if err := cfg.normalizeVersion(); err != nil {
+		return nil, err
+	}
 	if !validID.MatchString(cfg.Platform) || !validID.MatchString(cfg.Device) || cfg.Device == cfg.Platform {
 		return nil, errors.New("平台与设备编号应为不同的 20 位数字")
 	}
@@ -179,6 +205,7 @@ func (d *Device) request(method, call, extra, body, purpose string) {
 		from = d.sub.Get("To")
 		to = d.sub.Get("From")
 	}
+	extra += d.cfg.versionHeader()
 	if body != "" {
 		extra += "Content-Type: Application/MANSCDP+xml\r\n"
 	}
@@ -197,7 +224,7 @@ func (d *Device) reply(h textproto.MIMEHeader, status, extra, body string) {
 	for _, name := range []string{"Via", "From", "To", "Call-ID", "CSeq"} {
 		msg += name + ": " + h.Get(name) + "\r\n"
 	}
-	msg += "Contact: " + d.contact() + "\r\n" + extra + fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body)
+	msg += "Contact: " + d.contact() + "\r\n" + d.cfg.versionHeader() + extra + fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body)
 	if _, err := d.conn.Write([]byte(msg)); err != nil {
 		d.log("SIP 响应发送失败")
 	} else {
@@ -309,7 +336,7 @@ func (d *Device) receive(raw string) {
 		case "Catalog":
 			payload = catalog(d.state.Channels, "")
 		case "DeviceInfo":
-			payload += "<DeviceName>Owl Simulator</DeviceName><Manufacturer>GoWVP</Manufacturer><Model>GB-SIM</Model><Firmware>1.0</Firmware>"
+			payload += "<DeviceName>Owl Simulator</DeviceName><Manufacturer>GoWVP</Manufacturer><Model>owl</Model><Firmware>1.0</Firmware>"
 		case "DeviceStatus":
 			payload += "<Online>ONLINE</Online><Status>OK</Status><DeviceTime>" + time.Now().Format("2006-01-02T15:04:05") + "</DeviceTime><Record>OFF</Record>"
 		case "ConfigDownload":
@@ -378,7 +405,7 @@ func catalog(list []Channel, event string) string {
 		if ch.Online {
 			status = "ON"
 		}
-		fmt.Fprintf(&b, "<Item><DeviceID>%s</DeviceID><Name>%s</Name><Manufacturer>GoWVP</Manufacturer><Model>Simulator</Model><Parental>0</Parental><RegisterWay>1</RegisterWay><Secrecy>0</Secrecy><Status>%s</Status>", ch.ID, html.EscapeString(ch.Name), status)
+		fmt.Fprintf(&b, "<Item><DeviceID>%s</DeviceID><Name>%s</Name><Manufacturer>GoWVP</Manufacturer><Model>owl</Model><Parental>0</Parental><RegisterWay>1</RegisterWay><Secrecy>0</Secrecy><Status>%s</Status>", ch.ID, html.EscapeString(ch.Name), status)
 		if event != "" {
 			fmt.Fprintf(&b, "<Event>%s</Event>", event)
 		}

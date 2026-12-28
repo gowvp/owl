@@ -89,6 +89,7 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 		var in struct {
 			Device   string
 			Password *string
+			Version  string
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
 		if err := c.ShouldBindJSON(&in); err != nil {
@@ -97,6 +98,7 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 		}
 		next := defaultConfig()
 		next.Device = in.Device
+		next.Version = in.Version // empty preserves the saved version for older clients
 		respond(c, sim.SaveConfig(next, in.Password))
 	})
 	group.POST("/start", func(c *gin.Context) {

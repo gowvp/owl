@@ -19,6 +19,7 @@ func TestSessionPersistence(t *testing.T) {
 	}
 	const id = "34010000001320000001"
 	defaults.Password = "local test"
+	defaults.Version = "2022"
 	if err := s.Save(defaults); err != nil {
 		t.Fatal(err)
 	}
@@ -125,5 +126,39 @@ func TestSessionUploadStartStop(t *testing.T) {
 	st := reopened.Status()
 	if !st.Running || st.Source != "Uploaded.mp4" || st.Channels[0].Name != "Renamed while running" {
 		t.Fatalf("unexpected restart state: %+v", st)
+	}
+}
+
+func TestSessionVersionPersistence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "simulator.toml")
+	// Legacy configuration has no Version key.
+	legacy := []byte("[Config]\nServer = '127.0.0.1:15060'\nPlatform = '34010000002000000001'\nDevice = '34010000001110000001'\n")
+	if err := os.WriteFile(path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenSession(path, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := s.Status().Config
+	if cfg.Version != "2022" {
+		t.Fatalf("legacy default: %q", cfg.Version)
+	}
+	cfg.Version = "2016"
+	if err := s.SaveConfig(cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	reopened, err := OpenSession(path, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reopened.Close)
+	if got := reopened.Status().Config.Version; got != "2016" {
+		t.Fatalf("reopened version: %q", got)
+	}
+	cfg.Version = "2011"
+	if err := reopened.SaveConfig(cfg, nil); err == nil || reopened.Status().Config.Version != "2016" {
+		t.Fatalf("invalid version altered persisted selection")
 	}
 }

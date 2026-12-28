@@ -38,6 +38,9 @@ type Session struct {
 }
 
 func OpenSession(path string, defaults Config) (*Session, error) {
+	if err := defaults.normalizeVersion(); err != nil {
+		return nil, err
+	}
 	s := &Session{path: path, settings: settings{Config: defaults, Channels: []Channel{}}}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -47,6 +50,9 @@ func OpenSession(path string, defaults Config) (*Session, error) {
 		return nil, err
 	}
 	if err := toml.Unmarshal(data, &s.settings); err != nil {
+		return nil, err
+	}
+	if err := s.settings.Config.normalizeVersion(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -98,6 +104,12 @@ func (s *Session) SaveConfig(cfg Config, password *string) error {
 	defer s.mu.Unlock()
 	if s.closed || s.device != nil {
 		return errors.New("请先停止模拟器")
+	}
+	if cfg.Version == "" {
+		cfg.Version = s.settings.Config.Version
+	}
+	if err := cfg.normalizeVersion(); err != nil {
+		return err
 	}
 	cfg.Password = s.settings.Config.Password
 	if password != nil {

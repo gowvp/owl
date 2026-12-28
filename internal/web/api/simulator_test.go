@@ -59,3 +59,44 @@ func TestSimulatorOwnerAndPassword(t *testing.T) {
 		t.Fatal("explicit clear did not remove the password")
 	}
 }
+
+func TestSimulatorVersionConfig(t *testing.T) {
+	cfg := conf.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Server.Username = "owner"
+	uc := Usecase{Conf: &cfg}
+	r := gin.New()
+	uc.registerSimulator(r, func(c *gin.Context) { c.Set("username", c.GetHeader("Authorization")) })
+	t.Cleanup(uc.simulator.Close)
+	for _, tc := range []struct {
+		method, body, version string
+		status                int
+	}{
+		{"GET", "", "2022", 200},
+		{"PUT", `{"Device":"34010000001110000002","Version":"2016"}`, "2016", 200},
+		{"PUT", `{"Device":"34010000001110000002"}`, "2016", 200},
+		{"PUT", `{"Device":"34010000001110000002","Version":"2011"}`, "", 400},
+		{"GET", "", "2016", 200},
+		{"PUT", `{"Device":"34010000001110000002","Version":"2022"}`, "2022", 200},
+	} {
+		path := "/simulator"
+		if tc.method == http.MethodPut {
+			path += "/config"
+		}
+		req := httptest.NewRequest(tc.method, path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "owner")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != tc.status {
+			t.Errorf("%s %s = %d, want %d: %s", tc.method, tc.body, w.Code, tc.status, w.Body)
+			continue
+		}
+		if w.Code == http.StatusOK {
+			var response struct{ Config struct{ Version string } }
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response.Config.Version != tc.version {
+				t.Errorf("%s %s version=%q want %q: %v", tc.method, tc.body, response.Config.Version, tc.version, err)
+			}
+		}
+	}
+}
