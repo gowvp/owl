@@ -56,6 +56,8 @@ paths:
       description: |
         data 内为 username、password、old_password 的 JSON，沿用登录的加密方式。
         必须校验当前密码；配置密码为空时不回退到任何默认密码。
+        2026-12-29 更新
+        - API Token 鉴权禁止修改管理员账号或密码，返回 403。
       requestBody:
         $ref: '#/components/requestBodies/EncryptedCredentials'
       responses:
@@ -71,6 +73,8 @@ paths:
           description: 请求或旧密码有误
         "401":
           description: 未认证
+        "403":
+          description: API Token 无权修改管理员账号密码
         "409":
           description: 请先初始化账号
         "500":

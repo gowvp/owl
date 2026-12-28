@@ -1,23 +1,54 @@
 openapi: 3.1.0
 info:
   title: 令牌管理
-  version: 1.6.0
+  version: 1.6.9
   description: 2026-12-16 更新。成功直接返回实体，失败使用 HTTP 状态码、reason、msg 和可选 trace_id。
+security: [{bearerAuth: []}]
 paths:
   /api_tokens:
     get:
       tags:
       - admin/令牌管理
       summary: 令牌列表
+      description: |
+        2026-12-29 更新
+        - 删除 call_count，不再记录调用次数；last_used_at 在内存更新，每 10 分钟批量持久化。
+        - 新增 expires_at、expired、ip_whitelist。旧令牌 expires_at 为 null，保持永久有效直至作废。
+        - IP 白名单为空允许全部；使用直连对端 IP，不信任转发头。
       responses:
         '200':
           description: 返回 items 和 total，仅返回令牌掩码
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: {type: integer}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: integer}
+                        name: {type: string}
+                        token_masked: {type: string}
+                        created_at: {type: string, format: date-time}
+                        last_used_at: {type: [string, "null"], format: date-time}
+                        expires_at: {type: [string, "null"], format: date-time}
+                        ip_whitelist: {type: array, items: {type: string}}
+                        revoked: {type: boolean}
+                        expired: {type: boolean}
         default:
           description: 失败，返回 reason、msg 和可选 trace_id
     post:
       tags:
       - admin/令牌管理
       summary: 创建令牌
+      description: |
+        2026-12-29 更新
+        - 新令牌必须提供未来的 expires_at。
+        - ip_whitelist 可选，支持合法 IP/CIDR，规范化及去重。
+        - API Token 不可修改管理员账号密码；既有 JWT 不变。
       responses:
         '200':
           description: 直接返回 id、name、token，明文仅返回一次
@@ -29,9 +60,18 @@ paths:
           application/json:
             schema:
               type: object
+              required: [expires_at]
               properties:
                 name:
                   type: string
+                expires_at:
+                  type: string
+                  format: date-time
+                  description: 未来的 RFC3339 到期时间
+                ip_whitelist:
+                  type: array
+                  items: {type: string}
+                  description: 可空，允许全部；例如 127.0.0.1 或 192.0.2.0/24
   /api_tokens/{id}/revoke:
     post:
       tags:
@@ -64,3 +104,7 @@ paths:
         required: true
         schema:
           type: string
+
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer}
