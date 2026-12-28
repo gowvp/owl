@@ -24,7 +24,12 @@ ROOT = Path(__file__).resolve().parent.parent
 TARGETS = {("windows", "amd64"), ("linux", "amd64"), ("linux", "arm64"), ("darwin", "arm64")}
 WEB_REPO = "gowvp/gb28181_web"
 # Releases here must use the exact reviewed Web commit and verified archive digest.
-WEB_RELEASE_PINS = {}
+WEB_RELEASE_PINS = {
+    "v1.6.9": {
+        "commit": "91f14bf9615f906ff921718dda4df8ab1da23a3a",
+        "sha256": "a3ea4b528ce262be1a985de024c1705978520771ffaf401f6fb10b2c31489fe7",
+    },
+}
 REQUIRE_WEB_PIN = {"v1.6.9"}
 MPV_REPO = "jason-yau/mpv-prebuilt"
 MPV_TAG = "20260906162952"
