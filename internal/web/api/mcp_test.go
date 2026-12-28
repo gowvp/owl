@@ -1,0 +1,187 @@
+package api
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"github.com/gowvp/owl/internal/conf"
+	"github.com/ixugo/goddd/pkg/web"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+type mcpTokenTransport struct{ token string }
+
+func (tr mcpTokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r := req.Clone(req.Context())
+	r.Header.Set("Authorization", "Bearer "+tr.token)
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestMCPDiscoveryAndRESTToken(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.SetMaxOpenConns(1)
+	t.Cleanup(func() { conn.Close() })
+	prev := apitokenDB
+	t.Cleanup(func() { apitokenDB = prev })
+	setAPITokenDB(db)
+	cfg := conf.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Server.Username = "mcp-fixture"
+	cfg.Server.Password = "fixture"
+	uc := Usecase{Conf: &cfg, DB: db}
+	auth := UserAPI{conf: &cfg}.requireInitialized(AuthMiddleware(cfg.Server.HTTP.JwtSecret, cfg.Server.HTTP.APISecret, "", cfg.Server.Username))
+	r := gin.New()
+	registerMCP(r, auth)
+	uc.registerSimulator(r, auth)
+	t.Cleanup(uc.simulator.Close)
+	r.POST("/api_tokens", auth, web.WrapH(uc.createAPIToken))
+	r.POST("/api_tokens/:id/revoke", auth, web.WrapH(uc.revokeAPIToken))
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+	request := func(method, path, token, body string) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, srv.URL+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(path, "/mcp") || strings.HasPrefix(path, "/api-docs") {
+			if resp.Header.Get("Cache-Control") != "no-store" {
+				t.Fatal("missing no-store")
+			}
+		}
+		return resp.StatusCode, data
+	}
+	for _, token := range []string{"", "invalid-token"} {
+		for _, path := range []string{"/mcp", "/mcp/info", "/api-docs", "/api-docs/ipc.go.yaml"} {
+			method, body := "GET", ""
+			if path == "/mcp" {
+				method = "POST"
+				body = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+			}
+			code, data := request(method, path, token, body)
+			if code != 401 || strings.Contains(string(data), "get_api_docs") || strings.Contains(string(data), "openapi_index") {
+				t.Fatalf("unauthorized leak: %s %d", path, code)
+			}
+		}
+	}
+	code, data := request("POST", "/api_tokens", cfg.Server.HTTP.APISecret, `{"name":"MCP fixture"}`)
+	var created struct {
+		ID    int64
+		Token string
+	}
+	if code != 200 || json.Unmarshal(data, &created) != nil || !strings.HasPrefix(created.Token, "owl-") {
+		t.Fatal("fixture token creation failed")
+	}
+	token := created.Token
+	for _, method := range []string{"GET", "DELETE"} {
+		if code, _ := request(method, "/mcp", token, ""); code != http.StatusMethodNotAllowed {
+			t.Fatalf("stateless %s status: %d", method, code)
+		}
+	}
+	cross, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cross.Header.Set("Authorization", "Bearer "+token)
+	cross.Header.Set("Origin", "https://example.invalid")
+	cross.Header.Set("Sec-Fetch-Site", "cross-site")
+	cross.Header.Set("Content-Type", "application/json")
+	cross.Header.Set("Accept", "application/json, text/event-stream")
+	crossResp, err := http.DefaultClient.Do(cross)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crossResp.Body.Close()
+	if crossResp.StatusCode != 403 {
+		t.Fatalf("cross-origin MCP allowed: %d", crossResp.StatusCode)
+	}
+	if code, _ := request("POST", "/mcp", token, strings.Repeat(" ", (64<<10)+1)); code != 413 {
+		t.Fatalf("oversize MCP body status: %d", code)
+	}
+	if code, _ := request("GET", "/mcp/info?token="+token, "", ""); code != 400 {
+		t.Fatal("query token accepted")
+	}
+	transport := &mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp", HTTPClient: &http.Client{Transport: mcpTokenTransport{token}}, DisableStandaloneSSE: true, MaxRetries: -1}
+	client := mcp.NewClient(&mcp.Implementation{Name: "owl-test", Version: "1"}, nil)
+	session, err := client.Connect(t.Context(), transport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "get_api_docs" {
+		t.Fatalf("wrong tools: %v %v", tools, err)
+	}
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "get_api_docs"})
+	if err != nil || result.IsError {
+		t.Fatalf("MCP call: %v", err)
+	}
+	encoded, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info mcpAPIInfo
+	if err = json.Unmarshal(encoded, &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.MCPURL != srv.URL+"/mcp" || info.APIBaseURL != srv.URL || info.OpenAPIIndex != srv.URL+"/api-docs" || len(info.Documents) < 14 || strings.Contains(string(encoded), token) || strings.Contains(string(encoded), cfg.Server.HTTP.APISecret) {
+		t.Fatal("wrong MCP discovery or token leak")
+	}
+	for _, doc := range info.Documents {
+		if !strings.HasPrefix(doc.URL, srv.URL+"/api-docs/") {
+			t.Fatal("bad docs host")
+		}
+		code, raw := request("GET", strings.TrimPrefix(doc.URL, srv.URL), token, "")
+		if code != 200 || !strings.HasPrefix(string(raw), "openapi:") {
+			t.Fatalf("missing docs %s %d", doc.Name, code)
+		}
+	}
+	code, data = request("GET", "/simulator", token, "")
+	if code != 200 || !strings.Contains(string(data), "Config") || strings.Contains(string(data), token) {
+		t.Fatal("actual REST use with same token failed")
+	}
+	code, _ = request("GET", "/api-docs/not-found.yaml", token, "")
+	if code != 404 {
+		t.Fatal("nonexistent docs unexpectedly accessible")
+	}
+	code, _ = request("POST", "/api_tokens/"+strconv.FormatInt(created.ID, 10)+"/revoke", cfg.Server.HTTP.APISecret, "")
+	if code != 200 {
+		t.Fatal("token revoke failed")
+	}
+	if code, _ = request("GET", "/mcp/info", token, ""); code != 401 {
+		t.Fatal("revoked token continued to access MCP")
+	}
+	if code, _ = request("GET", "/api-docs/ipc.go.yaml", token, ""); code != 401 {
+		t.Fatal("revoked token continued to access docs")
+	}
+}
