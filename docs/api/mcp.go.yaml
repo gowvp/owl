@@ -1,0 +1,97 @@
+openapi: "3.1.0"
+info:
+  title: MCP 与接口文档发现
+  version: 1.6.9
+security: [{bearerAuth: []}]
+paths:
+  /mcp:
+    post:
+      summary: Streamable HTTP MCP
+      description: 标准 MCP JSON-RPC initialize、tools/list 和 tools/call；仅提供 get_api_docs 发现工具，业务操作仍直接使用 REST。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [jsonrpc, method]
+              properties:
+                jsonrpc: {type: string, const: "2.0"}
+                method: {type: string}
+                id: {}
+                params: {type: object}
+      responses:
+        "200":
+          description: JSON-RPC 响应
+          content:
+            application/json:
+              schema: {type: object}
+        "202": {description: 已接受通知}
+        "401": {description: 未授权}
+        "413": {description: 请求超过 64 KiB}
+    get:
+      summary: 无状态 MCP 不提供独立 SSE 流
+      responses:
+        "405": {description: 使用 POST}
+        "401": {description: 未授权}
+    delete:
+      summary: 无状态 MCP 无需删除会话
+      responses:
+        "405": {description: 使用 POST}
+        "401": {description: 未授权}
+  /mcp/info:
+    get:
+      summary: 当前服务器 MCP 和文档地址
+      responses:
+        "200":
+          description: API 地址
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Discovery"}
+        "401": {description: 未授权}
+  /api-docs:
+    get:
+      summary: OpenAPI 文档目录
+      responses:
+        "200":
+          description: 实际内嵌的 OpenAPI 3.1 文档地址
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Discovery"}
+        "401": {description: 未授权}
+  /api-docs/{name}:
+    get:
+      summary: 读取 OpenAPI YAML
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: 内嵌 OpenAPI 文档
+          content:
+            application/yaml:
+              schema: {type: string}
+        "401": {description: 未授权}
+        "404": {description: 文档不存在}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer}
+  schemas:
+    Discovery:
+      type: object
+      required: [mcp_url, api_base_url, openapi_index, documents, authorization]
+      properties:
+        mcp_url: {type: string, format: uri}
+        api_base_url: {type: string, format: uri}
+        openapi_index: {type: string, format: uri}
+        authorization: {type: string, example: "Bearer <OWL_API_TOKEN>"}
+        documents:
+          type: array
+          items:
+            type: object
+            required: [name, url]
+            properties:
+              name: {type: string}
+              url: {type: string, format: uri}
