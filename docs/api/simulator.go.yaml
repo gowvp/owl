@@ -42,6 +42,10 @@ paths:
                 Password:
                   type: string
                   description: 省略保留原值；空字符串清除
+                Transport:
+                  type: string
+                  enum: ["UDP", "TCP"]
+                  description: SIP 注册及信令传输，省略保留原值；旧配置默认 UDP。与 RTP 媒体传输独立。
                 Version:
                   type: string
                   enum: ["2022", "2016", "2011"]
@@ -63,6 +67,22 @@ paths:
                   type: string
                   enum: ["2022", "2016", "2011"]
                   description: 2022 对应 X-GB-Ver 3.0，2016 对应 2.0，2011 对应 1.0。
+      responses: *state
+  /simulator/transport:
+    put:
+      summary: 保存 SIP 注册传输协议
+      description: 仅停止后修改，立即持久化；下次注册使用所选 UDP 或 TCP 信令，RTP 媒体传输独立。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [Transport]
+              properties:
+                Transport:
+                  type: string
+                  enum: ["UDP", "TCP"]
       responses: *state
   /simulator/start:
     post:
@@ -133,6 +153,7 @@ components:
             Device: {type: string}
             Password: {type: string, description: 固定为空，不回传密码}
             SubscriptionSeconds: {type: integer}
+            Transport: {type: string, enum: ["UDP", "TCP"], default: "UDP", description: SIP 注册及信令传输}
             Version: {type: string, enum: ["2022", "2016", "2011"], default: "2022", description: 当前国标协议声明版本}
         Channels:
           type: array
