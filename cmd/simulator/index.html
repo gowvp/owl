@@ -24,6 +24,17 @@ code{display:block;font-size:12px;color:#758297}
 #empty{text-align:center;padding:42px 0}
 dialog{width:380px}dialog::backdrop{background:#0a183b55}
 p{color:#758297;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13px;overflow-wrap:anywhere}
+/* Keep the two transport options visible; native radio inputs retain keyboard and disabled behavior. */
+.transport{border:0;padding:0;margin:14px 0;color:#657489;font-size:13px}
+.transport legend{padding:0;margin-bottom:5px}.transport-buttons{display:inline-flex}
+.transport-buttons label{position:relative;margin:0;color:#222;cursor:pointer}
+.transport-buttons input{position:absolute;width:1px;height:1px;opacity:0;margin:0;padding:0}
+.transport-buttons span{display:block;padding:8px 18px;border:1px solid #d4d4d4;background:#fff}
+.transport-buttons label:first-child span{border-radius:8px 0 0 8px}
+.transport-buttons label:last-child span{border-radius:0 8px 8px 0;border-left:0}
+.transport-buttons input:checked+span{background:#222;color:#fff;border-color:#222}
+.transport-buttons input:focus-visible+span{outline:2px solid #737373;outline-offset:2px}
+.transport-buttons input:disabled+span{opacity:.48;cursor:default}
 </style>
 <header><div><strong>Owl · 设备模拟器</strong><small id="version"></small></div>
 <div class="row"><span id="reg" class="tag">未注册</span><span id="sub" class="tag">未订阅</span><span id="live" class="tag">0 路推流</span></div></header>
@@ -33,7 +44,10 @@ p{color:#758297;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13
 <label>平台地址和端口<input name="Server" value="127.0.0.1:15060" required></label>
 <label>平台国标编号<input name="Platform" pattern="[0-9]{20}" value="34010000002000000001" required></label>
 <label>模拟设备编号<input name="Device" pattern="[0-9]{20}" value="34010000001110000001" required></label>
-<label>SIP 注册传输<select name="Transport"><option value="UDP">UDP</option><option value="TCP">TCP</option></select></label>
+<fieldset class="transport"><legend>SIP 注册传输</legend><div class="transport-buttons">
+<label><input type="radio" name="Transport" value="UDP" checked><span>UDP</span></label>
+<label><input type="radio" name="Transport" value="TCP"><span>TCP</span></label>
+</div></fieldset>
 <label>国标协议版本<select name="Version"><option value="2022" selected>GB/T 28181-2022</option><option value="2016">GB/T 28181-2016</option><option value="2011">GB/T 28181-2011</option></select></label>
 <label>注册密码<input name="Password" type="password" autocomplete="off" placeholder="平台未设置密码时留空"></label>
 <button type="button" id="save-config">保存配置</button><button class="primary" id="control">注册设备</button></form>
@@ -69,7 +83,7 @@ async function call(path,data={}){
 function tag(id,on,text){$(id).className='tag'+(on?' on':'');$(id).textContent=text}
 function render(s){
  if(!current.Config){
-  for(const input of form.querySelectorAll('input'))input.value=s.Config?.[input.name]||''
+  for(const input of form.querySelectorAll('input:not([type=radio])'))input.value=s.Config?.[input.name]||''
  }
  form.elements.Version.value=s.Config?.Version||'2022'
  form.elements.Transport.value=s.Config?.Transport||'UDP'
@@ -123,15 +137,18 @@ edit.onsubmit=async e=>{e.preventDefault();const data={Event:edit.dataset.action
 form.onsubmit=async e=>{e.preventDefault();$('control').disabled=true;await call(current.Running?'stop':'start',Object.fromEntries(new FormData(form)));$('control').disabled=false}
 $('save-config').onclick=()=>{if(form.reportValidity())call('save',Object.fromEntries(new FormData(form)))}
 let picking=false,changingVersion=false
-for(const field of ['Version','Transport'])form.elements[field].onchange=async()=>{
+const choiceInputs=()=>[form.elements.Version,...form.querySelectorAll('input[name=Transport]')]
+async function changeChoice(field){
  changingVersion=true
  const input=form.elements[field]
- input.disabled=true
+ for(const control of choiceInputs())control.disabled=true
  const ok=await call(field.toLowerCase(),{[field]:input.value})
  if(!ok)input.value=current.Config?.[field]||(field==='Version'?'2022':'UDP')
  changingVersion=false
- for(const control of [form.elements.Version,form.elements.Transport])control.disabled=Boolean(current.Running)
+ for(const control of choiceInputs())control.disabled=Boolean(current.Running)
 }
+form.elements.Version.onchange=()=>changeChoice('Version')
+for(const input of form.querySelectorAll('input[name=Transport]'))input.onchange=()=>changeChoice('Transport')
 $('source').onclick=async()=>{
  picking=true
  $('source').disabled=true
