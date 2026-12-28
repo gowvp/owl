@@ -27,6 +27,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Repair the published tag's assets, using its identical libmpv
+          # source and cache key rather than rebuilding an unrelated revision.
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag == 'v1.6.9' && '63a0d9bac623c64feb9cd2193583d1afc2a84925' || github.sha }}
       - uses: actions/cache@v4
         id: cache
         with:
@@ -90,6 +93,25 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           test "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')" = false
+      - name: Verify v1.6.9 repair changes only packaging tests and workflow
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag == 'v1.6.9'
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_commit=63a0d9bac623c64feb9cd2193583d1afc2a84925
+          git fetch --no-tags origin refs/tags/v1.6.9
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$release_commit"
+          # A shallow checkout of the repair branch is sufficient for comparing
+          # trees. Any production source change disqualifies this repair lane.
+          changes=$(git diff --name-only --no-renames "$release_commit" HEAD)
+          while IFS= read -r path; do
+            case "$path" in
+              desktop/test_build.py|.github/workflows/desktop-target.yml) ;;
+              *) echo "Unexpected repair change: $path" >&2; exit 1 ;;
+            esac
+          done <<< "$changes"
+          git diff --exit-code
+          git diff --cached --exit-code
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -119,14 +141,28 @@ jobs:
       - uses: ./.github/actions/ffmpeg
         with:
           profile: snapshot
-      - name: Build and package
+      - name: Test packaging
         env:
           OWL_MPV_DIR: player-sdk
           OWL_MPV_SHA256: ${{ needs.player.outputs.digest }}
         run: |
           python -m pip install Pillow lief==0.17.6
           python -m unittest discover -s desktop -p test_build.py
-          python desktop/build.py --smoke-test --goos ${{ inputs.goos }} --goarch ${{ inputs.goarch }}
+      - name: Restore exact v1.6.9 source before packaging
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag == 'v1.6.9'
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_commit=63a0d9bac623c64feb9cd2193583d1afc2a84925
+          git checkout --detach "$release_commit"
+          test "$(git rev-parse HEAD)" = "$release_commit"
+          git diff --exit-code
+          git diff --cached --exit-code
+      - name: Build and package
+        env:
+          OWL_MPV_DIR: player-sdk
+          OWL_MPV_SHA256: ${{ needs.player.outputs.digest }}
+        run: python desktop/build.py --smoke-test --goos ${{ inputs.goos }} --goarch ${{ inputs.goarch }}
       - name: Upload build
         uses: actions/upload-artifact@v4
         with:
