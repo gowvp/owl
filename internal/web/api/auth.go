@@ -2,11 +2,13 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/subtle"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -19,6 +21,10 @@ import (
 // AuthMiddleware 鉴权中间件
 // 为什么: 优先通过常数时间比对静态 APISecret（替代 JWT 永久有效）；未命中时尝试 JWT 验签；皆未通过且配置了第三方 authURL 时转发鉴权
 func AuthMiddleware(jwtSecret string, apiSecret string, authURL string, defaultAdmin string, handler ...web.HandlerOption) gin.HandlerFunc {
+	return AuthMiddlewareWithAPIToken(jwtSecret, apiSecret, authURL, defaultAdmin, nil, handler...)
+}
+
+func AuthMiddlewareWithAPIToken(jwtSecret, apiSecret, authURL, defaultAdmin string, validate func(context.Context, string, netip.Addr) bool, handler ...web.HandlerOption) gin.HandlerFunc {
 	client := http.Client{Timeout: 10 * time.Second}
 	return func(c *gin.Context) {
 		for _, h := range handler {
@@ -77,9 +83,19 @@ func AuthMiddleware(jwtSecret string, apiSecret string, authURL string, defaultA
 		// JWT 解析失败，继续尝试 authURL
 
 		// 3. 平台 API 令牌（独立于登录 JWT，供脚本/集成调用方；累计调用量与最后使用）
-		if lookupAPIToken(tokenStr) {
+		if strings.HasPrefix(tokenStr, "owl-") {
+			// Use the actual connected peer, never untrusted forwarding headers.
+			ip, _ := netip.ParseAddr(c.RemoteIP())
+			if validate == nil || !validate(c.Request.Context(), tokenStr, ip) {
+				web.AbortWithStatusJSON(c, reason.ErrUnauthorized.WithMsg("身份验证失败"))
+				return
+			}
 			c.Set(web.KeyTokenString, auth)
-			c.Set("username", defaultAdmin)
+			admin := defaultAdmin
+			if configured, ok := c.Get("configured_username"); ok {
+				admin, _ = configured.(string)
+			}
+			c.Set("username", admin)
 			c.Set("role", "admin")
 			c.Set("is_admin", true)
 			c.Set("auth_type", "api_token")

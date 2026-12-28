@@ -50,7 +50,7 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 		),
 		web.LoggerWithBody(
 			web.DefaultBodyLimit,
-			web.IgnorePrefix(pushPath, "/mcp", "/install/mcp", "/api-docs", "/simulator", "/webhook/on_publish", "/webhook/on_play", "/webhook/on_stream_changed"), // 回调体可能含预览内部密钥
+			web.IgnorePrefix(pushPath, "/api_tokens", "/mcp", "/install/mcp", "/api-docs", "/simulator", "/webhook/on_publish", "/webhook/on_play", "/webhook/on_stream_changed"), // 回调体可能含预览内部密钥
 			web.IgnoreBool(uc.Conf.Debug),
 			web.IgnoreMethod(http.MethodOptions),
 			web.IgnorePrefix("/events/image"),
@@ -129,8 +129,7 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 		ctx.Redirect(http.StatusPermanentRedirect, staticPrefix+"/")
 	})
 
-	auth := uc.UserAPI.requireInitialized(AuthMiddleware(uc.Conf.Server.HTTP.JwtSecret, uc.Conf.Server.HTTP.APISecret, uc.Conf.Server.HTTP.AuthURL, uc.Conf.Server.Username))
-	setAPITokenDB(uc.DB)
+	auth := uc.UserAPI.requireInitialized(AuthMiddlewareWithAPIToken(uc.Conf.Server.HTTP.JwtSecret, uc.Conf.Server.HTTP.APISecret, uc.Conf.Server.HTTP.AuthURL, uc.Conf.Server.Username, uc.APITokenCore.Validate))
 	registerMCP(r, auth)
 	atGroup := r.Group("/api_tokens", auth)
 	atGroup.GET("", web.WrapH(uc.listAPITokens))

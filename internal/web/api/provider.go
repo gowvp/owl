@@ -12,6 +12,7 @@ import (
 	"github.com/gowvp/owl/internal/adapter/rtmpadapter"
 	"github.com/gowvp/owl/internal/adapter/rtspadapter"
 	"github.com/gowvp/owl/internal/conf"
+	"github.com/gowvp/owl/internal/core/apitoken"
 	"github.com/gowvp/owl/internal/core/event"
 	"github.com/gowvp/owl/internal/core/ipc"
 	"github.com/gowvp/owl/internal/core/ipc/stores/ipccache"
@@ -47,9 +48,9 @@ var (
 		NewIPCCoreWithProtocols,
 		NewIPCAPI,
 		NewConfigAPI,
-		NewUserAPI,
+		NewUserAPI, NewAPITokenCore,
 		NewAIWebhookAPIWithDeps,
-		NewNotifier, NewEventCoreWithNotifier, NewEventAPI,
+		NewNotifier, wire.Bind(new(event.Dispatcher), new(*push.Notifier)), NewEventCoreWithNotifier, NewEventAPI,
 		NewGBAlarmCore, NewGBAlarmAPI,
 		// Recording: Store -> SMSProvider(adapter) -> IPCProvider(adapter) -> PlayProvider(adapter) -> Core -> API
 		NewRecordingStore, NewSMSProviderAdapter, NewIPCProviderAdapter, NewPlayProviderAdapter,
@@ -59,16 +60,17 @@ var (
 )
 
 type Usecase struct {
-	simulator  *gbsim.Session  `wire:"-"`
-	preview    *previewManager `wire:"-"` // 由 HTTP handler 创建和关闭，不参与 Wire 注入
-	Conf       *conf.Bootstrap
-	DB         *gorm.DB
-	Version    versionapi.API
-	SMSAPI     SmsAPI
-	WebHookAPI WebHookAPI
-	UniqueID   uniqueid.Core
-	GB28181API IPCAPI
-	ConfigAPI  ConfigAPI
+	simulator    *gbsim.Session  `wire:"-"`
+	preview      *previewManager `wire:"-"` // 由 HTTP handler 创建和关闭，不参与 Wire 注入
+	Conf         *conf.Bootstrap
+	DB           *gorm.DB
+	APITokenCore apitoken.Core
+	Version      versionapi.API
+	SMSAPI       SmsAPI
+	WebHookAPI   WebHookAPI
+	UniqueID     uniqueid.Core
+	GB28181API   IPCAPI
+	ConfigAPI    ConfigAPI
 
 	SipServer    *gbs.Server
 	UserAPI      UserAPI
@@ -91,6 +93,8 @@ func NewHTTPHandler(uc *Usecase) http.Handler {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	g := gin.New()
+	// No trusted reverse proxies are configured: forwarded headers are not client identity.
+	_ = g.SetTrustedProxies(nil)
 	g.NoRoute(func(c *gin.Context) {
 		c.JSON(404, "来到了无人的荒漠")
 	})

@@ -104,7 +104,13 @@ func RegisterUser(r gin.IRouter, api UserAPI, mid ...gin.HandlerFunc) {
 	r.GET("/login/key", web.RateLimiter(rate.Every(10*time.Second), 20), web.WrapH(api.getPublicKey))
 
 	group := r.Group("/users", mid...)
-	group.PUT("", web.WrapHs(api.updateCredentials, mid...)...)
+	group.PUT("", func(c *gin.Context) {
+		if c.GetString("auth_type") == "api_token" {
+			web.AbortWithStatusJSON(c, reason.ErrPermissionDenied.WithHTTPStatus(http.StatusForbidden).WithMsg("API Token 不允许修改管理员账号或密码"))
+			return
+		}
+		c.Next()
+	}, web.WrapH(api.updateCredentials))
 }
 
 // 登录请求结构体
@@ -169,7 +175,10 @@ type updateCredentialsInput struct {
 }
 
 // 修改凭据接口，需旧密码校验通过才允许修改
-func (api UserAPI) updateCredentials(_ *gin.Context, in *updateCredentialsInput) (gin.H, error) {
+func (api UserAPI) updateCredentials(c *gin.Context, in *updateCredentialsInput) (gin.H, error) {
+	if c != nil && c.GetString("auth_type") == "api_token" {
+		return nil, reason.ErrPermissionDenied.WithHTTPStatus(http.StatusForbidden).WithMsg("API Token 不允许修改管理员账号或密码")
+	}
 	body, err := api.secret.Decrypt(in.Data)
 	if err != nil {
 		return nil, reason.ErrServer.WithMsg(err.Error())

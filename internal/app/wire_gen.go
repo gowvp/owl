@@ -7,9 +7,6 @@
 package app
 
 import (
-	"log/slog"
-	"net/http"
-
 	"github.com/gowvp/owl/internal/conf"
 	"github.com/gowvp/owl/internal/core/metadata/metadataapi"
 	"github.com/gowvp/owl/internal/core/sms"
@@ -17,6 +14,8 @@ import (
 	"github.com/gowvp/owl/internal/web/api"
 	"github.com/gowvp/owl/pkg/gbs"
 	"github.com/ixugo/goddd/domain/version/versionapi"
+	"log/slog"
+	"net/http"
 )
 
 // Injectors from wire.go:
@@ -26,17 +25,22 @@ func wireApp(bc *conf.Bootstrap, log *slog.Logger, host sms.EngineHost) (http.Ha
 	if err != nil {
 		return nil, nil, err
 	}
-	core := versionapi.NewVersionCore(db)
-	versionapiAPI := versionapi.New(core)
-	smsCore, closeMedia, err := api.NewSMSCore(db, bc, host)
+	core, cleanup, err := api.NewAPITokenCore(db, host)
 	if err != nil {
+		return nil, nil, err
+	}
+	versionCore := versionapi.NewVersionCore(db)
+	versionapiAPI := versionapi.New(versionCore)
+	smsCore, cleanup2, err := api.NewSMSCore(db, bc, host)
+	if err != nil {
+		cleanup()
 		return nil, nil, err
 	}
 	smsAPI := api.NewSmsAPI(smsCore)
 	storer := api.NewIPCStore(db)
 	uniqueidCore := api.NewUniqueID(db)
 	adapter := api.NewGBAdapter(storer, uniqueidCore)
-	server, cleanup := gbs.NewServer(bc, adapter, smsCore)
+	server, cleanup3 := gbs.NewServer(bc, adapter, smsCore)
 	ipcBundle := api.NewIPCCoreWithProtocols(storer, uniqueidCore, adapter, smsCore, server, bc)
 	recordingStorer := api.NewRecordingStore(db)
 	smsProvider := api.NewSMSProviderAdapter(smsCore)
@@ -52,13 +56,14 @@ func wireApp(bc *conf.Bootstrap, log *slog.Logger, host sms.EngineHost) (http.Ha
 	aiWebhookAPI := api.NewAIWebhookAPIWithDeps(bc, eventCore, ipcBundle)
 	eventAPI := api.NewEventAPI(eventCore, bc)
 	gbalarmCore := api.NewGBAlarmCore(db, bc)
-	gbalarmAPI := api.NewGBAlarmAPI(gbalarmCore, bc)
+	gbAlarmAPI := api.NewGBAlarmAPI(gbalarmCore, bc)
 	recordingAPI := api.NewRecordingAPI(recordingCore, bc)
 	metadataCore := metadataapi.NewMetadataCore(db)
 	metadataAPI := metadataapi.NewMetadataAPI(metadataCore)
 	usecase := &api.Usecase{
 		Conf:         bc,
 		DB:           db,
+		APITokenCore: core,
 		Version:      versionapiAPI,
 		SMSAPI:       smsAPI,
 		WebHookAPI:   webHookAPI,
@@ -69,13 +74,14 @@ func wireApp(bc *conf.Bootstrap, log *slog.Logger, host sms.EngineHost) (http.Ha
 		UserAPI:      userAPI,
 		AIWebhookAPI: aiWebhookAPI,
 		EventAPI:     eventAPI,
-		GBAlarmAPI:   gbalarmAPI,
+		GBAlarmAPI:   gbAlarmAPI,
 		RecordingAPI: recordingAPI,
 		MetadataAPI:  metadataAPI,
 	}
 	handler := api.NewHTTPHandler(usecase)
 	return handler, func() {
+		cleanup3()
+		cleanup2()
 		cleanup()
-		closeMedia()
 	}, nil
 }

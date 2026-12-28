@@ -3,6 +3,9 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/gowvp/owl/internal/core/apitoken"
+	"github.com/gowvp/owl/internal/core/apitoken/stores/apitokencache"
+	"github.com/gowvp/owl/internal/core/apitoken/stores/apitokendb"
 	"image"
 	"image/jpeg"
 	"net/http"
@@ -11,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -47,17 +51,21 @@ func TestTokenResponses(t *testing.T) {
 	}
 	sqlDB, _ := db.DB()
 	defer sqlDB.Close()
-	if err := db.AutoMigrate(&APIToken{}); err != nil {
+	repo, err := apitokendb.NewDB(db)
+	if err != nil {
 		t.Fatal(err)
 	}
-	uc := &Usecase{DB: db}
+	uc := &Usecase{DB: db, APITokenCore: apitoken.NewCore(apitokencache.NewCache(repo))}
 	r := gin.New()
 	r.GET("/api_tokens", web.WrapH(uc.listAPITokens))
 	r.POST("/api_tokens", web.WrapH(uc.createAPIToken))
 	r.POST("/api_tokens/:id/revoke", web.WrapH(uc.revokeAPIToken))
 	r.DELETE("/api_tokens/:id", web.WrapH(uc.deleteAPIToken))
 	contractRequest(t, r, "POST", "/api_tokens", "{", 400)
-	item := contractRequest(t, r, "POST", "/api_tokens", `{"name":"demo"}`, 200)
+	contractRequest(t, r, "POST", "/api_tokens", `{"name":"demo"}`, 400)
+	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	contractRequest(t, r, "POST", "/api_tokens", `{"name":"demo","expires_at":"`+expires+`","ip_whitelist":["bogus"]}`, 400)
+	item := contractRequest(t, r, "POST", "/api_tokens", `{"name":"demo","expires_at":"`+expires+`","ip_whitelist":[]}`, 200)
 	if item["name"] != "demo" || item["token"] == nil {
 		t.Fatal("missing fields")
 	}

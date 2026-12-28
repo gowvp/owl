@@ -2,12 +2,16 @@ package api
 
 import (
 	"encoding/json"
+	"github.com/gowvp/owl/internal/core/apitoken"
+	"github.com/gowvp/owl/internal/core/apitoken/stores/apitokencache"
+	"github.com/gowvp/owl/internal/core/apitoken/stores/apitokendb"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -37,17 +41,21 @@ func TestMCPDiscoveryAndRESTToken(t *testing.T) {
 	}
 	conn.SetMaxOpenConns(1)
 	t.Cleanup(func() { conn.Close() })
-	prev := apitokenDB
-	t.Cleanup(func() { apitokenDB = prev })
-	setAPITokenDB(db)
+	repo, err := apitokendb.NewDB(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := apitokencache.NewCache(repo)
+	core := apitoken.NewCore(cache)
 	cfg := conf.DefaultConfig()
 	cfg.ConfigDir = t.TempDir()
 	cfg.Server.Username = "mcp-fixture"
 	cfg.Server.Password = "fixture"
-	uc := Usecase{Conf: &cfg, DB: db}
-	auth := UserAPI{conf: &cfg}.requireInitialized(AuthMiddleware(cfg.Server.HTTP.JwtSecret, cfg.Server.HTTP.APISecret, "", cfg.Server.Username))
+	uc := Usecase{Conf: &cfg, DB: db, APITokenCore: core}
+	auth := NewUserAPI(&cfg).requireInitialized(AuthMiddlewareWithAPIToken(cfg.Server.HTTP.JwtSecret, cfg.Server.HTTP.APISecret, "", cfg.Server.Username, core.Validate))
 	r := gin.New()
 	registerMCP(r, auth)
+	RegisterUser(r, NewUserAPI(&cfg), auth)
 	uc.registerSimulator(r, auth)
 	t.Cleanup(uc.simulator.Close)
 	r.POST("/api_tokens", auth, web.WrapH(uc.createAPIToken))
@@ -114,7 +122,8 @@ func TestMCPDiscoveryAndRESTToken(t *testing.T) {
 			}
 		}
 	}
-	code, data := request("POST", "/api_tokens", cfg.Server.HTTP.APISecret, `{"name":"MCP fixture"}`)
+	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	code, data := request("POST", "/api_tokens", cfg.Server.HTTP.APISecret, `{"name":"MCP fixture","expires_at":"`+expires+`","ip_whitelist":["127.0.0.1"]}`)
 	var created struct {
 		ID    int64
 		Token string
@@ -123,6 +132,32 @@ func TestMCPDiscoveryAndRESTToken(t *testing.T) {
 		t.Fatal("fixture token creation failed")
 	}
 	token := created.Token
+	if code, _ := request("PUT", "/users", token, `{"data":"cannot-change"}`); code != 403 {
+		t.Fatalf("API token credential mutation not forbidden: %d", code)
+	}
+	username, password := cfg.Credentials()
+	if username != "mcp-fixture" || password != "fixture" {
+		t.Fatal("credentials changed")
+	}
+	restricted, err := core.Create(t.Context(), &apitoken.CreateInput{Name: "restricted", ExpiresAt: time.Now().Add(time.Hour), IPWhitelist: []string{"192.0.2.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedIP, err := http.NewRequestWithContext(t.Context(), "GET", srv.URL+"/mcp/info", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedIP.Header.Set("Authorization", "Bearer "+restricted.Token)
+	forgedIP.Header.Set("X-Forwarded-For", "192.0.2.1")
+	forgedIP.Header.Set("X-Real-IP", "192.0.2.1")
+	forgedIPResp, err := http.DefaultClient.Do(forgedIP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedIPResp.Body.Close()
+	if forgedIPResp.StatusCode != 401 {
+		t.Fatal("forged forwarded IP allowed")
+	}
 	for _, method := range []string{"GET", "DELETE"} {
 		if code, _ := request(method, "/mcp", token, ""); code != http.StatusMethodNotAllowed {
 			t.Fatalf("stateless %s status: %d", method, code)
