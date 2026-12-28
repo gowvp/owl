@@ -25,6 +25,9 @@ paths:
   /simulator/config:
     put:
       summary: 保存设备配置
+      description: |
+        2026-12-28：新增可选 Version（2016/2022），仅影响 SIP X-GB-Ver 声明，不改变模拟能力。
+        省略时保留已选版本，旧配置默认 2022。
       requestBody:
         required: true
         content:
@@ -39,6 +42,10 @@ paths:
                 Password:
                   type: string
                   description: 省略保留原值；空字符串清除
+                Version:
+                  type: string
+                  enum: ["2016", "2022"]
+                  description: 国标协议声明版本，2016 对应 X-GB-Ver 2.0，2022 对应 3.0；省略保留原值。
       responses: *state
   /simulator/start:
     post:
@@ -109,6 +116,7 @@ components:
             Device: {type: string}
             Password: {type: string, description: 固定为空，不回传密码}
             SubscriptionSeconds: {type: integer}
+            Version: {type: string, enum: ["2016", "2022"], default: "2022", description: 当前国标协议声明版本}
         Channels:
           type: array
           items:
