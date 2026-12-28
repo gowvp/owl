@@ -59,7 +59,11 @@ class PlayerBundleTests(unittest.TestCase):
                         zip_file.writestr(name, data)
                 return {"asset": "www.zip"}
 
-            with patch.object(build, "release_asset", side_effect=release_asset):
+            # Verify the legacy fallback independently of the real checkout's
+            # release tag and the surrounding CI release environment.
+            with (patch.dict(os.environ, {"OWL_BUILD_VERSION": "v1.6.8"}),
+                  patch.object(build, "release_asset", side_effect=release_asset),
+                  patch.object(build, "pinned_web_asset", side_effect=AssertionError("legacy fallback must not use a pin"))):
                 source = build.download_web_frontend(SimpleNamespace(web_tag=None), root, assets)
             self.assertEqual(source, {"asset": "www.zip"})
             for name, data in files.items():
@@ -109,6 +113,21 @@ class PlayerBundleTests(unittest.TestCase):
                                 self.assertEqual(source["commit"], sha)
                                 self.assertEqual(source["digest"], "sha256:" + digest)
                                 self.assertEqual((root / "www.zip").read_bytes(), archive_bytes)
+
+            # Production packaging takes the exact version path without using
+            # the moving latest artifact, and preserves the downloaded bytes.
+            assets = root / "assets"
+            assets.mkdir()
+            with (patch.dict(os.environ, {"OWL_BUILD_VERSION": tag, "OWL_WEB_TAG": tag}),
+                  patch.object(build, "WEB_RELEASE_PINS", {tag: pin}),
+                  patch.object(build, "get_json", side_effect=[{"sha": sha}, release]),
+                  patch.object(build, "run", side_effect=lambda *args: Path(args[-1]).write_bytes(archive_bytes)),
+                  patch.object(build, "release_asset", side_effect=AssertionError("pinned release must not use latest"))):
+                source = build.download_web_frontend(SimpleNamespace(web_tag=tag), root, assets)
+            self.assertEqual(source, {"repo": build.WEB_REPO, "tag": tag, "asset": "www.zip",
+                                      "digest": "sha256:" + digest, "commit": sha})
+            self.assertEqual((assets / "www/index.html").read_text(), "reviewed")
+            self.assertEqual((assets / "www/favicon.ico").read_text(), "icon")
 
     def test_thin_macos_arm64(self):
         arm = struct.pack("<II", 0xfeedfacf, 0x100000c) + bytes(24)
