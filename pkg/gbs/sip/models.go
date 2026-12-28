@@ -86,7 +86,7 @@ var (
 </Query>
 `
 	// RecordInfoXML 获取录像文件列表xml样式
-	// Type 取值：time=定时录像 event=事件录像
+	// Type 取值见 GB/T 28181-2022 A.2.4.5：all/time/alarm/manual（event 为历史别名，由上层归一化为 alarm）
 	RecordInfoXML = `<?xml version="1.0" encoding="GB2312"?>
 <Query>
 <CmdType>RecordInfo</CmdType>
@@ -130,7 +130,7 @@ func GetCatalogXML(id string) []byte {
 
 // GetRecordInfoXML 获取录像文件列表指令
 // id 为录像归属的国标编码：NVR 子通道传通道编码，直连设备传设备编码
-// recType 取值 time/event，空值默认 time
+// recType 取值 all/time/alarm/manual（GB/T 28181-2022 A.2.4.5），空值默认 time
 func GetRecordInfoXML(id string, sceqNo int, start, end int64, recType string) []byte {
 	if recType == "" {
 		recType = "time"

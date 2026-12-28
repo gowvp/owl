@@ -225,9 +225,11 @@ func (s *Server) QueryCatalog(deviceID string) error {
 	return s.gb.QueryCatalog(deviceID)
 }
 
-// QueryRecordInfo 查询设备录像目录（GB28181 RecordInfo）
-func (s *Server) QueryRecordInfo(deviceID, targetID string, start, end int64, recType string) (*Records, error) {
-	return s.gb.QueryRecordInfo(deviceID, targetID, start, end, recType)
+// QueryRecordInfo 查询设备录像目录（GB28181 RecordInfo）。
+// ctx 为请求上下文：取消/超时立即收口（排队也消耗同一份总预算）；
+// channelUID 为发起查询的平台通道 UID，用于进度归属校验。
+func (s *Server) QueryRecordInfo(ctx context.Context, channelUID, deviceID, targetID string, start, end int64, recType, queryID string) (*Records, error) {
+	return s.gb.QueryRecordInfo(ctx, channelUID, deviceID, targetID, start, end, recType, queryID)
 }
 
 // Download 发起设备录像下载（GB28181）
