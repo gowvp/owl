@@ -73,6 +73,8 @@ func (h *interfaceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/save":
 		err = h.sim.Save(in.Config)
+	case "/transport":
+		err = h.sim.SetTransport(in.Transport)
 	case "/version":
 		err = h.sim.SetVersion(in.Version)
 	case "/start":

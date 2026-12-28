@@ -41,6 +41,9 @@ func OpenSession(path string, defaults Config) (*Session, error) {
 	if err := defaults.normalizeVersion(); err != nil {
 		return nil, err
 	}
+	if err := defaults.normalizeTransport(); err != nil {
+		return nil, err
+	}
 	s := &Session{path: path, settings: settings{Config: defaults, Channels: []Channel{}}}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -53,6 +56,9 @@ func OpenSession(path string, defaults Config) (*Session, error) {
 		return nil, err
 	}
 	if err := s.settings.Config.normalizeVersion(); err != nil {
+		return nil, err
+	}
+	if err := s.settings.Config.normalizeTransport(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -111,6 +117,12 @@ func (s *Session) SaveConfig(cfg Config, password *string) error {
 	if err := cfg.normalizeVersion(); err != nil {
 		return err
 	}
+	if cfg.Transport == "" {
+		cfg.Transport = s.settings.Config.Transport
+	}
+	if err := cfg.normalizeTransport(); err != nil {
+		return err
+	}
 	cfg.Password = s.settings.Config.Password
 	if password != nil {
 		cfg.Password = *password
@@ -144,6 +156,24 @@ func (s *Session) SetVersion(version string) error {
 	}
 	next := s.settings
 	next.Config.Version = version
+	return s.save(next)
+}
+
+// SetTransport persists the SIP transport only when stopped.
+func (s *Session) SetTransport(transport string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.device != nil {
+		return errors.New("请先停止模拟器")
+	}
+	if transport != "UDP" && transport != "TCP" {
+		return errors.New("SIP 注册传输仅支持 UDP 或 TCP")
+	}
+	if transport == s.settings.Config.Transport {
+		return nil
+	}
+	next := s.settings
+	next.Config.Transport = transport
 	return s.save(next)
 }
 

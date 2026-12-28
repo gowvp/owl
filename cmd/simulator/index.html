@@ -28,11 +28,12 @@ p{color:#758297;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13
 <header><div><strong>Owl · 设备模拟器</strong><small id="version"></small></div>
 <div class="row"><span id="reg" class="tag">未注册</span><span id="sub" class="tag">未订阅</span><span id="live" class="tag">0 路推流</span></div></header>
 <main>
-<section><div class="row"><h2>平台连接</h2><span class="tag">SIP / UDP</span></div>
+<section><div class="row"><h2>平台连接</h2><span class="tag" id="sip-transport">SIP / UDP</span></div>
 <form id="settings">
 <label>平台地址和端口<input name="Server" value="127.0.0.1:15060" required></label>
 <label>平台国标编号<input name="Platform" pattern="[0-9]{20}" value="34010000002000000001" required></label>
 <label>模拟设备编号<input name="Device" pattern="[0-9]{20}" value="34010000001110000001" required></label>
+<label>SIP 注册传输<select name="Transport"><option value="UDP">UDP</option><option value="TCP">TCP</option></select></label>
 <label>国标协议版本<select name="Version"><option value="2022" selected>GB/T 28181-2022</option><option value="2016">GB/T 28181-2016</option><option value="2011">GB/T 28181-2011</option></select></label>
 <label>注册密码<input name="Password" type="password" autocomplete="off" placeholder="平台未设置密码时留空"></label>
 <button type="button" id="save-config">保存配置</button><button class="primary" id="control">注册设备</button></form>
@@ -71,6 +72,8 @@ function render(s){
   for(const input of form.querySelectorAll('input'))input.value=s.Config?.[input.name]||''
  }
  form.elements.Version.value=s.Config?.Version||'2022'
+ form.elements.Transport.value=s.Config?.Transport||'UDP'
+ $('sip-transport').textContent='SIP / '+form.elements.Transport.value
  $('clip').textContent=s.Source||'未选择视频'
  $('source').disabled=s.Running
  $('save-config').disabled=s.Running
@@ -78,7 +81,7 @@ function render(s){
  tag('reg',s.Registered,s.Registered?'已注册':s.Running?'等待注册':'未注册')
  tag('sub',s.Subscribed,s.Subscribed?'目录已订阅':'目录未订阅')
  tag('live',s.Streams>0,s.Streams+' 路推流')
- for(const input of form.querySelectorAll('input,select'))input.disabled=s.Running || (input.name==='Version' && changingVersion)
+ for(const input of form.querySelectorAll('input,select'))input.disabled=s.Running || ((input.name==='Version'||input.name==='Transport') && changingVersion)
  $('control').textContent=s.Running?'注销并停止':'注册设备'
  $('control').className=s.Running?'danger':'primary'
  $('add').disabled=false
@@ -120,13 +123,14 @@ edit.onsubmit=async e=>{e.preventDefault();const data={Event:edit.dataset.action
 form.onsubmit=async e=>{e.preventDefault();$('control').disabled=true;await call(current.Running?'stop':'start',Object.fromEntries(new FormData(form)));$('control').disabled=false}
 $('save-config').onclick=()=>{if(form.reportValidity())call('save',Object.fromEntries(new FormData(form)))}
 let picking=false,changingVersion=false
-form.elements.Version.onchange=async()=>{
+for(const field of ['Version','Transport'])form.elements[field].onchange=async()=>{
  changingVersion=true
- form.elements.Version.disabled=true
- const ok=await call('version',{Version:form.elements.Version.value})
- if(!ok)form.elements.Version.value=current.Config?.Version||'2022'
- form.elements.Version.disabled=Boolean(current.Running)
+ const input=form.elements[field]
+ input.disabled=true
+ const ok=await call(field.toLowerCase(),{[field]:input.value})
+ if(!ok)input.value=current.Config?.[field]||(field==='Version'?'2022':'UDP')
  changingVersion=false
+ for(const control of [form.elements.Version,form.elements.Transport])control.disabled=Boolean(current.Running)
 }
 $('source').onclick=async()=>{
  picking=true

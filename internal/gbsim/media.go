@@ -90,13 +90,13 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 		timing = "0 0"
 	}
 	// Do not allow an INVITE to redirect synthetic media to another host.
-	if !net.ParseIP(addr).Equal(d.conn.RemoteAddr().(*net.UDPAddr).IP) || port < 1 || port > 65535 || (!s.tcp && proto != "RTP/AVP") || strings.Contains(body, "a=setup:active") || (session != "Play" && !s.playback) || !strings.Contains(body, "96 PS/90000") {
+	if !net.ParseIP(addr).Equal(addrIP(d.conn.RemoteAddr())) || port < 1 || port > 65535 || (!s.tcp && proto != "RTP/AVP") || strings.Contains(body, "a=setup:active") || (session != "Play" && !s.playback) || !strings.Contains(body, "96 PS/90000") {
 		d.reply(h, "488 Not Acceptable Here", "", "")
 		d.log("拒绝不支持的 SDP 或非平台媒体地址")
 		return
 	}
 	s.dest = net.JoinHostPort(addr, strconv.Itoa(port))
-	ip := d.conn.LocalAddr().(*net.UDPAddr).IP.String()
+	ip := addrIP(d.conn.LocalAddr()).String()
 	s.answer = fmt.Sprintf("v=0\r\no=%s 0 0 IN IP4 %s\r\ns=%s\r\nc=IN IP4 %s\r\nt=%s\r\nm=video 9 %s 96\r\na=sendonly\r\na=rtpmap:96 PS/90000\r\n", channel, ip, session, ip, timing, proto)
 	if s.tcp {
 		s.answer += "a=setup:active\r\na=connection:new\r\n"

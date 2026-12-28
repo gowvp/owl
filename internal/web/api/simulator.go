@@ -87,9 +87,10 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 	group.GET("", func(c *gin.Context) { respond(c, nil) })
 	group.PUT("/config", func(c *gin.Context) {
 		var in struct {
-			Device   string
-			Password *string
-			Version  string
+			Device    string
+			Password  *string
+			Version   string
+			Transport string
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
 		if err := c.ShouldBindJSON(&in); err != nil {
@@ -98,6 +99,7 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 		}
 		next := defaultConfig()
 		next.Device = in.Device
+		next.Transport = in.Transport
 		next.Version = in.Version // empty preserves the saved version for older clients
 		respond(c, sim.SaveConfig(next, in.Password))
 	})
@@ -111,6 +113,15 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 			return
 		}
 		respond(c, sim.SetVersion(in.Version))
+	})
+	group.PUT("/transport", func(c *gin.Context) {
+		var in struct{ Transport string }
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
+		if err := c.ShouldBindJSON(&in); err != nil {
+			respond(c, err)
+			return
+		}
+		respond(c, sim.SetTransport(in.Transport))
 	})
 	group.POST("/start", func(c *gin.Context) {
 		defaults := defaultConfig()

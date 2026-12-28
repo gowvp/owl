@@ -10,6 +10,7 @@ import (
 	"html"
 	"net"
 	"net/textproto"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 type Config struct {
 	Server, Platform, Device, Password string
 	SubscriptionSeconds                int
+	Transport                          string // UDP or TCP SIP signaling; independent of RTP.
 	Version                            string // 2011, 2016 or 2022; only the advertised X-GB-Ver changes.
 }
 type Channel struct {
@@ -41,7 +43,8 @@ type Device struct {
 	source                          *MP4
 	workers                         sync.WaitGroup
 	closed                          bool
-	conn                            *net.UDPConn
+	conn                            net.Conn
+	sipDone                         chan struct{}
 	state                           State
 	call, tag, auth                 string
 	seq                             uint32
@@ -90,15 +93,18 @@ func start(cfg Config, channels []Channel, source *MP4) (*Device, error) {
 	if !validID.MatchString(cfg.Platform) || !validID.MatchString(cfg.Device) || cfg.Device == cfg.Platform {
 		return nil, errors.New("平台与设备编号应为不同的 20 位数字")
 	}
+	if err := cfg.normalizeTransport(); err != nil {
+		return nil, err
+	}
 	target, err := net.ResolveUDPAddr("udp4", cfg.Server)
 	if err != nil || target.Port == 0 || target.IP.IsUnspecified() || target.IP.IsMulticast() {
 		return nil, errors.New("请输入有效的平台 IPv4 地址和端口")
 	}
-	conn, err := net.DialUDP("udp4", nil, target)
+	conn, err := net.DialTimeout(strings.ToLower(cfg.Transport)+"4", target.String(), 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
-	d := &Device{cfg: cfg, conn: conn, tag: token(), call: token(), streams: make(map[string]*stream)}
+	d := &Device{cfg: cfg, conn: conn, sipDone: make(chan struct{}), tag: token(), call: token(), streams: make(map[string]*stream)}
 	d.source = source
 	d.state.Channels = channels
 	if channels == nil {
@@ -136,6 +142,7 @@ func (d *Device) Close() {
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
+		<-d.sipDone
 		d.workers.Wait()
 		return
 	}
@@ -150,26 +157,53 @@ func (d *Device) Close() {
 	d.conn.Close()
 	d.state.Registered = false
 	d.mu.Unlock()
+	<-d.sipDone
 	d.workers.Wait()
 	d.mu.Lock()
 	d.log("模拟器已停止")
 	d.mu.Unlock()
 }
 func (d *Device) run() {
+	defer close(d.sipDone)
 	buf := make([]byte, 65535)
+	var framing sipStream
 	for {
-		d.conn.SetReadDeadline(time.Now().Add(time.Second))
+		_ = d.conn.SetReadDeadline(time.Now().Add(time.Second))
 		n, err := d.conn.Read(buf)
-		if errors.Is(err, net.ErrClosed) {
-			return
-		}
 		d.mu.Lock()
 		if d.closed {
 			d.mu.Unlock()
 			return
 		}
-		if err == nil {
-			d.receive(string(buf[:n]))
+		if n > 0 {
+			if d.cfg.Transport == "TCP" {
+				framing.pending = append(framing.pending, buf[:n]...)
+				for {
+					raw, frameErr := framing.next()
+					if frameErr != nil {
+						err = frameErr
+						break
+					}
+					if raw == "" {
+						break
+					}
+					d.receive(raw)
+				}
+			} else if err == nil {
+				d.receive(string(buf[:n]))
+			}
+		}
+		if d.cfg.Transport == "TCP" && err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, os.ErrDeadlineExceeded) {
+			d.state.Registered = false
+			d.expires = time.Time{}
+			for k, s := range d.streams {
+				s.cancel()
+				delete(d.streams, k)
+			}
+			_ = d.conn.Close()
+			d.log("SIP TCP 连接已断开，请停止后重新注册")
+			d.mu.Unlock()
+			return
 		}
 		if time.Now().After(d.nextRegister) {
 			d.register(3600)
@@ -186,7 +220,11 @@ func (d *Device) run() {
 }
 func (d *Device) platform() string { return "sip:" + d.cfg.Platform + "@" + d.cfg.Platform[:10] }
 func (d *Device) contact() string {
-	return "<sip:" + d.cfg.Device + "@" + d.conn.LocalAddr().String() + ">"
+	transport := ""
+	if d.cfg.Transport == "TCP" {
+		transport = ";transport=tcp"
+	}
+	return "<sip:" + d.cfg.Device + "@" + d.conn.LocalAddr().String() + transport + ">"
 }
 
 func (d *Device) register(ttl int) {
@@ -214,8 +252,8 @@ func (d *Device) request(method, call, extra, body, purpose string) {
 	if body != "" {
 		extra += "Content-Type: Application/MANSCDP+xml\r\n"
 	}
-	msg := fmt.Sprintf("%s %s SIP/2.0\r\nVia: SIP/2.0/UDP %s;rport;branch=z9hG4bK%s\r\nFrom: %s\r\nTo: %s\r\nContact: %s\r\nCall-ID: %s\r\nCSeq: %d %s\r\nMax-Forwards: 70\r\n%sContent-Length: %d\r\n\r\n%s", method, d.platform(), d.conn.LocalAddr(), token(), from, to, d.contact(), call, d.seq, method, extra, len(body), body)
-	if _, err := d.conn.Write([]byte(msg)); err != nil {
+	msg := fmt.Sprintf("%s %s SIP/2.0\r\nVia: SIP/2.0/%s %s;rport;branch=z9hG4bK%s\r\nFrom: %s\r\nTo: %s\r\nContact: %s\r\nCall-ID: %s\r\nCSeq: %d %s\r\nMax-Forwards: 70\r\n%sContent-Length: %d\r\n\r\n%s", method, d.platform(), d.cfg.Transport, d.conn.LocalAddr(), token(), from, to, d.contact(), call, d.seq, method, extra, len(body), body)
+	if err := d.writeSIP(msg); err != nil {
 		d.log("SIP 发送失败 · %s", method)
 	} else {
 		d.traceSIP("→", fmt.Sprintf("%d %s", d.seq, method), call, "", purpose)
@@ -230,7 +268,7 @@ func (d *Device) reply(h textproto.MIMEHeader, status, extra, body string) {
 		msg += name + ": " + h.Get(name) + "\r\n"
 	}
 	msg += "Contact: " + d.contact() + "\r\n" + d.cfg.versionHeader() + extra + fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body)
-	if _, err := d.conn.Write([]byte(msg)); err != nil {
+	if err := d.writeSIP(msg); err != nil {
 		d.log("SIP 响应发送失败")
 	} else {
 		d.traceSIP("→", h.Get("CSeq"), h.Get("Call-ID"), status, "")

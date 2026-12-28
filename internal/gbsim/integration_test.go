@@ -3,6 +3,7 @@ package gbsim
 import (
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,18 +138,25 @@ func TestSimulatorVersionRegisteredInOwl(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := conf.DefaultConfig()
-	cfg.Sip = conf.SIP{ID: "34010000002000000001", Host: "127.0.0.1", Password: "test"}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	listener.Close()
+	cfg.Sip = conf.SIP{Port: port, ID: "34010000002000000001", Host: "127.0.0.1", Password: "test"}
 	store := ipccache.NewCache(ipcdb.NewDB(db))
 	uni := uniqueid.NewCore(uniqueiddb.NewDB(db).AutoMigrate(true), 5)
 	// One platform instance avoids unrelated global SIP server teardown races
 	// while registering each version as a distinct online device.
 	srv, stop := gbs.NewServer(&cfg, ipc.NewAdapter(store, uni), sms.Core{})
 	t.Cleanup(stop)
-	for i, version := range []string{"2022", "2016", "2011"} {
-		t.Run(version, func(t *testing.T) {
+	for i, tc := range []struct{ version, transport string }{{"2022", "UDP"}, {"2016", "UDP"}, {"2011", "UDP"}, {"2022", "TCP"}, {"2016", "TCP"}, {"2011", "TCP"}} {
+		version := tc.version
+		t.Run(version+"/"+tc.transport, func(t *testing.T) {
 			prefix := fmt.Sprintf("340100%04d", i)
 			id := prefix + "1110000001"
-			dev, err := Start(Config{Version: version, Server: fmt.Sprintf("127.0.0.1:%d", srv.UDPConn().LocalAddr().(*net.UDPAddr).Port), Platform: cfg.Sip.ID, Device: id, Password: cfg.Sip.Password})
+			dev, err := Start(Config{Version: version, Transport: tc.transport, Server: fmt.Sprintf("127.0.0.1:%d", srv.UDPConn().LocalAddr().(*net.UDPAddr).Port), Platform: cfg.Sip.ID, Device: id, Password: cfg.Sip.Password})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -157,7 +165,7 @@ func TestSimulatorVersionRegisteredInOwl(t *testing.T) {
 				var device ipc.Device
 				var channel ipc.Channel
 				if db.Where("device_id=?", id).Take(&device).Error == nil && db.Where("device_id=?", id).Take(&channel).Error == nil &&
-					device.IsOnline && device.Ext.GBVersion == version && device.Ext.Manufacturer == "GoWVP" && device.Ext.Model == "owl" &&
+					device.IsOnline && device.Transport == strings.ToLower(tc.transport) && device.Ext.GBVersion == version && device.Ext.Manufacturer == "GoWVP" && device.Ext.Model == "owl" &&
 					channel.Ext.Manufacturer == "GoWVP" && channel.Ext.Model == "owl" {
 					t.Logf("registered %s/GoWVP/owl; catalog channel metadata matches", version)
 					dev.Close()

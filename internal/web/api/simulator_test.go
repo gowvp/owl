@@ -130,3 +130,33 @@ func TestSimulatorVersionImmediate(t *testing.T) {
 		}
 	}
 }
+
+func TestSimulatorTransportImmediate(t *testing.T) {
+	cfg := conf.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Server.Username = "owner"
+	uc := Usecase{Conf: &cfg}
+	r := gin.New()
+	uc.registerSimulator(r, func(c *gin.Context) { c.Set("username", c.GetHeader("Authorization")) })
+	t.Cleanup(uc.simulator.Close)
+	for _, tc := range []struct {
+		actor, body, want string
+		status            int
+	}{
+		{"other", `{"Transport":"TCP"}`, "UDP", 403},
+		{"owner", `{"Transport":"TCP"}`, "TCP", 200},
+		{"owner", `{"Transport":"TLS"}`, "TCP", 400},
+		{"owner", `{}`, "TCP", 400},
+		{"owner", `{"Transport":"TCP"}`, "TCP", 200},
+		{"owner", `{"Transport":"UDP"}`, "UDP", 200},
+	} {
+		req := httptest.NewRequest(http.MethodPut, "/simulator/transport", strings.NewReader(tc.body))
+		req.Header.Set("Authorization", tc.actor)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != tc.status || uc.simulator.Status().Config.Transport != tc.want {
+			t.Errorf("%s %s: HTTP=%d transport=%s, want %d/%s", tc.actor, tc.body, w.Code, uc.simulator.Status().Config.Transport, tc.status, tc.want)
+		}
+	}
+}

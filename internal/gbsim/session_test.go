@@ -20,6 +20,7 @@ func TestSessionPersistence(t *testing.T) {
 	const id = "34010000001320000001"
 	defaults.Password = "local test"
 	defaults.Version = "2022"
+	defaults.Transport = "UDP"
 	if err := s.Save(defaults); err != nil {
 		t.Fatal(err)
 	}
