@@ -8,7 +8,7 @@ Owl 的「开发者选项」菜单可打开内嵌模拟器，将模拟设备注�
 2. 使用独立的 20 位模拟设备编号，避免与真实设备冲突。若平台要求注册密码，填写后保存。
 3. 添加至少一个通道。独立版选择本地 MP4；内嵌版上传不超过 256 MiB 的 MP4。只支持 H.264 / H.265 视频，不提供默认视频。
 4. 点击「注册设备」。在 Owl 刷新设备列表，检查全量目录和 Catalog 订阅。添加、改名、上下线和删除通道都会即时保存；订阅生效时也会推送目录变化。
-5. 播放时使用平台 UDP 或 TCP 被动收流，并确保 SDP 收流地址可达。所有通道共用同一视频，按原分辨率循环推流，不包含音频。更换文件前先注销并停止。
+5. 播放时使用平台 UDP 或 TCP 被动收流，并确保 SDP 收流地址可达。所有通道共用同一视频，按源 PTS/DTS、原分辨率和编码循环推流（H.264/H.265 不重编码）；有音轨时将首条音轨转为 G.711A（8 kHz 单声道）随 PS/RTP 发送，无音轨则不添加音频。更换文件前先注销并停止。
 
 注销不清空设置。应用启动时从 TOML 还原连接参数、通道以及视频源，不会自动发起注册。内嵌版配置文件保存在 Owl 配置目录的 `simulator.toml`，独立版保存在系统用户配置目录的 `owl-simulator/simulator.toml`。文件包含测试设备的 SIP 注册密码，不要对外共享；独立版播放前需要原 MP4 文件仍在原位置。
 
@@ -28,7 +28,7 @@ Owl 的「开发者选项」菜单可打开内嵌模拟器，将模拟设备注�
 
 ## 本地构建
 
-在目标系统执行 `bash .github/actions/ffmpeg/build.sh simulator` 编译精简版 [FFmpeg 4.4.6](https://github.com/FFmpeg/FFmpeg/tree/n4.4.6)（LGPL 2.1 或更高版本）。需要 Bash、C 编译器、Make、curl 和 tar，Windows 使用 MSYS2 MINGW64。脚本校验源码 SHA-256，关闭网络、编码器和解码器。产物 `cmd/simulator/ffmpeg.bin` 已忽略，打包时会嵌入模拟器，首次选源时释放到私有临时目录，退出时清理。
+在目标系统执行 `bash .github/actions/ffmpeg/build.sh simulator` 编译精简版 [FFmpeg 4.4.6](https://github.com/FFmpeg/FFmpeg/tree/n4.4.6)（LGPL 2.1 或更高版本）。需要 Bash、C 编译器、Make、curl 和 tar，Windows 使用 MSYS2 MINGW64。脚本校验源码 SHA-256，关闭网络和视频编码/解码；仅启用 MP4、MPEG-TS 转封装、常见音频解码、重采样和 G.711A 编码。产物 `cmd/simulator/ffmpeg.bin` 已忽略，打包时会嵌入模拟器，首次选源时释放到私有临时目录，退出时清理。
 
 在仓库根目录运行 `go run -tags simulator,bundledffmpeg ./cmd/simulator`，Linux 追加 `,gtk3`。去掉 `bundledffmpeg` 标签的开发版无法加载视频。打包使用 `python cmd/simulator/package.py`（缺少 ffmpeg.bin 时自动运行上述脚本），环境变量 `OWL_BUILD_VERSION` 默认为 dev。输出在 `build/simulator`。Release 工作流分别构建 Windows amd64 ZIP、Linux amd64 和 arm64 tar.gz、macOS arm64 DMG。
 
