@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: 国标报警
   version: 1.6.0
-  description: 2026-12-16 更新。成功直接返回实体，失败使用 HTTP 状态码、reason、msg 和可选 trace_id。
+  description: 2026-12-16 更新。成功直接返回实体，失败使用 HTTP 状态码、reason、msg 和可选 trace_id。报警记录以平台接收时间 created_at 为准，默认保留 100 天；每小时分批自动清理严格超过保留期的记录。
 paths:
   /alarms:
     get:

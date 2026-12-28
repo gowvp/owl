@@ -17,7 +17,7 @@ paths:
     put:
       tags: [admin/媒体引擎]
       summary: 确认中断并立即切换媒体引擎
-      description: 先提示用户媒体服务会暂时中断。确认后提交，成功时保存选择。断开请求不会取消已接受的切换。失败或超时后请重新查询状态。
+      description: 先提示用户媒体服务会暂时中断。确认后提交。主动切换远程引擎先只读验证目标配置 API 和鉴权（最多 5 秒），预检失败保留原引擎、流和已保存配置；只有预检成功才停旧启新。成功时保存选择。断开请求不会取消已接受的切换。失败或超时后请重新查询状态。
       requestBody:
         required: true
         content:
@@ -40,7 +40,7 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "409": {$ref: "#/components/responses/Uninitialized"}
         "500":
-          description: 启动、停止、保存或恢复失败，已保存的偏好不变
+          description: 预检、启动、停止、保存或恢复失败，已保存的偏好不变；预检失败不停止当前引擎
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
