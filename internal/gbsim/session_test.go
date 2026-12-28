@@ -157,7 +157,7 @@ func TestSessionVersionPersistence(t *testing.T) {
 	if got := reopened.Status().Config.Version; got != "2016" {
 		t.Fatalf("reopened version: %q", got)
 	}
-	cfg.Version = "2011"
+	cfg.Version = "2010"
 	if err := reopened.SaveConfig(cfg, nil); err == nil || reopened.Status().Config.Version != "2016" {
 		t.Fatalf("invalid version altered persisted selection")
 	}

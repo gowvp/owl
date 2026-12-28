@@ -101,6 +101,17 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 		next.Version = in.Version // empty preserves the saved version for older clients
 		respond(c, sim.SaveConfig(next, in.Password))
 	})
+	group.PUT("/version", func(c *gin.Context) {
+		var in struct {
+			Version string
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
+		if err := c.ShouldBindJSON(&in); err != nil {
+			respond(c, err)
+			return
+		}
+		respond(c, sim.SetVersion(in.Version))
+	})
 	group.POST("/start", func(c *gin.Context) {
 		defaults := defaultConfig()
 		respond(c, sim.StartLocal(tool(), defaults.Server, defaults.Platform))

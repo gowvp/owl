@@ -23,7 +23,7 @@ import (
 type Config struct {
 	Server, Platform, Device, Password string
 	SubscriptionSeconds                int
-	Version                            string // 2016 or 2022; only the advertised X-GB-Ver changes.
+	Version                            string // 2011, 2016 or 2022; only the advertised X-GB-Ver changes.
 }
 type Channel struct {
 	ID, Name string
@@ -58,18 +58,22 @@ func (c *Config) normalizeVersion() error {
 	switch c.Version {
 	case "":
 		c.Version = defaultVersion
-	case "2016", "2022":
+	case "2011", "2016", "2022":
 	default:
-		return errors.New("国标协议版本仅支持 2016 或 2022")
+		return errors.New("国标协议版本仅支持 2011、2016 或 2022")
 	}
 	return nil
 }
 
 func (c Config) versionHeader() string {
-	if c.Version == "2016" {
+	switch c.Version {
+	case "2011":
+		return "X-GB-Ver: 1.0\r\n"
+	case "2016":
 		return "X-GB-Ver: 2.0\r\n"
+	default:
+		return "X-GB-Ver: 3.0\r\n"
 	}
-	return "X-GB-Ver: 3.0\r\n"
 }
 
 var validID = regexp.MustCompile(`^[0-9]{20}$`)
@@ -184,6 +188,20 @@ func (d *Device) platform() string { return "sip:" + d.cfg.Platform + "@" + d.cf
 func (d *Device) contact() string {
 	return "<sip:" + d.cfg.Device + "@" + d.conn.LocalAddr().String() + ">"
 }
+
+// setVersion only changes the advertised header. Renew registration so
+// platforms that store the version from REGISTER can update it immediately.
+func (d *Device) setVersion(version string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed || d.cfg.Version == version {
+		return
+	}
+	d.cfg.Version = version
+	d.log("国标协议版本声明已切换 · %s", version)
+	d.register(3600)
+}
+
 func (d *Device) register(ttl int) {
 	d.nextRegister = time.Now().Add(10 * time.Second)
 	purpose := "注册"

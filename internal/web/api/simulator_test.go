@@ -75,7 +75,7 @@ func TestSimulatorVersionConfig(t *testing.T) {
 		{"GET", "", "2022", 200},
 		{"PUT", `{"Device":"34010000001110000002","Version":"2016"}`, "2016", 200},
 		{"PUT", `{"Device":"34010000001110000002"}`, "2016", 200},
-		{"PUT", `{"Device":"34010000001110000002","Version":"2011"}`, "", 400},
+		{"PUT", `{"Device":"34010000001110000002","Version":"2010"}`, "", 400},
 		{"GET", "", "2016", 200},
 		{"PUT", `{"Device":"34010000001110000002","Version":"2022"}`, "2022", 200},
 	} {
@@ -97,6 +97,36 @@ func TestSimulatorVersionConfig(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || response.Config.Version != tc.version {
 				t.Errorf("%s %s version=%q want %q: %v", tc.method, tc.body, response.Config.Version, tc.version, err)
 			}
+		}
+	}
+}
+
+func TestSimulatorVersionImmediate(t *testing.T) {
+	cfg := conf.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Server.Username = "owner"
+	uc := Usecase{Conf: &cfg}
+	r := gin.New()
+	uc.registerSimulator(r, func(c *gin.Context) { c.Set("username", c.GetHeader("Authorization")) })
+	t.Cleanup(uc.simulator.Close)
+	for _, tc := range []struct {
+		actor, body, want string
+		status            int
+	}{
+		{"other", `{"Version":"2016"}`, "2022", 403},
+		{"owner", `{"Version":"2016"}`, "2016", 200},
+		{"owner", `{"Version":"2010"}`, "2016", 400},
+		{"owner", `{}`, "2016", 400},
+		{"owner", `{"Version":"2011"}`, "2011", 200},
+		{"owner", `{"Version":"2022"}`, "2022", 200},
+	} {
+		req := httptest.NewRequest(http.MethodPut, "/simulator/version", strings.NewReader(tc.body))
+		req.Header.Set("Authorization", tc.actor)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != tc.status || uc.simulator.Status().Config.Version != tc.want {
+			t.Errorf("%s %s: HTTP=%d version=%s, want %d/%s", tc.actor, tc.body, w.Code, uc.simulator.Status().Config.Version, tc.status, tc.want)
 		}
 	}
 }

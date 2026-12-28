@@ -123,7 +123,7 @@ func TestCatalogOverUDP(t *testing.T) {
 // Both declared protocol years register with the real Owl server, update the
 // device information and publish a catalog via the same simulator behavior.
 func TestSimulatorVersionRegisteredInOwl(t *testing.T) {
-	for _, version := range []string{"2016", "2022"} {
+	for _, version := range []string{"2022", "2016", "2011"} {
 		t.Run(version, func(t *testing.T) {
 			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 			if err != nil {
@@ -157,7 +157,18 @@ func TestSimulatorVersionRegisteredInOwl(t *testing.T) {
 					device.IsOnline && device.Ext.GBVersion == version && device.Ext.Manufacturer == "GoWVP" && device.Ext.Model == "owl" &&
 					channel.Ext.Manufacturer == "GoWVP" && channel.Ext.Model == "owl" {
 					t.Logf("registered %s/GoWVP/owl; catalog channel metadata matches", version)
-					return
+					next := "2016"
+					if version != "2022" {
+						next = "2022"
+					}
+					dev.setVersion(next)
+					for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(40 * time.Millisecond) {
+						if db.Where("device_id=?", id).Take(&device).Error == nil && device.IsOnline && device.Ext.GBVersion == next {
+							t.Logf("live renewal updated platform to %s without unregister", next)
+							return
+						}
+					}
+					t.Fatalf("hot switch did not update platform: %+v", device.Ext)
 				}
 			}
 			var device ipc.Device
