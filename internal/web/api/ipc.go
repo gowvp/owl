@@ -173,6 +173,7 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.POST("/:id/stop", web.WrapH(api.stopPlay))                   // 停止播放（所有协议）
 		group.GET("/:id/media_info", web.WrapH(api.getMediaInfo))          // 获取流详细信息（音视频编码等）
 		group.POST("/:id/records", web.WrapH(api.queryRecords))            // 设备录像目录查询（GB28181 RecordInfo）
+		group.GET("/:id/records/progress", web.WrapH(api.recordsProgress)) // 检索操作进度轮询
 		group.POST("/:id/playback", web.WrapH(api.playback))               // 设备录像回放（GB28181 INVITE + SDP t= 时段）
 		group.POST("/:id/download", web.WrapH(api.download))               // 设备录像下载（GB28181，ZLM 录制归档）
 		group.GET("/:id/download", web.WrapH(api.getDownload))             // 查询下载任务状态
@@ -251,10 +252,20 @@ func (a IPCAPI) restartDevice(c *gin.Context, in *deviceIDInput) (gin.H, error) 
 
 // queryRecords 查询通道的设备侧录像目录（GB28181 RecordInfo）
 func (a IPCAPI) queryRecords(c *gin.Context, in *deviceRangeInput) (any, error) {
+	// 整次检索的总 deadline 从 HTTP 请求进入即起算（含通道查询等前置耗时）：
+	// 设备排队、SIP 发送、逐片等待与全部分片共用同一份剩余预算，客户端断开则立即中断。
+	ctx, cancel := context.WithTimeout(c.Request.Context(), gbs.RecordQueryTotalBudget)
+	defer cancel()
 	if err := in.validate(); err != nil {
 		return nil, err
 	}
-	ch, err := a.ipc.GetChannel(c.Request.Context(), in.ID)
+	if err := validateQuerySpan(in.StartAt.Time, in.EndAt.Time); err != nil {
+		return nil, err
+	}
+	if err := validateQueryID(in.QueryID); err != nil {
+		return nil, err
+	}
+	ch, err := a.ipc.GetChannel(ctx, in.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -271,11 +282,47 @@ func (a IPCAPI) queryRecords(c *gin.Context, in *deviceRangeInput) (any, error) 
 	if a.uc.SipServer == nil {
 		return nil, reason.ErrUsedLogic.WithMsg("GB28181 服务未启用")
 	}
-	records, err := a.uc.SipServer.QueryRecordInfo(ch.DeviceID, targetID, in.StartAt.Unix(), in.EndAt.Unix(), in.Type)
+	records, err := a.uc.SipServer.QueryRecordInfo(ctx, ch.ID, ch.DeviceID, targetID, in.StartAt.Unix(), in.EndAt.Unix(), in.Type, in.QueryID)
 	if err != nil {
-		return nil, err
+		return nil, recordQueryError(err)
 	}
 	return records, nil
+}
+
+// recordQueryError 把国标层的哨兵错误/发送级错误统一回落为带 msg 的 reason 错误。
+// 原始 error 不是 reason.ErrorInfoer 时，web.Fail 只输出 trace_id，前端拿不到提示文案。
+func recordQueryError(err error) error {
+	if _, ok := err.(reason.ErrorInfoer); ok {
+		return err
+	}
+	switch {
+	case errors.Is(err, gbs.ErrDeviceOffline):
+		return reason.ErrUsedLogic.WithMsg("设备离线，无法查询设备录像目录")
+	case errors.Is(err, gbs.ErrRecordRangeInvalid):
+		return reason.ErrBadRequest.WithMsg("录像查询时间范围不合法")
+	default:
+		return reason.ErrUsedLogic.WithMsg("录像目录查询失败：" + err.Error())
+	}
+}
+
+// recordsProgressInput 进度轮询入参：通道 + 本次检索的操作身份 query_id
+// （客户端在发起检索时生成，同通道唯一；等待同步响应期间即可用它轮询进度）。
+type recordsProgressInput struct {
+	ID      string `uri:"id" binding:"required"`
+	QueryID string `form:"query_id" binding:"required"`
+}
+
+// recordsProgress 检索操作进度轮询（query_id 为 POST /channels/{id}/records 提交的操作身份，
+// 响应 query_id 回显同一值）。进度只归属发起通道：通道不符或记录已过期（检索结束 10 分钟后清理）视为不存在。
+func (a IPCAPI) recordsProgress(c *gin.Context, in *recordsProgressInput) (any, error) {
+	if _, err := a.ipc.GetChannel(c.Request.Context(), in.ID); err != nil {
+		return nil, err
+	}
+	p, ok := gbs.GetOpProgress(in.ID, in.QueryID)
+	if !ok {
+		return nil, reason.ErrUsedLogic.WithMsg("无该进度记录（可能已过期、通道不符或 query_id 错误）")
+	}
+	return p, nil
 }
 
 // playback 设备录像回放（GB28181）

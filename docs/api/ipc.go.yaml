@@ -770,7 +770,11 @@ paths:
       summary: 设备录像目录
       responses:
         '200':
-          description: 成功
+          description: |
+            成功。响应体：query_id（本次检索的操作身份，回显请求提交的 query_id，未提交时由服务端生成，
+            用于 GET /channels/{id}/records/progress 轮询进度）、daynum、timenum、list（按天分组时段，每段含 start、end 与录像类型 type，
+            type 取值 time/alarm/manual 等，设备未回填时省略）；
+            partial=true 时清单不完整，received（去重后收到条数）与 sum_num（设备声称条数合计）给出缺口
         default:
           description: 失败，返回 reason、msg 和可选 trace_id
       parameters:
@@ -779,7 +783,21 @@ paths:
         required: true
         schema:
           type: string
-      description: 2026-12-16 新增 start_at 和 end_at。必须提供起止时间。保留旧参数，冲突返回 400。
+      description: |
+        2026-12-16 新增 start_at 和 end_at。必须提供起止时间。保留旧参数，冲突返回 400。
+        2026-12-27 起：查询窗口超过 72 小时时服务端自动拆成连续分片串行检索（同一设备同时只有一条检索在途）；
+        整次请求从 HTTP 请求进入起算（含通道查询、排队等待、SIP 发送、逐片等待响应与全部分片）共用同一份约 45 秒总预算，
+        到期立即收口已收到的条目并置 partial=true（有记录就返回部分结果，不再各环节叠加等待）；
+        响应字段 query_id 可用于 GET /channels/{id}/records/progress 轮询进度。
+        单次查询时间跨度上限 90 天（超出立即返回 400，不进入队列）；分片按需惰性计算，不预分配。
+        客户端取消请求（断开 HTTP 连接）后立即收口：排队中的请求不再发送 SIP，在途请求返回已收条目。
+        前端/反向代理的超时应大于服务端总预算（建议 ≥ 55~60 秒）。
+        慢设备（回复帧间隔约 1 秒）建议直接查询 3~7 天窗口并按 partial 提示用户。
+        2026-12-28 起：list 时段附带条目类型 type（供调用方按类型着色/筛选），相邻时段仅在类型相同时合并。
+        跨分片边界的长录像按各分片窗口裁剪后合并回完整时段，不会因去重丢失后半段。
+        2026-12-28 进度契约：请求可携带客户端生成的 query_id（同通道唯一，仅字母/数字/下划线/短横线，最长 64 字符）；
+        它与 SIP 协议层 SN 完全分开——进度轮询、分片合并都只认 query_id。省略时服务端生成一个并在响应回显。
+        同一通道同名 query_id 在检索进行中时再次发起会返回 400（避免两次检索共用一份进度）。
       requestBody:
         required: true
         content:
@@ -816,6 +834,48 @@ paths:
                 type:
                   type: string
                   default: time
+                  enum:
+                  - time
+                  - alarm
+                  - manual
+                  - all
+                  description: GB/T 28181-2022 A.2.4.5 检索类型；event 作为 alarm 别名兼容传入
+                query_id:
+                  type: string
+                  maxLength: 64
+                  description: |
+                    本次检索的操作身份，客户端在发起前生成（同通道唯一，仅字母/数字/下划线/短横线）。
+                    可立即用于 GET /channels/{id}/records/progress 轮询真实进度，不必等本接口返回；
+                    省略时服务端生成，响应 query_id 回显同一值。
+  /channels/{id}/records/progress:
+    get:
+      tags:
+      - 通道管理
+      summary: 录像检索进度轮询
+      description: |
+        query_id 为发起检索时客户端生成并提交的操作身份（POST /channels/{id}/records 请求体的 query_id，
+        响应回显同一值；省略时用响应 query_id）。检索发起即登记进度，因此等待 POST 返回期间即可轮询真实进度。
+        进度按「通道 + query_id」索引：同通道并发多次检索各自独立、互不覆盖；进度只归属发起通道，
+        通道不符或记录过期（检索结束 10 分钟后清理）返回错误。
+        单分片/单日检索期间 items/sum_num 随响应帧实时更新（已完成分片累计 + 当前分片实时）。
+        终态（done/failed）不可回退，迟到回复不会把进度改回中间态。
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: query_id
+        in: query
+        required: true
+        schema:
+          type: string
+        description: 发起检索时提交的操作身份（与 SIP SN 无关）
+      responses:
+        '200':
+          description: 进度快照：query_id、op、state（queued/responding/done/failed）、queued_at、pages（已收帧数）、items（已收条目数）、sum_num（设备声称条目数合计）、last_msg
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
   /channels/{id}/playback:
     post:
       tags:
