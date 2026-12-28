@@ -238,8 +238,13 @@ func pack(frame []byte, t uint64) []byte {
 	return append(p, frame...)
 }
 
-func programMap(codec, id byte) []byte {
+func programMap(codec, id byte, audio ...bool) []byte {
 	m := []byte{0, 0, 1, 0xbc, 0, 14, 0xe0, 0xff, 0, 0, 0, 4, codec, id, 0, 0}
+	if len(audio) > 0 && audio[0] {
+		m[5] = 18
+		m[11] = 8
+		m = append(m, 0x90, 0xc0, 0, 0)
+	}
 	crc := uint32(0xffffffff)
 	for _, v := range m {
 		crc ^= uint32(v) << 24

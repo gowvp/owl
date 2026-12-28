@@ -55,6 +55,11 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 	if err != nil || strings.TrimSpace(string(probe)) != codec {
 		t.Fatalf("fixture must be %s: %q %v", codec, probe, err)
 	}
+	audioProbe, err := exec.Command(ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", source).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasAudio := strings.TrimSpace(string(audioProbe)) != ""
 	dir := t.TempDir()
 	t.Chdir(dir)
 	if err := os.Mkdir("configs", 0700); err != nil {
@@ -79,6 +84,9 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 	cfg.ConfigDir = filepath.Join(dir, "configs")
 	cfg.ConfigPath = filepath.Join(cfg.ConfigDir, "config.toml")
 	cfg.SimulatorFFmpeg = ffmpeg
+	if helper := os.Getenv("OWL_SIM_FFMPEG"); helper != "" {
+		cfg.SimulatorFFmpeg = helper
+	}
 	cfg.Server.AI.Disabled = true
 	cfg.Server.Recording.Disabled = true
 	cfg.Server.Username = "release-fixture"
@@ -284,6 +292,11 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 								args = append(args, "-analyzeduration", "1000000", "-probesize", "100000")
 							}
 							args = append(args, "-i", tc.url, "-map", "0:v:0", "-an", "-frames:v", "50", "-threads", "1", "-f", "framemd5", "-")
+							checkAudio := hasAudio
+							audioFile := filepath.Join(dir, fmt.Sprintf("decoded-%s-%d-%s.pcm", signaling, mode, strings.ReplaceAll(tc.name, "/", "-")))
+							if checkAudio {
+								args = append(args, "-map", "0:a:0", "-vn", "-frames:a", "40", "-c:a", "pcm_s16le", "-f", "s16le", "-y", audioFile)
+							}
 							cmd := exec.CommandContext(decodeCtx, ffmpeg, args...)
 							var stderr bytes.Buffer
 							cmd.Stderr = &stderr
@@ -297,6 +310,30 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 							if err != nil || frames != 50 || !strings.Contains(stderr.String(), "Video: "+codec) {
 								err = fmt.Errorf("frame decode %d/50: %v (%s)", frames, err, strings.ReplaceAll(stderr.String(), tc.url, "[fixture URL]"))
 							}
+							if err == nil && checkAudio {
+								samples, e := os.ReadFile(audioFile)
+								pcma := false
+								for line := range strings.SplitSeq(stderr.String(), "\n") {
+									if strings.Contains(line, "Audio: pcm_alaw") && strings.Contains(line, "8000 Hz, mono") {
+										pcma = true
+										break
+									}
+								}
+								if e != nil || len(samples) < 4000 || !pcma {
+									err = fmt.Errorf("PCMA audio decode failed: %d bytes %v (%s)", len(samples), e, strings.ReplaceAll(stderr.String(), tc.url, "[fixture URL]"))
+								}
+								if err == nil {
+									nonzero := 0
+									for i := 0; i+1 < len(samples); i += 2 {
+										if binary.LittleEndian.Uint16(samples[i:i+2]) != 0 {
+											nonzero++
+										}
+									}
+									if nonzero < len(samples)/4 {
+										err = fmt.Errorf("decoded audio was effectively silent")
+									}
+								}
+							}
 							results <- result{tc.name, frames, err}
 						}()
 					}
@@ -305,10 +342,10 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 						if r.err != nil {
 							t.Errorf("%s: %v", r.name, r.err)
 						} else {
-							t.Logf("%s %s %d decoded frames", r.name, codec, r.frames)
+							t.Logf("%s %s %d decoded frames; PCMA decode=%v", r.name, codec, r.frames, hasAudio)
 						}
 					}
-					if codec == "hevc" {
+					if codec == "hevc" && !hasAudio {
 						inspectOwlHEVCFLV(t, ctx, addr.FLV)
 					}
 					jcall(t, "GET", "/simulator", nil, &status)

@@ -1,9 +1,7 @@
 package gbsim
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +17,7 @@ import (
 // MP4 is immutable. Each INVITE has an independent playback clock and process.
 type MP4 struct {
 	file, tool, codec string
+	audio             bool
 }
 
 func (m *MP4) Label() string {
@@ -33,11 +32,12 @@ func (m *MP4) command(ctx context.Context, probe bool) *exec.Cmd {
 	if !probe {
 		args = append(args, "-re", "-stream_loop", "-1")
 	}
-	args = append(args, "-f", "mov", "-i", m.file, "-map", "0:V:0", "-c:v", "copy", "-bsf:v", m.codec+"_mp4toannexb")
+	args = append(args, "-f", "mov", "-i", m.file, "-map", "0:V:0", "-map", "0:a:0?", "-c:v", "copy", "-bsf:v", m.codec+"_mp4toannexb", "-c:a", "pcm_alaw", "-ar", "8000", "-ac", "1")
+	args = append(args, "-streamid", "0:256", "-streamid", "1:257", "-pes_payload_size", "0", "-omit_video_pes_length", "0", "-muxdelay", "0", "-muxpreload", "0", "-avoid_negative_ts", "make_zero")
 	if probe {
 		args = append(args, "-frames:v", "1")
 	}
-	args = append(args, "-flush_packets", "1", "-f", "vob", "pipe:1")
+	args = append(args, "-flush_packets", "1", "-f", "mpegts", "pipe:1")
 	return bgproc.CommandContext(ctx, m.tool, args...)
 }
 
@@ -60,15 +60,31 @@ func OpenMP4(tool, file string) (*MP4, error) {
 		if err := cmd.Start(); err != nil {
 			return nil, fmt.Errorf("无法启动内置 FFmpeg: %w", err)
 		}
-		n, readErr := io.Copy(io.Discard, out)
-		if err := cmd.Wait(); err == nil && readErr == nil && n >= 2048 {
+		var video bool
+		readErr := readTransport(out, func(p tsProgram) error {
+			m.audio = p.audio
+			if (codec == "h264" && p.video != 0x1b) || (codec == "hevc" && p.video != 0x24) {
+				return errors.New("视频编码不匹配")
+			}
+			return nil
+		}, func(a accessUnit) error {
+			if !a.audio {
+				video = true
+			}
+			return nil
+		})
+		if readErr != nil {
+			_ = cmd.Process.Kill()
+			_, _ = io.Copy(io.Discard, out)
+		}
+		if err := cmd.Wait(); err == nil && readErr == nil && video {
 			return m, nil
 		}
 		if ctx.Err() != nil {
 			return nil, errors.New("读取视频超时")
 		}
 	}
-	return nil, errors.New("无法封装视频，请选择包含 H.264 或 H.265 视频轨道的 MP4")
+	return nil, errors.New("无法封装 MP4，请确认视频为 H.264/H.265，且音轨编码受支持")
 }
 
 func (m *MP4) play(parent context.Context, send func([]byte, uint64) error) error {
@@ -84,34 +100,23 @@ func (m *MP4) play(parent context.Context, send func([]byte, uint64) error) erro
 		return err
 	}
 	defer func() { cancel(); _ = cmd.Wait() }()
-	// FFmpeg's MPEG-2 PS muxer emits 2048-byte sectors, each with its own SCR.
-	// Insert the GB stream map after each system header, before the first PES.
-	sector := make([]byte, 2048)
-	codec := byte(0x1b)
-	if m.codec == "hevc" {
-		codec = 0x24
+	mux := psMux{audio: m.audio}
+	queue := accessQueue{audio: m.audio, emit: func(a accessUnit) error {
+		return send(mux.pack(a), uint64(max(a.dts, 0)))
+	}}
+	// Every INVITE owns its demuxer, reorder queue, and independent FFmpeg clock.
+	err = readTransport(out, func(p tsProgram) error {
+		if p.audio != m.audio || (m.codec == "h264" && p.video != 0x1b) || (m.codec == "hevc" && p.video != 0x24) {
+			return errors.New("MP4 流映射变化")
+		}
+		mux.codec = p.video
+		return nil
+	}, queue.write)
+	if err != nil {
+		return fmt.Errorf("FFmpeg 输出中断: %w", err)
 	}
-	for {
-		if _, err := io.ReadFull(out, sector); err != nil {
-			return fmt.Errorf("FFmpeg 输出中断: %w", err)
-		}
-		if !bytes.HasPrefix(sector, []byte{0, 0, 1, 0xba}) {
-			return errors.New("无效的 PS 包")
-		}
-		b := sector[4:9]
-		scr := uint64(b[0]&0x38)<<27 | uint64(b[0]&3)<<28 | uint64(b[1])<<20 | uint64(b[2]&0xf8)<<12 | uint64(b[2]&3)<<13 | uint64(b[3])<<5 | uint64(b[4])>>3
-		ps := sector
-		off := 14 + int(sector[13]&7)
-		if bytes.HasPrefix(sector[off:], []byte{0, 0, 1, 0xbb}) {
-			off += 6 + int(binary.BigEndian.Uint16(sector[off+4:]))
-			if off+4 > len(sector) || sector[off+3]&0xf0 != 0xe0 {
-				return errors.New("无效的 PS 视频流")
-			}
-			ps = append(sector[:off:off], programMap(codec, sector[off+3])...)
-			ps = append(ps, sector[off:]...)
-		}
-		if err := send(ps, scr); err != nil {
-			return err
-		}
+	if err := queue.flush(); err != nil {
+		return err
 	}
+	return errors.New("FFmpeg 输出结束")
 }

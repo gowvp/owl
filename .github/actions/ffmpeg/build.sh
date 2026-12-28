@@ -2,17 +2,23 @@
 # Two independent minimal builds, with static FFmpeg libraries.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
+# Both desktop snapshot and standalone simulator helpers feed the same
+# packet-preserving MP4 playback pipeline.
+audio_profile=(--enable-parser=aac,mpegaudio,ac3,opus
+    --enable-decoder=aac,mp3,ac3,eac3,alac,opus,pcm_alaw,pcm_mulaw,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_f32le,pcm_f64le
+    --enable-encoder=pcm_alaw --enable-filter=aresample,aformat,anull)
 case "$1" in
  simulator)
     dst="$root/cmd/simulator/ffmpeg.bin"
-    profile=(--disable-network --enable-protocol=file,pipe --enable-demuxer=mov --enable-muxer=mpeg2vob
-      --enable-parser=h264,hevc --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb --disable-swscale --disable-swresample)
-    mux=vob ;;
+    profile=(--disable-network --enable-protocol=file,pipe --enable-demuxer=mov --enable-muxer=mpegts
+      --enable-parser=h264,hevc --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb
+      --disable-swscale --enable-swresample "${audio_profile[@]}")
+    mux=mpegts ;;
  snapshot)
     mkdir -p "$root/build"
     dst="$root/build/ffmpeg-snap"
     profile=(--enable-protocol=file,pipe,rtmp,rtp,http,tcp,udp --enable-demuxer=rtsp,rtp,flv,mpegts,mpegps,mov,h264,hevc
-      --enable-muxer=mjpeg,mpeg2vob --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb --enable-parser=h264,hevc,mjpeg --enable-decoder=h264,hevc,mjpeg --enable-encoder=mjpeg --enable-filter=scale)
+      --enable-muxer=mjpeg,mpeg2vob,mpegts --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb --enable-parser=h264,hevc,mjpeg --enable-decoder=h264,hevc,mjpeg --enable-encoder=mjpeg --enable-filter=scale "${audio_profile[@]}")
     mux=mjpeg ;;
  *) exit 2 ;;
 esac
@@ -43,6 +49,7 @@ if [[ $(uname -s) == Darwin ]]; then codesign --force --sign - "$exe"; fi
 ./"$exe" -muxers 2>/dev/null | grep -w "$mux"
 if [[ $1 == snapshot ]]; then
  ./"$exe" -muxers 2>/dev/null | grep -w vob
+ ./"$exe" -muxers 2>/dev/null | grep -w mpegts
 fi
 cp "$exe" "$dst"
 
