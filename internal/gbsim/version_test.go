@@ -1,7 +1,6 @@
 package gbsim
 
 import (
-	"encoding/binary"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -74,18 +73,15 @@ func TestAdvertisedVersionOverUDP(t *testing.T) {
 	}
 }
 
-// Hot switching must preserve the active RTP dialog, SSRC, socket and sequence.
-func TestHotVersionSwitchPreservesRTP(t *testing.T) {
-	listen := func() *net.UDPConn {
-		t.Helper()
-		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = c.Close() })
-		return c
+// Version changes are rejected while the simulator is running: no renewal
+// REGISTER is emitted. Stopping and selecting another year affects only the
+// next registration, and the persisted value survives reopening.
+func TestVersionChangeRequiresStop(t *testing.T) {
+	platform, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
 	}
-	platform, media := listen(), listen()
+	t.Cleanup(func() { _ = platform.Close() })
 	cfg := Config{Server: platform.LocalAddr().String(), Platform: "34010000002000000001", Device: "34010000001110000001", Version: "2016"}
 	s, err := OpenSession(filepath.Join(t.TempDir(), "simulator.toml"), cfg)
 	if err != nil {
@@ -97,64 +93,47 @@ func TestHotVersionSwitchPreservesRTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.device = dev
-	read := func(c *net.UDPConn) ([]byte, *net.UDPAddr) {
+	read := func() (string, *net.UDPAddr) {
 		t.Helper()
-		if err := c.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		if err := platform.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		buf := make([]byte, 8192)
-		n, addr, err := c.ReadFromUDP(buf)
+		n, addr, err := platform.ReadFromUDP(buf)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return buf[:n], addr
+		return string(buf[:n]), addr
 	}
-	reg, addr := read(platform)
-	send := func(msg string) {
-		t.Helper()
-		if _, err := platform.WriteToUDP([]byte(msg), addr); err != nil {
-			t.Fatal(err)
-		}
+	reg, addr := read()
+	if !strings.Contains(reg, "X-GB-Ver: 2.0\r\n") {
+		t.Fatal(reg)
 	}
-	respond := func(reg []byte) {
-		_, headers, _ := strings.Cut(string(reg), "\r\n")
-		send("SIP/2.0 200 OK\r\n" + headers)
+	_, headers, _ := strings.Cut(reg, "\r\n")
+	if _, err := platform.WriteToUDP([]byte("SIP/2.0 200 OK\r\n"+headers), addr); err != nil {
+		t.Fatal(err)
 	}
-	respond(reg)
-	sdp := fmt.Sprintf("v=0\r\ns=Play\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=video %d RTP/AVP 96\r\na=rtpmap:96 PS/90000\r\ny=0000000123\r\n", media.LocalAddr().(*net.UDPAddr).Port)
-	request := func(method, body string) {
-		send(fmt.Sprintf("%s sip:34010000001320000001@127.0.0.1 SIP/2.0\r\nCall-ID: hot-live\r\nCSeq: 1 %s\r\nContent-Length: %d\r\n\r\n%s", method, method, len(body), body))
+	for deadline := time.Now().Add(2 * time.Second); !dev.State().Registered && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 	}
-	request("INVITE", sdp)
-	ack, _ := read(platform)
-	if !strings.Contains(string(ack), "X-GB-Ver: 2.0\r\n") {
-		t.Fatalf("old version missing: %s", ack)
+	if !dev.State().Registered {
+		t.Fatal("registration did not complete")
 	}
-	request("ACK", "")
-	before, mediaAddr := read(media)
-	dev.mu.Lock()
-	live := dev.streams["hot-live"]
-	dev.mu.Unlock()
-	if live == nil {
-		t.Fatal("stream not active")
+	if err := s.SetVersion("2022"); err == nil || s.Status().Config.Version != "2016" {
+		t.Fatal("running version change was unexpectedly accepted")
+	}
+	if err := platform.SetReadDeadline(time.Now().Add(150 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := platform.ReadFromUDP(make([]byte, 8192)); n != 0 || err == nil {
+		t.Fatal("unexpected SIP packet after rejected change")
+	}
+	s.Stop()
+	unregister, _ := read()
+	if !strings.Contains(unregister, "Expires: 0\r\n") || !strings.Contains(unregister, "X-GB-Ver: 2.0\r\n") {
+		t.Fatalf("unexpected deregistration: %s", unregister)
 	}
 	if err := s.SetVersion("2022"); err != nil {
 		t.Fatal(err)
-	}
-	renew, renewAddr := read(platform)
-	if !strings.HasPrefix(string(renew), "REGISTER ") || !strings.Contains(string(renew), "X-GB-Ver: 3.0\r\n") || !strings.Contains(string(renew), "Expires: 3600\r\n") || renewAddr.String() != addr.String() {
-		t.Fatalf("expected renewal on same connection: %s", renew)
-	}
-	respond(renew)
-	after, afterAddr := read(media)
-	if afterAddr.String() != mediaAddr.String() || binary.BigEndian.Uint32(after[8:]) != 123 || binary.BigEndian.Uint16(after[2:]) != binary.BigEndian.Uint16(before[2:])+1 {
-		t.Fatalf("RTP socket, SSRC or sequence changed after switch")
-	}
-	dev.mu.Lock()
-	sameStream := dev.streams["hot-live"] == live && dev.cfg.Version == "2022"
-	dev.mu.Unlock()
-	if !sameStream || !s.Status().Running || !s.Status().Registered || s.Status().Config.Version != "2022" {
-		t.Fatalf("active session changed: %+v", s.Status())
 	}
 	reopened, err := OpenSession(s.path, Config{})
 	if err != nil {
@@ -162,11 +141,15 @@ func TestHotVersionSwitchPreservesRTP(t *testing.T) {
 	}
 	t.Cleanup(reopened.Close)
 	if reopened.Status().Config.Version != "2022" {
-		t.Fatal("switch was not persisted")
+		t.Fatal("new version was not persisted")
 	}
-	request("BYE", "")
-	bye, _ := read(platform)
-	if !strings.Contains(string(bye), "X-GB-Ver: 3.0\r\n") {
-		t.Fatalf("new version missing from later response: %s", bye)
+	second, err := Start(reopened.Status().Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(second.Close)
+	next, _ := read()
+	if !strings.Contains(next, "X-GB-Ver: 3.0\r\n") {
+		t.Fatal(next)
 	}
 }

@@ -128,13 +128,13 @@ func (s *Session) SaveConfig(cfg Config, password *string) error {
 	return s.save(next)
 }
 
-// SetVersion persists only the protocol declaration and updates a running
-// device without reopening its sockets or interrupting its media streams.
+// SetVersion persists the protocol declaration for the next registration.
+// Running devices must stop before changing their configuration.
 func (s *Session) SetVersion(version string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
-		return errors.New("模拟器已关闭")
+	if s.closed || s.device != nil {
+		return errors.New("请先停止模拟器")
 	}
 	if version != "2011" && version != "2016" && version != "2022" {
 		return errors.New("国标协议版本仅支持 2011、2016 或 2022")
@@ -144,13 +144,7 @@ func (s *Session) SetVersion(version string) error {
 	}
 	next := s.settings
 	next.Config.Version = version
-	if err := s.save(next); err != nil {
-		return err
-	}
-	if s.device != nil {
-		s.device.setVersion(version)
-	}
-	return nil
+	return s.save(next)
 }
 
 func (s *Session) Start(tool string) error { return s.StartLocal(tool, "", "") }

@@ -78,7 +78,7 @@ function render(s){
  tag('reg',s.Registered,s.Registered?'已注册':s.Running?'等待注册':'未注册')
  tag('sub',s.Subscribed,s.Subscribed?'目录已订阅':'目录未订阅')
  tag('live',s.Streams>0,s.Streams+' 路推流')
- for(const input of form.querySelectorAll('input'))input.disabled=s.Running
+ for(const input of form.querySelectorAll('input,select'))input.disabled=s.Running || (input.name==='Version' && changingVersion)
  $('control').textContent=s.Running?'注销并停止':'注册设备'
  $('control').className=s.Running?'danger':'primary'
  $('add').disabled=false
@@ -125,7 +125,7 @@ form.elements.Version.onchange=async()=>{
  form.elements.Version.disabled=true
  const ok=await call('version',{Version:form.elements.Version.value})
  if(!ok)form.elements.Version.value=current.Config?.Version||'2022'
- form.elements.Version.disabled=false
+ form.elements.Version.disabled=Boolean(current.Running)
  changingVersion=false
 }
 $('source').onclick=async()=>{

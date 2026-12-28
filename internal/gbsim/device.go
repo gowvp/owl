@@ -189,19 +189,6 @@ func (d *Device) contact() string {
 	return "<sip:" + d.cfg.Device + "@" + d.conn.LocalAddr().String() + ">"
 }
 
-// setVersion only changes the advertised header. Renew registration so
-// platforms that store the version from REGISTER can update it immediately.
-func (d *Device) setVersion(version string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed || d.cfg.Version == version {
-		return
-	}
-	d.cfg.Version = version
-	d.log("国标协议版本声明已切换 · %s", version)
-	d.register(3600)
-}
-
 func (d *Device) register(ttl int) {
 	d.nextRegister = time.Now().Add(10 * time.Second)
 	purpose := "注册"

@@ -123,33 +123,36 @@ func TestCatalogOverUDP(t *testing.T) {
 // Both declared protocol years register with the real Owl server, update the
 // device information and publish a catalog via the same simulator behavior.
 func TestSimulatorVersionRegisteredInOwl(t *testing.T) {
-	for _, version := range []string{"2022", "2016", "2011"} {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sql.Close() })
+	if err := db.AutoMigrate(&ipc.Device{}, &ipc.Channel{}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := conf.DefaultConfig()
+	cfg.Sip = conf.SIP{ID: "34010000002000000001", Host: "127.0.0.1", Password: "test"}
+	store := ipccache.NewCache(ipcdb.NewDB(db))
+	uni := uniqueid.NewCore(uniqueiddb.NewDB(db).AutoMigrate(true), 5)
+	// One platform instance avoids unrelated global SIP server teardown races
+	// while registering each version as a distinct online device.
+	srv, stop := gbs.NewServer(&cfg, ipc.NewAdapter(store, uni), sms.Core{})
+	t.Cleanup(stop)
+	for i, version := range []string{"2022", "2016", "2011"} {
 		t.Run(version, func(t *testing.T) {
-			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			sql, err := db.DB()
-			if err != nil {
-				t.Fatal(err)
-			}
-			sql.SetMaxOpenConns(1)
-			t.Cleanup(func() { _ = sql.Close() })
-			if err := db.AutoMigrate(&ipc.Device{}, &ipc.Channel{}); err != nil {
-				t.Fatal(err)
-			}
-			cfg := conf.DefaultConfig()
-			cfg.Sip = conf.SIP{ID: "34010000002000000001", Host: "127.0.0.1", Password: "test"}
-			store := ipccache.NewCache(ipcdb.NewDB(db))
-			uni := uniqueid.NewCore(uniqueiddb.NewDB(db).AutoMigrate(true), 5)
-			srv, stop := gbs.NewServer(&cfg, ipc.NewAdapter(store, uni), sms.Core{})
-			t.Cleanup(stop)
-			const id = "34010000001110000001"
+			prefix := fmt.Sprintf("340100%04d", i)
+			id := prefix + "1110000001"
 			dev, err := Start(Config{Version: version, Server: fmt.Sprintf("127.0.0.1:%d", srv.UDPConn().LocalAddr().(*net.UDPAddr).Port), Platform: cfg.Sip.ID, Device: id, Password: cfg.Sip.Password})
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(dev.Close)
+			defer dev.Close()
 			for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(40 * time.Millisecond) {
 				var device ipc.Device
 				var channel ipc.Channel
@@ -157,18 +160,13 @@ func TestSimulatorVersionRegisteredInOwl(t *testing.T) {
 					device.IsOnline && device.Ext.GBVersion == version && device.Ext.Manufacturer == "GoWVP" && device.Ext.Model == "owl" &&
 					channel.Ext.Manufacturer == "GoWVP" && channel.Ext.Model == "owl" {
 					t.Logf("registered %s/GoWVP/owl; catalog channel metadata matches", version)
-					next := "2016"
-					if version != "2022" {
-						next = "2022"
-					}
-					dev.setVersion(next)
-					for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(40 * time.Millisecond) {
-						if db.Where("device_id=?", id).Take(&device).Error == nil && device.IsOnline && device.Ext.GBVersion == next {
-							t.Logf("live renewal updated platform to %s without unregister", next)
+					dev.Close()
+					for until := time.Now().Add(3 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+						if db.Where("device_id=?", id).Take(&device).Error == nil && !device.IsOnline {
 							return
 						}
 					}
-					t.Fatalf("hot switch did not update platform: %+v", device.Ext)
+					t.Fatal("device did not unregister")
 				}
 			}
 			var device ipc.Device
