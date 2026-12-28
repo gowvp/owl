@@ -7,7 +7,6 @@ import (
 	"github.com/gowvp/owl/internal/core/sms"
 	"github.com/gowvp/owl/internal/core/sms/stores/smsdb"
 	"github.com/ixugo/goddd/pkg/orm"
-	"github.com/ixugo/goddd/pkg/reason"
 	"github.com/ixugo/goddd/pkg/web"
 	"gorm.io/gorm"
 )
@@ -74,18 +73,7 @@ func (a SmsAPI) getMediaServer(c *gin.Context, in *mediaServerIDInput) (any, err
 }
 
 func (a SmsAPI) updateMediaServer(c *gin.Context, in *updateMediaServerInput) (any, error) {
-	out, err := a.smsCore.UpdateMediaServer(c.Request.Context(), &in.EditMediaServerInput, in.ID)
-	if err != nil {
-		return nil, err
-	}
-	if err := a.uc.Conf.Update(func(next *conf.Bootstrap) error {
-		next.Media.IP, next.Media.SDPIP, next.Media.Secret = out.IP, out.SDPIP, out.Secret
-		next.Media.WebHookIP, next.Media.Type = out.HookIP, out.Type
-		return nil
-	}); err != nil {
-		return nil, reason.ErrServer.WithMsg("保存配置失败")
-	}
-	return out, nil
+	return a.smsCore.UpdateMediaServer(c.Request.Context(), &in.EditMediaServerInput, in.ID)
 }
 
 func (a SmsAPI) createMediaServer(c *gin.Context, in *sms.AddMediaServerInput) (any, error) {

@@ -17,6 +17,7 @@ type StopEngine func(context.Context) error
 // any resources it acquired; the previous engine may need the same ports.
 type EngineOperations struct {
 	Check func(EngineMode) error
+	Probe func(context.Context, EngineMode) error
 	Start func(context.Context, EngineMode) (StopEngine, error)
 	Save  func(EngineMode) error
 }
@@ -25,6 +26,7 @@ type EngineOperations struct {
 type EngineSwitch struct {
 	mu     sync.Mutex
 	check  func(EngineMode) error
+	probe  func(context.Context, EngineMode) error
 	start  func(context.Context, EngineMode) (StopEngine, error)
 	save   func(EngineMode) error
 	active EngineMode
@@ -32,7 +34,7 @@ type EngineSwitch struct {
 }
 
 func NewEngineSwitch(ops EngineOperations) *EngineSwitch {
-	return &EngineSwitch{check: ops.Check, start: ops.Start, save: ops.Save}
+	return &EngineSwitch{check: ops.Check, probe: ops.Probe, start: ops.Start, save: ops.Save}
 }
 
 // Active is the selected runtime, not proof that a remote service is reachable.
@@ -65,6 +67,16 @@ func (s *EngineSwitch) Switch(ctx context.Context, target EngineMode) error {
 	if s.active == target {
 		return s.save(target)
 	}
+	// Only an explicit switch probes the remote target. Startup and recovery
+	// keep their existing reconnect behavior.
+	if s.probe != nil {
+		if err := s.probe(ctx, target); err != nil {
+			return fmt.Errorf("%w: %w", ErrEngineProbeFailed, err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	previous := s.active
 	if err := s.deactivate(ctx); err != nil {
 		return fmt.Errorf("停止当前流媒体引擎失败: %w", err)
@@ -83,6 +95,8 @@ func (s *EngineSwitch) Switch(ctx context.Context, target EngineMode) error {
 	}
 	return nil
 }
+
+var ErrEngineProbeFailed = errors.New("目标媒体引擎预检失败")
 
 const engineRecoveryTimeout = 15 * time.Second
 

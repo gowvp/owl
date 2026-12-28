@@ -43,6 +43,10 @@ func (d *engineDriver) Connect(_ context.Context, node *sms.MediaServer) error {
 	return nil
 }
 
+func (d *engineDriver) ProbeRemote(ctx context.Context, node *sms.MediaServer) error {
+	return d.Connect(ctx, node)
+}
+
 // Setup 记录实际传递给引擎的回调，用于核对回环地址。
 func (d *engineDriver) Setup(_ context.Context, _ *sms.MediaServer, hook string) error {
 	d.hook.Store(&hook)

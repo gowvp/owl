@@ -41,6 +41,7 @@ func (n *NodeManager) StartEngine(host EngineHost) {
 			}
 			return nil
 		},
+		Probe: n.probeEngine,
 		Start: n.attachEngine,
 		Save: func(mode EngineMode) error {
 			if err := host.Context.Err(); err != nil {
@@ -91,6 +92,10 @@ func (n *NodeManager) SwitchEngine(target EngineMode, confirm bool) (EngineStatu
 	err := n.engines.Switch(n.host.Context, target)
 	if errors.Is(err, ErrEngineUnavailable) {
 		return EngineStatus{}, reason.ErrBadRequest.WithMsg("引擎无效、未配置或未安装")
+	}
+	if errors.Is(err, ErrEngineProbeFailed) {
+		slog.Warn("目标媒体引擎预检失败", "mode", target, "err", err)
+		return EngineStatus{}, reason.ErrServer.WithMsg("目标媒体引擎无法连接或鉴权失败，当前引擎和配置保持不变")
 	}
 	status := n.EngineStatus()
 	if err != nil {

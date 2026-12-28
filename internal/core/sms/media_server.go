@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/gowvp/owl/internal/conf"
+
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
 	"github.com/jinzhu/copier"
@@ -77,11 +79,23 @@ func (c Core) UpdateMediaServer(ctx context.Context, in *EditMediaServerInput, i
 	if !ValidReceiveAddress(in.SDPIP) {
 		return nil, reason.ErrBadRequest.WithMsg("请填写设备可达的国标收流地址（IPv4 或主机名）")
 	}
+	// Serialize target endpoint edits with switch preflight/commit.
+	if c.engines != nil {
+		c.engines.mu.Lock()
+		defer c.engines.mu.Unlock()
+	}
 	out := MediaServer{ID: id}
 	if err := c.storer.MediaServer().Update(ctx, &out, func(b *MediaServer) error {
 		return copier.Copy(b, in)
 	}); err != nil {
 		return nil, reason.ErrDB.Withf(`Update err[%s]`, err.Error())
+	}
+	if err := c.config.Update(func(next *conf.Bootstrap) error {
+		next.Media.IP, next.Media.SDPIP, next.Media.Secret = out.IP, out.SDPIP, out.Secret
+		next.Media.WebHookIP, next.Media.Type = out.HookIP, out.Type
+		return nil
+	}); err != nil {
+		return nil, reason.ErrServer.WithMsg("保存配置失败")
 	}
 	return &out, nil
 }

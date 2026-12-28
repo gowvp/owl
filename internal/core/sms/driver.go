@@ -19,6 +19,9 @@ type Driver interface {
 	// Connect 测试连接并获取初始信息 (对应目前的 connection 方法中的部分逻辑)
 	Connect(ctx context.Context, ms *MediaServer) error
 
+	// ProbeRemote 只读验证远程 API，不读取内置管理配置，也不修改运行时。
+	ProbeRemote(ctx context.Context, ms *MediaServer) error
+
 	// Setup 下发配置到流媒体服务 (对应目前的 connection 方法中的配置逻辑)
 	Setup(ctx context.Context, ms *MediaServer, webhookURL string) error
 
