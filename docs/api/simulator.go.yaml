@@ -49,8 +49,8 @@ paths:
       responses: *state
   /simulator/version:
     put:
-      summary: 立即切换国标协议声明版本
-      description: 选择后立即持久化并改变后续 SIP X-GB-Ver；运行中主动续注册，不停止媒体推流或改变协议能力。
+      summary: 保存国标协议声明版本
+      description: 仅允许模拟器停止后修改；选择后立即持久化，下次注册使用新 X-GB-Ver，不改变协议能力、不补发注册。
       requestBody:
         required: true
         content:
