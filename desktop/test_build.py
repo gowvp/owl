@@ -65,6 +65,51 @@ class PlayerBundleTests(unittest.TestCase):
             for name, data in files.items():
                 self.assertEqual((assets / name).read_bytes(), data)
 
+    def test_pinned_web_release_fail_closed(self):
+        tag = "v1.6.9"
+        sha = "1" * 40
+        url = f"https://github.com/{build.WEB_REPO}/releases/download/{tag}/www.zip"
+        fixture = io.BytesIO()
+        with zipfile.ZipFile(fixture, "w") as archive:
+            archive.writestr("www/index.html", "reviewed")
+            archive.writestr("www/favicon.ico", "icon")
+        archive_bytes = fixture.getvalue()
+        digest = hashlib.sha256(archive_bytes).hexdigest()
+        pin = {"commit": sha, "sha256": digest}
+        release = {"tag_name": tag, "body": f"提交 {sha}", "draft": False,
+                   "prerelease": False, "assets": [{"name": "www.zip",
+                   "digest": "sha256:" + digest, "state": "uploaded",
+                   "browser_download_url": url}]}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.dict(os.environ, {"OWL_BUILD_VERSION": tag}), patch.object(build, "WEB_RELEASE_PINS", {}):
+                with self.assertRaisesRegex(ValueError, "requires its exact"):
+                    build.download_web_frontend(SimpleNamespace(web_tag="latest"), root, root)
+                with self.assertRaisesRegex(ValueError, "missing exact"):
+                    build.download_web_frontend(SimpleNamespace(web_tag=None), root, root)
+            with patch.object(build, "WEB_RELEASE_PINS", {tag: pin}):
+                for name, commit, actual_release, data, expected in [
+                    ("wrong tag commit", {"sha": "2" * 40}, release, archive_bytes, "pinned commit"),
+                    ("wrong workflow commit", {"sha": sha}, release | {"body": "wrong"}, archive_bytes, "workflow commit"),
+                    ("draft", {"sha": sha}, release | {"draft": True}, archive_bytes, "not published"),
+                    ("wrong digest metadata", {"sha": sha}, release | {"assets": [release["assets"][0] | {"digest": "sha256:" + "2" * 64}]}, archive_bytes, "digest differs"),
+                    ("wrong URL", {"sha": sha}, release | {"assets": [release["assets"][0] | {"browser_download_url": "https://example.com/www.zip"}]}, archive_bytes, "unexpected Web release asset URL"),
+                    ("wrong bytes", {"sha": sha}, release, b"tampered", "SHA256 mismatch"),
+                    ("success", {"sha": sha}, release, archive_bytes, None),
+                ]:
+                    with self.subTest(name=name):
+                        def fetch(*args):
+                            Path(args[-1]).write_bytes(data)
+                        with patch.object(build, "get_json", side_effect=[commit, actual_release]), patch.object(build, "run", side_effect=fetch):
+                            if expected:
+                                with self.assertRaisesRegex(ValueError, expected):
+                                    build.pinned_web_asset(tag, root / "www.zip")
+                            else:
+                                source = build.pinned_web_asset(tag, root / "www.zip")
+                                self.assertEqual(source["commit"], sha)
+                                self.assertEqual(source["digest"], "sha256:" + digest)
+                                self.assertEqual((root / "www.zip").read_bytes(), archive_bytes)
+
     def test_thin_macos_arm64(self):
         arm = struct.pack("<II", 0xfeedfacf, 0x100000c) + bytes(24)
         intel = struct.pack("<II", 0xfeedfacf, 0x1000007) + bytes(24)

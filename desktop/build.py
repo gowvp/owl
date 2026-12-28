@@ -23,6 +23,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = {("windows", "amd64"), ("linux", "amd64"), ("linux", "arm64"), ("darwin", "arm64")}
 WEB_REPO = "gowvp/gb28181_web"
+# Releases here must use the exact reviewed Web commit and verified archive digest.
+WEB_RELEASE_PINS = {}
+REQUIRE_WEB_PIN = {"v1.6.9"}
 MPV_REPO = "jason-yau/mpv-prebuilt"
 MPV_TAG = "20260906162952"
 SDL_VERSION = "2.32.10"
@@ -81,10 +84,42 @@ def release_asset(repo, tag, filename, dest):
             "digest": asset["digest"]}
 
 
+def pinned_web_asset(tag, archive):
+    pin = WEB_RELEASE_PINS.get(tag)
+    if not pin or not re.fullmatch(r"[0-9a-f]{40}", pin.get("commit", "")) or not re.fullmatch(r"[0-9a-f]{64}", pin.get("sha256", "")):
+        raise ValueError(f"missing exact Web commit/SHA256 pin for {tag}")
+    commit = get_json(f"repos/{WEB_REPO}/commits/{tag}")
+    if commit.get("sha") != pin["commit"]:
+        raise ValueError(f"Web tag {tag} does not resolve to the pinned commit")
+    release = get_json(f"repos/{WEB_REPO}/releases/tags/{tag}")
+    if release.get("tag_name") != tag or release.get("draft") or release.get("prerelease"):
+        raise ValueError(f"Web release {tag} is not published")
+    # The existing Web tag workflow records its checked-out SHA in the release body.
+    if f"提交 {pin['commit']}" not in release.get("body", "").splitlines():
+        raise ValueError(f"Web release {tag} does not record the pinned workflow commit")
+    matches = [asset for asset in release.get("assets", [])
+               if asset.get("name") == "www.zip" and asset.get("state") == "uploaded"]
+    if len(matches) != 1 or matches[0].get("digest") != "sha256:" + pin["sha256"]:
+        raise ValueError(f"Web release {tag} asset digest differs from the pin")
+    url = f"https://github.com/{WEB_REPO}/releases/download/{tag}/www.zip"
+    if matches[0].get("browser_download_url") != url:
+        raise ValueError(f"unexpected Web release asset URL for {tag}")
+    download(url, archive, pin["sha256"])
+    return {"repo": WEB_REPO, "tag": tag, "asset": "www.zip",
+            "digest": "sha256:" + pin["sha256"], "commit": pin["commit"]}
+
+
 def download_web_frontend(args, tmp, assets):
     """Reuse the upstream Release www.zip byte-for-byte; no frontend rebuild."""
     archive = tmp / "www.zip"
-    source = release_asset(WEB_REPO, args.web_tag or "latest", "www.zip", archive)
+    version = os.getenv("OWL_BUILD_VERSION") or git("describe", "--tags", "--exact-match", default="")
+    tag = args.web_tag or (version if version in REQUIRE_WEB_PIN else "latest")
+    if version in REQUIRE_WEB_PIN and tag != version:
+        raise ValueError(f"Owl {version} requires its exact versioned Web package")
+    if tag in REQUIRE_WEB_PIN or tag in WEB_RELEASE_PINS:
+        source = pinned_web_asset(tag, archive)
+    else:
+        source = release_asset(WEB_REPO, tag, "www.zip", archive)
     stage = tmp / "web"
     unpack(archive, stage)
     www = stage / "www"
