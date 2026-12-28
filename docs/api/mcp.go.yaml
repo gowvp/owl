@@ -4,6 +4,18 @@ info:
   version: 1.6.9
 security: [{bearerAuth: []}]
 paths:
+  /install/mcp:
+    get:
+      security: []
+      summary: Owl MCP 安装指引
+      description: 公开静态纯文本安装流程，不含密钥或 API 文档数据。客户端从用户提供的安装 URL 推导同源 MCP 地址，并向用户安全索取 Token。
+      responses:
+        "200":
+          description: 安装指引
+          content:
+            text/plain:
+              schema: {type: string}
+        "400": {description: 不允许在 URL 中传递 Token}
   /mcp:
     post:
       summary: Streamable HTTP MCP
