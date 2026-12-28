@@ -26,7 +26,7 @@ paths:
     put:
       summary: 保存设备配置
       description: |
-        2026-12-28：新增可选 Version（2016/2022），仅影响 SIP X-GB-Ver 声明，不改变模拟能力。
+        2026-12-28：新增可选 Version（2022/2016/2011），仅影响 SIP X-GB-Ver 声明，不改变模拟能力。
         省略时保留已选版本，旧配置默认 2022。
       requestBody:
         required: true
@@ -44,8 +44,25 @@ paths:
                   description: 省略保留原值；空字符串清除
                 Version:
                   type: string
-                  enum: ["2016", "2022"]
-                  description: 国标协议声明版本，2016 对应 X-GB-Ver 2.0，2022 对应 3.0；省略保留原值。
+                  enum: ["2022", "2016", "2011"]
+                  description: 国标协议声明版本，2022 对应 X-GB-Ver 3.0，2016 对应 2.0，2011 对应 1.0；省略保留原值。
+      responses: *state
+  /simulator/version:
+    put:
+      summary: 立即切换国标协议声明版本
+      description: 选择后立即持久化并改变后续 SIP X-GB-Ver；运行中主动续注册，不停止媒体推流或改变协议能力。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [Version]
+              properties:
+                Version:
+                  type: string
+                  enum: ["2022", "2016", "2011"]
+                  description: 2022 对应 X-GB-Ver 3.0，2016 对应 2.0，2011 对应 1.0。
       responses: *state
   /simulator/start:
     post:
@@ -116,7 +133,7 @@ components:
             Device: {type: string}
             Password: {type: string, description: 固定为空，不回传密码}
             SubscriptionSeconds: {type: integer}
-            Version: {type: string, enum: ["2016", "2022"], default: "2022", description: 当前国标协议声明版本}
+            Version: {type: string, enum: ["2022", "2016", "2011"], default: "2022", description: 当前国标协议声明版本}
         Channels:
           type: array
           items:
