@@ -27,14 +27,16 @@ p{color:#758297;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13
 /* Keep the two transport options visible; native radio inputs retain keyboard and disabled behavior. */
 .transport{border:0;padding:0;margin:14px 0;color:#657489;font-size:13px}
 .transport legend{padding:0;margin-bottom:5px}.transport-buttons{display:inline-flex}
-.transport-buttons label{position:relative;margin:0;color:#222;cursor:pointer}
+.transport-buttons label{position:relative;margin:0;color:#737373;cursor:pointer}
 .transport-buttons input{position:absolute;width:1px;height:1px;opacity:0;margin:0;padding:0}
 .transport-buttons span{display:block;padding:8px 18px;border:1px solid #d4d4d4;background:#fff}
 .transport-buttons label:first-child span{border-radius:8px 0 0 8px}
-.transport-buttons label:last-child span{border-radius:0 8px 8px 0;border-left:0}
-.transport-buttons input:checked+span{background:#222;color:#fff;border-color:#222}
+.transport-buttons label:last-child span{border-radius:0 8px 8px 0;margin-left:-1px}
+.transport-buttons label:has(input:checked){z-index:1}
+.transport-buttons input:checked+span{background:#fff;color:#222;border-color:#222}
 .transport-buttons input:focus-visible+span{outline:2px solid #737373;outline-offset:2px}
-.transport-buttons input:disabled+span{opacity:.48;cursor:default}
+.transport-buttons input:disabled+span{background:#f5f5f5;color:#a3a3a3;cursor:default}
+.transport-buttons input:disabled:checked+span{border-color:#858585;color:#858585}
 </style>
 <header><div><strong>Owl · 设备模拟器</strong><small id="version"></small></div>
 <div class="row"><span id="reg" class="tag">未注册</span><span id="sub" class="tag">未订阅</span><span id="live" class="tag">0 路推流</span></div></header>
