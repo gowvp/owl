@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -274,7 +275,15 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 							if tc.rtspTransport != "" {
 								args = append(args, "-rtsp_transport", tc.rtspTransport)
 							}
-							args = append(args, "-i", tc.url, "-map", "0:v:0", "-an", "-frames:v", "30", "-threads", "1", "-f", "framemd5", "-")
+							// FLV/RTMP probing defaults are unsuitable for some
+							// low bitrate, video-only HEVC live streams. Use a
+							// bounded probe and verify actual decoding, not just
+							// stream registration. The raw tag gate below also
+							// checks that no bogus audio track is advertised.
+							if tc.name == "HTTP-FLV" || tc.name == "RTMP" {
+								args = append(args, "-analyzeduration", "1000000", "-probesize", "100000")
+							}
+							args = append(args, "-i", tc.url, "-map", "0:v:0", "-an", "-frames:v", "50", "-threads", "1", "-f", "framemd5", "-")
 							cmd := exec.CommandContext(decodeCtx, ffmpeg, args...)
 							var stderr bytes.Buffer
 							cmd.Stderr = &stderr
@@ -285,8 +294,8 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 									frames++
 								}
 							}
-							if err != nil || frames != 30 || !strings.Contains(stderr.String(), "Video: "+codec) {
-								err = fmt.Errorf("frame decode %d/30: %v (%s)", frames, err, strings.ReplaceAll(stderr.String(), tc.url, "[fixture URL]"))
+							if err != nil || frames != 50 || !strings.Contains(stderr.String(), "Video: "+codec) {
+								err = fmt.Errorf("frame decode %d/50: %v (%s)", frames, err, strings.ReplaceAll(stderr.String(), tc.url, "[fixture URL]"))
 							}
 							results <- result{tc.name, frames, err}
 						}()
@@ -298,6 +307,9 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 						} else {
 							t.Logf("%s %s %d decoded frames", r.name, codec, r.frames)
 						}
+					}
+					if codec == "hevc" {
+						inspectOwlHEVCFLV(t, ctx, addr.FLV)
 					}
 					jcall(t, "GET", "/simulator", nil, &status)
 					network := "udp4"
@@ -318,4 +330,94 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 			}
 		})
 	}
+}
+
+// inspectOwlHEVCFLV independently checks actual live transport data after
+// the five decoders terminate. The simulator copies only the selected video
+// track; no silent or falsely advertised audio track should appear.
+func inspectOwlHEVCFLV(t *testing.T, parent context.Context, rawURL string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		t.Fatal("raw FLV request creation failed")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("raw FLV request failed: %v", strings.ReplaceAll(err.Error(), rawURL, "[fixture URL]"))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("raw FLV HTTP %d", resp.StatusCode)
+	}
+	reader := io.LimitReader(resp.Body, 8<<20)
+	var header [13]byte
+	if _, err = io.ReadFull(reader, header[:]); err != nil {
+		t.Fatalf("raw FLV header: %v", err)
+	}
+	if string(header[:3]) != "FLV" || header[3] != 1 || header[4] != 1 || binary.BigEndian.Uint32(header[5:9]) != 9 || binary.BigEndian.Uint32(header[9:13]) != 0 {
+		t.Fatalf("invalid video-only FLV header: %x", header)
+	}
+	var seq, key, frames, advanced int
+	var previous uint32
+	for frames < 50 || key == 0 {
+		var tag [11]byte
+		if _, err = io.ReadFull(reader, tag[:]); err != nil {
+			t.Fatalf("raw FLV tags: %v frames=%d", err, frames)
+		}
+		n := int(tag[1])<<16 | int(tag[2])<<8 | int(tag[3])
+		if n < 1 || n > 2<<20 {
+			t.Fatalf("invalid raw FLV tag length %d", n)
+		}
+		data := make([]byte, n)
+		if _, err = io.ReadFull(reader, data); err != nil {
+			t.Fatalf("raw FLV tag payload: %v", err)
+		}
+		var size [4]byte
+		if _, err = io.ReadFull(reader, size[:]); err != nil || binary.BigEndian.Uint32(size[:]) != uint32(n+11) {
+			t.Fatalf("raw FLV incorrect previous tag size: %v", err)
+		}
+		switch tag[0] {
+		case 8:
+			t.Fatal("video-only simulator falsely emitted an audio tag")
+		case 18:
+			if bytes.Contains(data, []byte("audiocodecid")) {
+				t.Fatal("video-only metadata advertises an audio codec")
+			}
+		case 9:
+			if n < 6 || data[0]&0x80 == 0 || string(data[1:5]) != "hvc1" {
+				t.Fatal("FLV video tag not Enhanced HEVC")
+			}
+			switch data[0] & 0x0f {
+			case 0:
+				if n < 28 || data[5] != 1 {
+					t.Fatal("missing HEVC configuration record")
+				}
+				seq++
+			case 1, 3:
+				if seq == 0 {
+					t.Fatal("HEVC coded frames precede sequence header")
+				}
+				ts := uint32(tag[7])<<24 | uint32(tag[4])<<16 | uint32(tag[5])<<8 | uint32(tag[6])
+				if frames > 0 {
+					if ts < previous {
+						t.Fatalf("FLV DTS regressed: %d -> %d", previous, ts)
+					}
+					if ts > previous {
+						advanced++
+					}
+				}
+				previous = ts
+				frames++
+				if (data[0]>>4)&7 == 1 {
+					key++
+				}
+			}
+		}
+	}
+	if advanced == 0 {
+		t.Fatal("FLV DTS never advanced")
+	}
+	t.Logf("raw HTTP-FLV: video-only Enhanced HEVC, sequence=%d key=%d frames=%d DTS advancing=%d", seq, key, frames, advanced)
 }
