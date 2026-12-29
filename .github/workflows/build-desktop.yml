@@ -6,45 +6,119 @@ on:
       targets:
         description: Platforms to build
         type: choice
-        options:
-          - all
-          - windows
-          - windows-macos
-          - macos
-        default: all
+        options: [macos]
+        default: macos
       release_tag:
-        description: Existing Release tag to repair (empty = Actions artifacts only)
+        description: Existing release tag to repair
         type: string
-        required: false
-  release:
-    types: [published]
+        required: true
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
-  desktop:
-    # Preserve complete packages already verified and attached to a draft.
-    if: >-
-      github.event_name != 'release' ||
-      !contains(github.event.release.assets.*.name, 'owl-desktop-linux-amd64.tar.gz') ||
-      !contains(github.event.release.assets.*.name, 'owl-desktop-linux-arm64.tar.gz') ||
-      !contains(github.event.release.assets.*.name, 'owl-desktop-windows-amd64.zip') ||
-      !contains(github.event.release.assets.*.name, 'owl-desktop-darwin-arm64.dmg')
-    strategy:
-      fail-fast: false
-      matrix:
-        include: >-
-          ${{ fromJSON(inputs.targets == 'macos' &&
-          '[{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]' ||
-          inputs.targets == 'windows' &&
-          '[{"runner":"windows-2022","goos":"windows","goarch":"amd64"}]' ||
-          inputs.targets == 'windows-macos' &&
-          '[{"runner":"windows-2022","goos":"windows","goarch":"amd64"},{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]' ||
-          '[{"runner":"windows-2022","goos":"windows","goarch":"amd64"},{"runner":"ubuntu-24.04","goos":"linux","goarch":"amd64"},{"runner":"ubuntu-24.04-arm","goos":"linux","goarch":"arm64"},{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]') }}
-    uses: ./.github/workflows/desktop-target.yml
-    with:
-      runner: ${{ matrix.runner }}
-      goos: ${{ matrix.goos }}
-      goarch: ${{ matrix.goarch }}
-      release_tag: ${{ inputs.release_tag || '' }}
+  # Temporary dispatch branch; only recover the missing Mac desktop.
+  recover-mac:
+    if: github.event_name == 'workflow_dispatch' && inputs.targets == 'macos' && inputs.release_tag == 'v1.6.12'
+    runs-on: macos-26
+    env:
+      OWL_GITHUB_TOKEN: ${{ github.token }}
+      OWL_WEB_TAG: v1.6.12
+      OWL_BUILD_VERSION: v1.6.12
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v1.6.12
+          persist-credentials: false
+      - name: Verify released tree and original official runner termination
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = 68015850aaa673c22e016f07cbdd3b02c2e7cc56
+          test -z "$(git status --porcelain)"
+          test "$(gh api repos/gowvp/owl/actions/jobs/162431551403 --jq '.status + "/" + .conclusion')" = completed/cancelled
+          test "$(gh release view v1.6.12 --repo gowvp/owl --json isDraft,tagName --jq '.isDraft == false and .tagName == "v1.6.12"')" = true
+          test "$(gh api repos/gowvp/owl/actions/artifacts/18136288199 --jq '.workflow_run.head_sha')" = 68015850aaa673c22e016f07cbdd3b02c2e7cc56
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test desktop configuration, update and parent-crash cleanup
+        run: |
+          go test -tags desktop,nomsgpack ./desktop/... ./internal/conf ./internal/app ./internal/bgproc
+          go test -tags desktop,nomsgpack ./internal/web/api -run '^TestDesktopUpgradeAdminOnly$'
+      - uses: actions/download-artifact@v4
+        with:
+          name: libmpv-darwin-arm64
+          path: player-sdk
+          run-id: 52501169907
+          github-token: ${{ github.token }}
+      - name: Verify official player payload
+        run: |
+          echo 'dbb5ae06cbe240bd4713e9c91e0735b72cbbb24b9c1952106e76d453abc8618f  player-sdk/libmpv-0.41.0-macos-arm64-lgpl-owl.tar.gz' | shasum -a 256 -c -
+      - uses: ./.github/actions/ffmpeg
+        with:
+          profile: snapshot
+      - name: Build and package
+        env:
+          OWL_MPV_DIR: player-sdk
+          OWL_MPV_SHA256: dbb5ae06cbe240bd4713e9c91e0735b72cbbb24b9c1952106e76d453abc8618f
+        run: |
+          python -m pip install Pillow lief==0.17.6
+          python -m unittest discover -s desktop -p test_build.py
+          git diff --exit-code
+          test "$(git rev-parse HEAD)" = 68015850aaa673c22e016f07cbdd3b02c2e7cc56
+          python desktop/build.py --smoke-test --goos darwin --goarch arm64
+      - name: Verify recovered package independently
+        shell: bash
+        run: |
+          pkg=build/desktop/owl-desktop-darwin-arm64.dmg
+          tmp=$(mktemp -d)
+          trap 'hdiutil detach "$tmp/mnt" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          mkdir "$tmp/mnt"
+          hdiutil verify "$pkg"
+          hdiutil attach -readonly -nobrowse -mountpoint "$tmp/mnt" "$pkg"
+          app="$tmp/mnt/owl.app"
+          binary="$app/Contents/MacOS/owl"
+          codesign --verify --deep --strict "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 1.6.12
+          file "$binary" | grep arm64
+          go version -m "$binary" > "$tmp/buildinfo"
+          grep 'vcs.revision=68015850aaa673c22e016f07cbdd3b02c2e7cc56' "$tmp/buildinfo"
+          grep 'vcs.modified=false' "$tmp/buildinfo"
+          grep 'github.com/gowvp/go-zlmediakit.*v0.1.2.*h1:xwBkCVKcrFRJD7uQuuII4W6+tMdcPLgf2Pjqe4zkzuQ=' "$tmp/buildinfo"
+          curl -fsSL --retry 2 -o "$tmp/www.zip" https://github.com/gowvp/gb28181_web/releases/download/v1.6.12/www.zip
+          echo "58087578e1b843f55dec179520dbaf29452f9ec3009f028c37d4fa76f9ec7828  $tmp/www.zip" | shasum -a 256 -c -
+          python - "$app" "$tmp/www.zip" <<'PY'
+          import hashlib, pathlib, re, subprocess, sys, zipfile
+          app = pathlib.Path(sys.argv[1]); roots = list(app.rglob('www')); assert len(roots) == 1
+          with zipfile.ZipFile(sys.argv[2]) as z:
+              expected = {n.removeprefix('www/'): hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist() if n.startswith('www/') and not n.endswith('/')}
+          actual = {p.relative_to(roots[0]).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in roots[0].rglob('*') if p.is_file()}
+          assert len(expected) == 21 and expected == actual
+          print('all 21 embedded Web file hashes match')
+          for p in app.rglob('*'):
+              if not p.is_file() or p.is_symlink(): continue
+              kind = subprocess.check_output(['file', str(p)], text=True)
+              if 'Mach-O' not in kind: continue
+              result = subprocess.check_output(['vtool', '-show-build', str(p)], text=True)
+              minos = re.findall(r'^\s*(?:minos|version)\s+(\d+\.\d+(?:\.\d+)?)\s*$', result, re.M)
+              assert minos and all(tuple(map(int, v.split('.')[:2])) <= (11,0) for v in minos), (p, result)
+              print(p.name, 'minOS', minos, kind.strip())
+          PY
+          shasum -a 256 "$pkg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: owl-desktop-darwin-arm64
+          path: build/desktop/owl-desktop-darwin-arm64.dmg
+          if-no-files-found: error
+      - name: Attach the verified missing asset without clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git ls-remote origin refs/tags/v1.6.12 | cut -f1)" = 68015850aaa673c22e016f07cbdd3b02c2e7cc56
+          gh release upload v1.6.12 build/desktop/owl-desktop-darwin-arm64.dmg --repo gowvp/owl
