@@ -56,7 +56,8 @@ def window_quadrants(im):
 
 def capture(data):
     label=data["codec"]+"-"+data["scenario"]
-    hwnd,rect=hwnd_for_process()
+    try: hwnd,rect=hwnd_for_process()
+    except Exception as e: return {"pass":False,"codec":data["codec"],"scenario":data["scenario"],"errors":[str(e)]}
     attempts=[]
     # Pillow window capture and ordinary real screen capture. No synthetic fallback.
     for mode in ("window","screen"):
@@ -96,7 +97,7 @@ async function record(codec,scenario){
   for(const codec of ["h264","hevc"]){
     dialog.dataset.state="closed"; await wait(500); dialog.dataset.state="open";
     video.style.cssText="position:relative;width:360px;height:202px;background:#000";
-    await selectFixture(codec); await wait(350); 
+    await selectFixture(codec); await wait(350);
     Array.from(dialog.querySelectorAll("button")).find(x=>x.textContent==="FLV").click();
     await record(codec,"small");
     video.style.cssText="position:relative;width:780px;height:438px;background:#000";

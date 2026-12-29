@@ -26,8 +26,30 @@ jobs:
           ffmpeg -version
           ffprobe -version
           python -m pip install Pillow playwright
-      - name: Verify official Owl binary and native preview pixels
-        run: python .github/scripts/windows_flv_wails.py
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Compile isolated Windows candidate
+        shell: pwsh
+        run: |
+          $env:CGO_ENABLED = "0"
+          go test -tags desktop,nomsgpack ./cmd/desktop ./desktop ./desktop/player
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path candidate-bin -Force | Out-Null
+          # The official packager embeds an icon for the system tray. Supply
+          # a tiny synthetic test icon; no production release assets changed.
+          @'
+          package main
+          import "encoding/base64"
+          func init() { embeddedIcon, _ = base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCy8AAAAASUVORK5CYII=") }
+          '@ | Set-Content -Encoding utf8 cmd/desktop/fixture_assets.go
+          go build -trimpath -tags desktop,production,nomsgpack -ldflags "-s -w -H windowsgui" -o candidate-bin/owl.exe ./cmd/desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item cmd/desktop/fixture_assets.go
+      - name: Original release local red and candidate real Wails modes
+        env:
+          OWL_WINDOWS_CANDIDATE: candidate-bin/owl.exe
+        run: python .github/scripts/windows_flv_candidate.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
