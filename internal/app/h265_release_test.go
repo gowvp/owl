@@ -277,6 +277,60 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 				}
 				t.Logf("RecordInfo %s: received %d / %d, merged display covers complete hour", signaling, result.Received, result.SumNum)
 			})
+			t.Run("Download", func(t *testing.T) {
+				start := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local).Unix()
+				jcall(t, "PUT", "/devices/"+device.ID, map[string]any{"device_id": devID, "name": device.Name, "password": "", "stream_mode": 1}, nil)
+				var task gbs.DownloadTask
+				jcall(t, "POST", "/channels/"+channel.ID+"/download", map[string]any{"start_at": start, "end_at": start + 10}, &task)
+				deadline := time.Now().Add(25 * time.Second)
+				for time.Now().Before(deadline) {
+					jcall(t, "GET", "/channels/"+channel.ID+"/download", nil, &task)
+					if task.State == gbs.DownloadStateCompleted || task.State == gbs.DownloadStateFailed || task.State == gbs.DownloadStateStopped {
+						break
+					}
+					time.Sleep(200 * time.Millisecond)
+				}
+				if task.State != gbs.DownloadStateCompleted {
+					t.Fatalf("download task: %+v", task)
+				}
+				var files struct{ Items []gbs.DownloadFile }
+				jcall(t, "GET", "/channels/"+channel.ID+"/download/files", nil, &files)
+				if len(files.Items) == 0 || files.Items[0].Size <= 0 {
+					t.Fatalf("no archived media: %+v", files)
+				}
+				req, e := http.NewRequestWithContext(ctx, "GET", base+"/channels/"+channel.ID+"/download/files/"+url.PathEscape(files.Items[0].Name), nil)
+				if e != nil {
+					t.Fatal(e)
+				}
+				req.Header.Set("Authorization", "Bearer "+cfg.Server.HTTP.APISecret)
+				resp, e := client.Do(req)
+				if e != nil {
+					t.Fatal(e)
+				}
+				raw, e := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if e != nil || resp.StatusCode != 200 || int64(len(raw)) != files.Items[0].Size {
+					t.Fatalf("download file %d %d %v", resp.StatusCode, len(raw), e)
+				}
+				decoded := filepath.Join(dir, "verified-download-"+signaling+".mp4")
+				if e = os.WriteFile(decoded, raw, 0600); e != nil {
+					t.Fatal(e)
+				}
+				out, e := exec.Command(ffmpeg, "-v", "error", "-xerror", "-i", decoded, "-map", "0:v:0", "-f", "framemd5", "-").CombinedOutput()
+				if e != nil {
+					t.Fatalf("decode archived mp4 %v %s", e, out)
+				}
+				frames := 0
+				for _, l := range strings.Split(string(out), "\n") {
+					if strings.Contains(l, ",") && !strings.HasPrefix(l, "#") {
+						frames++
+					}
+				}
+				if frames < 20 {
+					t.Fatalf("only %d decoded archived frames", frames)
+				}
+				t.Logf("Download %s: archived %d bytes, %d decoded frames", signaling, len(raw), frames)
+			})
 			for _, mode := range []int{0, 1} {
 				t.Run(fmt.Sprintf("RTP%d", mode), func(t *testing.T) {
 					jcall(t, "PUT", "/devices/"+device.ID, map[string]any{"device_id": devID, "name": device.Name, "password": "", "stream_mode": mode}, nil)
