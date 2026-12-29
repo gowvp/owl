@@ -1,0 +1,35 @@
+name: Windows FLV preview verification (synthetic)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  exact-release:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare native fixture tools
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+            $env:Path += ";C:\\ProgramData\\chocolatey\\bin"
+          }
+          ffmpeg -version
+          ffprobe -version
+          python -m pip install Pillow playwright
+      - name: Verify official Owl binary and native preview pixels
+        run: python .github/scripts/windows_flv_preview.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-flv-preview-evidence
+          path: windows-flv-evidence/
+          if-no-files-found: error
+          retention-days: 3
