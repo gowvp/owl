@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -448,7 +449,24 @@ func run(smoke bool, trial *loginAttempt) error {
 		windowOptions.JS = remotePlayer.JavaScript(titleBarHeight)
 	}
 	windowOptions.JS = desktop.LoginScript(webURL, connection.Mode == "remote", trial != nil, openMessage) + "\n" + windowOptions.JS
+	// Wails v3.1.0 on Windows only initializes WebviewWindowOptions.JS
+	// for inline HTML, not a URL. Both local and remote Owl use a URL.
+	// Run the same guarded script on navigation completion in that case.
+	windowsURLScript := runtime.GOOS == "windows" && webURL != ""
+	if windowsURLScript {
+		windowOptions.JS = guardedWindowsURLScript(webURL, windowOptions.JS)
+	}
 	win := gui.Window.NewWithOptions(windowOptions)
+	if windowsURLScript {
+		var runtimeReady sync.Once
+		win.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
+			// The URL page doesn't import the Wails JS SDK; make its genuine
+			// host navigation event the readiness signal, as for the login
+			// bridge. ExecJS would otherwise remain queued indefinitely.
+			runtimeReady.Do(func() { win.HandleMessage("wails:runtime:ready") })
+			win.ExecJS(windowOptions.JS)
+		})
+	}
 	var settingsWindow *application.WebviewWindow
 	var settingsMu sync.Mutex
 	showSettings = func(*application.Context) {
@@ -542,4 +560,19 @@ func run(smoke bool, trial *loginAttempt) error {
 	}
 	finishShutdown()
 	return finishErr
+}
+
+// guardedWindowsURLScript runs once per top-level document of the selected
+// server, including reloads. A different origin or subframe gets no private
+// player, installer or settings capability, even if it caused a navigation.
+func guardedWindowsURLScript(webURL, script string) string {
+	u, err := url.Parse(webURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	return fmt.Sprintf(`(() => {
+        if (window.top !== window || location.origin !== %q || window.__owlWindowsURLScript) return;
+        Object.defineProperty(window, "__owlWindowsURLScript", {value:true});
+        %s
+    })();`, u.Scheme+"://"+u.Host, script)
 }
