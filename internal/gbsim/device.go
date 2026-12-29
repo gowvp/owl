@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,10 @@ type State struct {
 	Channels               []Channel
 	Log                    []string
 	Streams                int
+	PTZ                    []PTZState          `json:"ptz"`
+	Position               PositionState       `json:"position"`
+	Basic                  BasicParameters     `json:"basic"`
+	Subscriptions          []SubscriptionState `json:"subscriptions"`
 }
 type Device struct {
 	mu                              sync.Mutex
@@ -58,6 +63,11 @@ type Device struct {
 	expires, nextRegister, nextBeat time.Time
 	sub                             textproto.MIMEHeader
 	streams                         map[string]*stream
+	controls                        map[string]*channelControl
+	subscriptions                   map[string]*subscription
+	basic                           BasicParameters
+	position                        PositionState
+	positionAt                      time.Time
 }
 
 const defaultVersion = "2022"
@@ -113,12 +123,13 @@ func start(cfg Config, channels []Channel, source *MP4) (*Device, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Device{cfg: cfg, conn: conn, sipDone: make(chan struct{}), tag: token(), call: token(), streams: make(map[string]*stream), ctx: ctx, cancel: cancel}
+	d.initControl()
 	d.source = source
 	d.state.Channels = channels
 	if channels == nil {
 		d.state.Channels = []Channel{{cfg.Device[:10] + "1320000001", "模拟摄像机 01", true}}
 	}
-	d.register(3600)
+	d.register(d.registrationTTL())
 	go d.run()
 	return d, nil
 }
@@ -136,6 +147,10 @@ func (d *Device) State() State {
 	s.Log = append([]string{}, s.Log...)
 	s.Channels = append([]Channel{}, s.Channels...)
 	s.Streams = len(d.streams)
+	s.PTZ = d.controlSnapshot()
+	s.Position = d.position
+	s.Basic = d.basic
+	s.Subscriptions = d.subscriptionSnapshot(time.Now())
 	return s
 }
 
@@ -155,6 +170,7 @@ func (d *Device) Close() {
 		return
 	}
 	d.closed = true
+	d.resetSubscriptions()
 	if d.state.Registered && d.conn != nil {
 		d.register(0)
 	}
@@ -222,7 +238,7 @@ func (d *Device) run() {
 			d.conn = next
 			framing = sipStream{}
 			d.call, d.tag, d.auth = token(), token(), ""
-			d.register(3600)
+			d.register(d.registrationTTL())
 			d.log("SIP 已重新连接，正在注册")
 			d.mu.Unlock()
 			continue
@@ -260,6 +276,7 @@ func (d *Device) run() {
 			continue
 		}
 		now := time.Now()
+		d.tickControl(now)
 		if now.After(d.nextRegister) {
 			if d.registerPending {
 				d.disconnect()
@@ -267,13 +284,13 @@ func (d *Device) run() {
 				continue
 			}
 			d.auth = ""
-			d.register(3600)
+			d.register(d.registrationTTL())
 		}
 		if d.state.Registered && now.After(d.nextBeat) {
 			if d.heartbeatCall != "" {
 				d.heartbeatMisses++
 			}
-			if d.heartbeatMisses >= 3 {
+			if d.heartbeatMisses >= d.heartbeatLimit() {
 				d.disconnect()
 				d.mu.Unlock()
 				continue
@@ -281,7 +298,7 @@ func (d *Device) run() {
 			d.heartbeatCall = token()
 			body := fmt.Sprintf("<Notify><CmdType>Keepalive</CmdType><SN>%d</SN><DeviceID>%s</DeviceID><Status>OK</Status></Notify>", d.seq+1, d.cfg.Device)
 			d.request("MESSAGE", d.heartbeatCall, "", body, "Keepalive")
-			d.nextBeat = now.Add(30 * time.Second)
+			d.nextBeat = now.Add(d.heartbeatInterval())
 		}
 		d.mu.Unlock()
 	}
@@ -295,8 +312,7 @@ func (d *Device) disconnect() {
 		d.conn = nil
 	}
 	d.state.Registered = false
-	d.expires = time.Time{}
-	d.sub = nil
+	d.resetSubscriptions()
 	d.registerPending = false
 	d.connectionFailed = false
 	d.heartbeatCall = ""
@@ -330,6 +346,9 @@ func (d *Device) register(ttl int) {
 	d.request("REGISTER", d.call, fmt.Sprintf("Expires: %d\r\n", ttl)+d.auth, "", purpose)
 }
 func (d *Device) request(method, call, extra, body, purpose string) {
+	d.requestWithDialog(method, call, extra, body, purpose, d.sub)
+}
+func (d *Device) requestWithDialog(method, call, extra, body, purpose string, dialog textproto.MIMEHeader) {
 	d.seq++
 	from := d.contact() + ";tag=" + d.tag
 	to := "<" + d.platform() + ">"
@@ -337,8 +356,8 @@ func (d *Device) request(method, call, extra, body, purpose string) {
 		to = d.contact()
 	}
 	if method == "NOTIFY" {
-		from = d.sub.Get("To")
-		to = d.sub.Get("From")
+		from = dialog.Get("To")
+		to = dialog.Get("From")
 	}
 	extra += d.cfg.versionHeader()
 	if body != "" {
@@ -415,16 +434,16 @@ func (d *Device) receive(raw string) {
 			auth := sip.AuthFromValue(challenge).SetUsername(d.cfg.Device).SetURI(d.platform()).SetPassword(d.cfg.Password).SetMethod("REGISTER")
 			auth.CalcResponse()
 			d.auth = "Authorization: " + auth.String() + "\r\n"
-			d.register(3600)
+			d.register(d.registrationTTL())
 		case "200":
 			d.registerPending = false
 			d.retryDelay = 0
 			d.heartbeatMisses = 0
 			if !d.state.Registered {
-				d.nextBeat = time.Now().Add(15 * time.Second)
+				d.nextBeat = time.Now().Add(min(15*time.Second, d.heartbeatInterval()))
 			}
 			d.state.Registered = true
-			ttl := 3600
+			ttl := d.registrationTTL()
 			if v, err := strconv.Atoi(h.Get("Expires")); err == nil && v > 0 {
 				ttl = min(ttl, v)
 			}
@@ -443,29 +462,7 @@ func (d *Device) receive(raw string) {
 	}
 	switch fields[0] {
 	case "SUBSCRIBE":
-		if !strings.EqualFold(strings.Split(h.Get("Event"), ";")[0], "Catalog") {
-			d.reply(h, "489 Bad Event", "", "")
-			return
-		}
-		secs, err := strconv.Atoi(h.Get("Expires"))
-		if err != nil || secs < 0 {
-			d.reply(h, "400 Bad Request", "", "")
-			return
-		}
-		secs = min(3600, secs)
-		if ttl := d.cfg.SubscriptionSeconds; ttl > 0 {
-			secs = min(secs, ttl)
-		}
-		d.reply(h, "200 OK", fmt.Sprintf("Expires: %d\r\n", secs), "")
-		d.sub = h
-		d.expires = time.Now().Add(time.Duration(secs) * time.Second)
-		d.log("目录订阅 · %d 秒", secs)
-		if secs > 0 {
-			d.notify(nil, "")
-		} else {
-			d.request("NOTIFY", call, "Event: "+h.Get("Event")+"\r\nSubscription-State: terminated;reason=timeout\r\n", "", "Catalog")
-			d.sub = nil
-		}
+		d.subscribe(h, body)
 	case "MESSAGE":
 		var q struct {
 			CmdType, DeviceID, TeleBoot, PTZCmd string
@@ -480,6 +477,14 @@ func (d *Device) receive(raw string) {
 			d.recordInfo(h, q.DeviceID, q.SN, q.StartTime, q.EndTime, q.Type)
 			return
 		}
+		if ctl, payload, handled := d.controlResponse(body); handled {
+			d.reply(h, "200 OK", "", "")
+			d.log("收到 %s", traceCommand(ctl.CmdType))
+			if payload != "" {
+				d.sendXML("Response", ctl.CmdType, ctl.SN, ctl.DeviceID, payload)
+			}
+			return
+		}
 		d.reply(h, "200 OK", "", "")
 		d.log("收到 %s", traceCommand(q.CmdType))
 		if q.CmdType == "DeviceControl" && q.PTZCmd != "" {
@@ -490,18 +495,16 @@ func (d *Device) receive(raw string) {
 		case "Catalog":
 			payload = catalog(d.state.Channels, "")
 		case "DeviceInfo":
-			payload += "<DeviceName>Owl Simulator</DeviceName><Manufacturer>GoWVP</Manufacturer><Model>owl</Model><Firmware>1.0</Firmware>"
+			payload += "<DeviceName>" + html.EscapeString(d.basic.Name) + "</DeviceName><Manufacturer>GoWVP</Manufacturer><Model>owl</Model><Firmware>1.0</Firmware>"
 		case "DeviceStatus":
 			payload += "<Online>ONLINE</Online><Status>OK</Status><DeviceTime>" + time.Now().Format("2006-01-02T15:04:05") + "</DeviceTime><Record>OFF</Record>"
-		case "ConfigDownload":
-			payload += "<BasicParam><Name>Owl Simulator</Name><Expiration>3600</Expiration><HeartBeatInterval>30</HeartBeatInterval><HeartBeatCount>3</HeartBeatCount></BasicParam>"
 		case "DeviceControl":
 			if q.TeleBoot == "Boot" {
 				d.log("远程重启 · 3 秒后重新注册")
 				d.register(0)
 				d.registerPending = false
 				d.state.Registered = false
-				d.expires = time.Time{}
+				d.resetSubscriptions()
 				d.call = token()
 				d.auth = ""
 				d.nextRegister = time.Now().Add(3 * time.Second)
@@ -569,8 +572,14 @@ func catalog(list []Channel, event string) string {
 	return b.String() + "</DeviceList>"
 }
 func (d *Device) notify(channels []Channel, event string) {
-	if d.state.Registered && time.Now().Before(d.expires) {
-		d.sendXML("Notify", "Catalog", uint64(d.seq+1), d.cfg.Device, catalog(channels, event))
+	sent := false
+	for _, sub := range d.subscriptions {
+		if d.state.Registered && sub.Kind == "Catalog" && time.Now().Before(sub.ExpiresAt) {
+			d.notifySubscription(sub, catalog(channels, event), "")
+			sent = true
+		}
+	}
+	if sent {
 		d.log("NOTIFY · Catalog %s", event)
 	} else {
 		d.log("目录已修改，等待平台查询或订阅")
@@ -593,6 +602,13 @@ func (d *Device) change(event, id, name string, save func([]Channel) error) erro
 		}
 	}
 	d.state.Channels = channels
+	if event == "DEL" {
+		delete(d.controls, id)
+	} else if event == "OFF" {
+		if c := d.controls[id]; c != nil {
+			c.stop()
+		}
+	}
 	if event == "OFF" || event == "DEL" {
 		for call, stream := range d.streams {
 			if stream.channel == id {

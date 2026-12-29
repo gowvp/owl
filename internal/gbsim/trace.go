@@ -42,7 +42,7 @@ func traceDialog(call string) string {
 
 func traceCommand(cmd string) string {
 	switch cmd {
-	case "Catalog", "Keepalive", "DeviceInfo", "DeviceStatus", "ConfigDownload", "DeviceControl", "RecordInfo":
+	case "Catalog", "Keepalive", "DeviceInfo", "DeviceStatus", "ConfigDownload", "DeviceControl", "RecordInfo", "DeviceConfig", "MobilePosition", "PTZPosition", "PresetQuery", "HomePositionQuery", "CruiseTrackListQuery", "CruiseTrackQuery":
 		return cmd
 	default:
 		return "其他命令"
