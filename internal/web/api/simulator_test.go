@@ -1,11 +1,19 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gowvp/owl/internal/conf"
@@ -202,4 +210,105 @@ func TestSimulatorExternalTarget(t *testing.T) {
 	if m["Local"] != true || m["Config"].(map[string]any)["Server"] != m["DefaultServer"] {
 		t.Fatal("local reset failed")
 	}
+}
+
+// Exercises actual admin upload/selection/start endpoints and separate listeners.
+func TestSimulatorExternalRegistrationOnWire(t *testing.T) {
+	tool, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	listener := func() *net.UDPConn {
+		t.Helper()
+		l, e := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { l.Close() })
+		return l
+	}
+	local, ext := listener(), listener()
+	cfg := conf.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Server.Username = "owner"
+	cfg.Sip.Port = local.LocalAddr().(*net.UDPAddr).Port
+	uc := Usecase{Conf: &cfg}
+	r := gin.New()
+	uc.registerSimulator(r, func(c *gin.Context) { c.Set("username", c.GetHeader("Authorization")) })
+	t.Cleanup(uc.simulator.Close)
+	request := func(method, path, kind string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		req.Header.Set("Authorization", "owner")
+		req.Header.Set("Content-Type", kind)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("%s %d %s", path, w.Code, w.Body)
+		}
+		return w
+	}
+	j := func(method, path, body string) *httptest.ResponseRecorder {
+		return request(method, path, "application/json", []byte(body))
+	}
+	source := filepath.Join(t.TempDir(), "source.mp4")
+	if b, e := exec.CommandContext(t.Context(), tool, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10", "-t", "1", "-c:v", "libx264", source).CombinedOutput(); e != nil {
+		t.Fatalf("fixture %v %s", e, b)
+	}
+	b, e := os.ReadFile(source)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var body bytes.Buffer
+	mp := multipart.NewWriter(&body)
+	part, e := mp.CreateFormFile("video", "source.mp4")
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, _ = part.Write(b)
+	_ = mp.Close()
+	request("POST", "/simulator/video", mp.FormDataContentType(), body.Bytes())
+	j("POST", "/simulator/channel", `{"Event":"ADD","ID":"34010000001320000001","Name":"Camera"}`)
+	j("PUT", "/simulator/config", fmt.Sprintf(`{"Local":false,"Server":%q,"Platform":"34020000002000000001","Device":"34010000001110000002"}`, ext.LocalAddr().String()))
+	j("POST", "/simulator/start", "")
+	reg := func(p *net.UDPConn, platform string) {
+		t.Helper()
+		p.SetReadDeadline(time.Now().Add(3 * time.Second))
+		b := make([]byte, 8192)
+		n, a, e := p.ReadFromUDP(b)
+		if e != nil {
+			t.Fatal(e)
+		}
+		msg := string(b[:n])
+		if !strings.HasPrefix(msg, "REGISTER sip:"+platform+"@") {
+			t.Fatalf("wrong register: %s", msg)
+		}
+		h := "SIP/2.0 200 OK\r\n"
+		for _, line := range strings.Split(msg, "\r\n") {
+			if strings.HasPrefix(line, "Call-ID:") || strings.HasPrefix(line, "CSeq:") {
+				h += line + "\r\n"
+			}
+		}
+		_, e = p.WriteToUDP([]byte(h+"Content-Length: 0\r\n\r\n"), a)
+		if e != nil {
+			t.Fatal(e)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if uc.simulator.Status().Registered {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("registration not accepted")
+	}
+	reg(ext, "34020000002000000001")
+	local.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	if n, _, e := local.ReadFromUDP(make([]byte, 4096)); e == nil || n != 0 {
+		t.Fatal("registered to local despite external selection")
+	}
+	j("POST", "/simulator/stop", "")
+	j("PUT", "/simulator/config", `{"Local":true,"Device":"34010000001110000002"}`)
+	j("POST", "/simulator/start", "")
+	reg(local, cfg.Sip.ID)
 }
