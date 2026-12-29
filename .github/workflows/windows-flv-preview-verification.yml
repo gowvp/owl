@@ -1,6 +1,8 @@
 name: Windows FLV preview verification (synthetic)
 on:
   workflow_dispatch:
+  push:
+    branches: [codex/windows-flv-preview-verification]
 permissions:
   contents: read
 jobs:
