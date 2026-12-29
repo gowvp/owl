@@ -48,6 +48,8 @@ func (h *interfaceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		gbsim.Config
+		gbsim.PositionState
+		Password        *string
 		Event, ID, Name string
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&in); err != nil {
@@ -72,14 +74,14 @@ func (h *interfaceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/save":
-		err = h.sim.Save(in.Config)
+		err = h.sim.SaveConfig(in.Config, in.Password)
 	case "/transport":
 		err = h.sim.SetTransport(in.Transport)
 	case "/version":
 		err = h.sim.SetVersion(in.Version)
 	case "/start":
 		var tool string
-		if err = h.sim.Save(in.Config); err == nil {
+		if err = h.sim.SaveConfig(in.Config, in.Password); err == nil {
 			tool, err = h.prepareTool()
 		}
 		if err == nil {
@@ -97,6 +99,8 @@ func (h *interfaceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.sim.Stop()
 	case "/channel":
 		err = h.sim.Change(in.Event, in.ID, in.Name)
+	case "/position":
+		err = h.sim.SetPosition(in.PositionState)
 	case "/state":
 	default:
 		http.NotFound(w, r)
@@ -107,8 +111,12 @@ func (h *interfaceHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	state := h.sim.Status()
+	hasPassword := state.Config.Password != ""
+	state.Config.Password = ""
 	json.NewEncoder(w).Encode(struct {
 		gbsim.SessionState
-		Version string
-	}{h.sim.Status(), h.version})
+		Version     string
+		HasPassword bool
+	}{state, h.version, hasPassword})
 }

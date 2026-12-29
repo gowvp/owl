@@ -2,30 +2,30 @@
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Owl · 国标设备模拟器</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#192338;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:#f5f5f5;color:#171717;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
 header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
-header{background:white;border-bottom:1px solid #e1e6ec;padding:18px 30px}
-strong{font-size:20px;letter-spacing:-.6px}small,label,#empty{font-size:13px;color:#657489}small{margin-left:9px}
-main{max-width:1440px;margin:auto;display:grid;grid-template-columns:306px 1fr;gap:20px;padding:24px}
-section,dialog{background:white;border-radius:16px;padding:21px;border:1px solid #e1e6ed;box-shadow:0 3px 10px #233c5905}
+header{background:white;border-bottom:1px solid #dedede;padding:18px 30px}
+strong{font-size:20px;letter-spacing:-.6px}small,label,#empty{font-size:13px;color:#737373}small{margin-left:9px}
+main{max-width:1440px;margin:auto;display:grid;grid-template-columns:306px minmax(0,1fr);align-items:start;gap:12px;padding:18px}@media(max-width:720px){main{grid-template-columns:1fr}header{padding:12px;flex-wrap:wrap}.row{flex-wrap:wrap}}
+section,dialog{background:white;border-radius:12px;padding:16px;border:1px solid #e3e3e3;box-shadow:0 3px 10px #00000005}
 h2{font-size:16px;margin:0 0 14px}label{display:block;margin:14px 0}
 input,select,button{font:inherit;border-radius:8px;padding:8px 12px}
-input,select{width:100%;color:#273347;border:1px solid #d9e0ea;margin-top:5px;background:#fafbfd;outline-color:#3759c7}
-button{border:0;cursor:pointer;background:#edf2fc;color:#3051aa;font-weight:550}
+input,select{width:100%;color:#262626;border:1px solid #d4d4d4;margin-top:5px;background:#fafafa;outline-color:#525252}
+button{border:0;cursor:pointer;background:#f1f1f1;color:#222222;font-weight:550}
 button:hover{filter:brightness(.94)}button:disabled{opacity:.48;cursor:default}
-.primary{background:#1e387c;color:white}.danger{background:#fff0ef;color:#b3423c}
-#control{width:100%;margin-top:5px}aside{display:grid;gap:18px;align-content:start;min-width:0}
-.tag{border-radius:20px;background:#edf1f5;color:#657489;padding:4px 10px;font-size:12px;white-space:nowrap}.on{background:#e2f7f0;color:#087959}
-pre{font:13px/1.9 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;background:#142035;border-radius:10px;color:#c7d8f4;padding:14px 17px;height:188px;margin:0}
+.primary{background:#262626;color:white}.danger{background:#fff0ef;color:#b3423c}
+#control{width:100%;margin-top:5px}aside{display:grid;gap:12px;align-content:start;min-width:0}
+.tag{border-radius:20px;background:#f1f1f1;color:#737373;padding:4px 10px;font-size:12px;white-space:nowrap}.on{background:#e2f7f0;color:#087959}
+pre{font:13px/1.9 ui-monospace,monospace;white-space:pre-wrap;overflow:auto;background:#f3f3f3;border-radius:10px;color:#525252;padding:14px 17px;height:188px;margin:0}
 #rows{overflow:auto;min-height:133px;max-height:245px;margin-top:14px}
-.item{border-top:1px solid #eef1f5;padding:12px 0;display:flex;align-items:center;gap:8px}
+.item{border-top:1px solid #ededed;padding:12px 0;display:flex;align-items:center;gap:8px;flex-wrap:wrap}.ptz{flex-basis:100%;border:1px solid #dedede;padding:7px 9px;border-radius:7px;color:#525252;font-size:12px}.ptz summary{cursor:pointer;color:#262626;font-weight:550}.ptz dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0}.ptz ul{margin:6px 0;padding-left:16px}.position-grid,.basic-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 12px}.position-grid label{margin:8px 0}.basic-grid div{min-width:0;overflow-wrap:anywhere}.basic-grid dt{font-size:12px;color:#737373}.basic-grid dd{font-weight:600;margin:2px 0 12px}.position-grid input{min-width:0}@media(max-width:720px){.position-grid,.basic-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .item div{flex:1;min-width:0;overflow-wrap:anywhere}.item button{padding:5px 9px;font-size:13px}
-code{display:block;font-size:12px;color:#758297}
+code{display:block;font-size:12px;color:#737373}
 #empty{text-align:center;padding:42px 0}
-dialog{width:380px}dialog::backdrop{background:#0a183b55}
-p{color:#758297;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13px;overflow-wrap:anywhere}
+dialog{width:380px}dialog::backdrop{background:#00000055}
+p{color:#737373;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13px;overflow-wrap:anywhere}
 /* Keep the two transport options visible; native radio inputs retain keyboard and disabled behavior. */
-.transport{border:0;padding:0;margin:14px 0;color:#657489;font-size:13px}
+.transport{border:0;padding:0;margin:14px 0;color:#737373;font-size:13px}
 .transport legend{padding:0;margin-bottom:5px}.transport-buttons{display:inline-flex}
 .transport-buttons label{position:relative;margin:0;color:#737373;cursor:pointer}
 .transport-buttons input{position:absolute;width:1px;height:1px;opacity:0;margin:0;padding:0}
@@ -51,17 +51,26 @@ p{color:#758297;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13
 <label><input type="radio" name="Transport" value="TCP"><span>TCP</span></label>
 </div></fieldset>
 <label>国标协议版本<select name="Version"><option value="2022" selected>GB/T 28181-2022</option><option value="2016">GB/T 28181-2016</option><option value="2011">GB/T 28181-2011</option></select></label>
-<label>注册密码<input name="Password" type="password" autocomplete="off" placeholder="平台未设置密码时留空"></label>
+<label>注册密码<input name="Password" type="password" autocomplete="new-password" placeholder="请输入注册密码"></label><button type="button" id="clear-password" hidden>清空已保存密码</button>
 <button type="button" id="save-config">保存配置</button><button class="primary" id="control">注册设备</button></form>
 <div id="error" role="alert"></div>
-<p>使用测试设备编号，避免与真实设备冲突。配置保存至本机 TOML。</p>
+<p>请勿与真实设备使用相同编号。</p>
 </section>
 <aside>
 <section><div class="row"><h2 style="margin:0">推流视频源</h2><div class="row"><button id="source">选择 MP4</button></div></div>
 <div id="clip" style="overflow-wrap:anywhere;margin-top:8px">未选择视频</div>
-<p>平台点播时循环推流。支持 H.264 / H.265 视频，切换后下次点播生效。</p></section>
+<p>MP4 · H.264 / H.265</p></section>
 <section><div class="row"><strong style="font-size:16px">模拟通道 <small id="count"></small></strong><button id="add" disabled>＋ 添加通道</button></div>
-<div id="rows"></div><p>订阅生效后自动推送目录变化。MP4 使用原视频分辨率。</p></section>
+<div id="rows"></div></section>
+<section id="position-panel" hidden><div class="row"><h2>移动位置</h2><span class="tag" id="position-sub">未订阅</span></div>
+<form id="position"><div class="position-grid">
+<label>经度<input name="longitude" type="number" min="-180" max="180" step="0.000001" required></label>
+<label>纬度<input name="latitude" type="number" min="-90" max="90" step="0.000001" required></label>
+<label>速度 (km/h)<input name="speed" type="number" min="0" max="1000" step="any" required></label>
+<label>方向 (°)<input name="direction" type="number" min="0" max="359.9999" step="any" required></label>
+<label>海拔 (m)<input name="altitude" type="number" min="-12000" max="100000" step="any" required></label>
+</div><button type="submit" id="update-position">更新位置</button></form></section>
+<section id="basic-panel" hidden><h2>设备参数</h2><dl class="basic-grid" id="basic-values"></dl></section>
 <section><h2>信令日志</h2><pre id="log"></pre></section>
 </aside></main>
 <dialog id="editor"><form id="edit"><h2 id="title"></h2>
@@ -69,42 +78,66 @@ p{color:#758297;font-size:12px;margin:14px 0 0}#error{color:#b3423c;font-size:13
 <label>通道名称<input name="Name" maxlength="32" required></label>
 <div class="row"><button type="button" id="cancel">取消</button><button class="primary" id="save">保存</button></div></form></dialog>
 <script>
-const $=id=>document.getElementById(id),form=$('settings'),edit=$('edit')
-let current={},generation=0
+const $=id=>document.getElementById(id),form=$('settings'),edit=$('edit'),position=$('position')
+let current={},generation=0,pending=false,formDirty=false,positionDirty=false,clearPassword=false
 async function call(path,data={}){
+ const action=path!=='state'
+ if(action&&pending)return false
+ if(!action&&pending)return false
  const seq=++generation
+ if(action){pending=true;controls()}
  try{
  const result=await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Owl-Simulator':'1'},body:JSON.stringify(data)})
  if(!result.ok)throw Error(await result.text())
  const s=await result.json()
- if(seq===generation)render(s)
- if(path!=='state')$('error').textContent=''
+ if(seq!==generation)return false
+ if(path==='save'||path==='start'){formDirty=false;clearPassword=false;form.elements.Password.value=''}
+ if(path==='position')positionDirty=false
+ render(s)
+ if(action)$('error').textContent=''
  return true
- }catch(err){$('error').textContent=err.message;return false}
+ }catch(err){if(seq===generation)$('error').textContent=err.message;return false}
+ finally{if(action){pending=false;controls()}}
+}
+function controls(){
+ const running=Boolean(current.Running),ready=Boolean(current.Config),locked=!ready||pending||running
+ for(const input of form.querySelectorAll('input,select'))input.disabled=locked||((input.name==='Version'||input.name==='Transport')&&changingVersion)
+ $('source').disabled=locked||picking
+ $('save-config').disabled=locked
+ $('clear-password').disabled=locked
+ $('control').disabled=!ready||pending||(!running&&(!current.Source||!current.Channels?.length))
+ $('add').disabled=!ready||pending||(current.Channels||[]).length>=32
+ $('update-position').disabled=!ready||pending
+ for(const input of position.querySelectorAll('input'))input.disabled=!ready||pending
+}
+function configPayload(){
+ const data=Object.fromEntries(new FormData(form))
+ data.Server=data.Server?.trim();data.Platform=data.Platform?.trim();data.Device=data.Device?.trim()
+ if(clearPassword||(!data.Password&&!sameTarget()))data.Password=''
+ else if(!data.Password)delete data.Password
+ return data
 }
 function tag(id,on,text){$(id).className='tag'+(on?' on':'');$(id).textContent=text}
 function render(s){
- if(!current.Config){
-  for(const input of form.querySelectorAll('input:not([type=radio])'))input.value=s.Config?.[input.name]||''
+ if(!current.Config||!formDirty){
+  for(const input of form.querySelectorAll('input:not([type=radio]):not([type=password])'))input.value=s.Config?.[input.name]||''
  }
+
  form.elements.Version.value=s.Config?.Version||'2022'
  form.elements.Transport.value=s.Config?.Transport||'UDP'
  $('sip-transport').textContent='SIP / '+form.elements.Transport.value
  $('clip').textContent=s.Source||'未选择视频'
- $('source').disabled=s.Running
- $('save-config').disabled=s.Running
- $('version').textContent='GB/T 28181 · '+s.Version
+ $('version').textContent=s.Version?'GB/T 28181 · '+s.Version:'GB/T 28181'
  tag('reg',s.Registered,s.Registered?'已注册':s.Running?'等待注册':'未注册')
  tag('sub',s.Subscribed,s.Subscribed?'目录已订阅':'目录未订阅')
  tag('live',s.Streams>0,s.Streams+' 路推流')
- for(const input of form.querySelectorAll('input,select'))input.disabled=s.Running || ((input.name==='Version'||input.name==='Transport') && changingVersion)
  $('control').textContent=s.Running?'注销并停止':'注册设备'
  $('control').className=s.Running?'danger':'primary'
- $('add').disabled=false
  const log=$('log'),text=(s.Log||[]).join('\n')||'等待连接平台…'
  if(text!==log.textContent){log.textContent=text;log.scrollTop=log.scrollHeight}
- if(JSON.stringify(s.Channels)!==JSON.stringify(current.Channels)){
- const rows=$('rows');rows.replaceChildren()
+ const hasChanges=JSON.stringify(s.Channels)!==JSON.stringify(current.Channels)||JSON.stringify(s.ptz)!==JSON.stringify(current.ptz)
+ if(hasChanges){
+ const rows=$('rows'),expanded=new Set([...rows.querySelectorAll('details[open]')].map(x=>x.dataset.id));rows.replaceChildren()
  $('count').textContent=(s.Channels||[]).length+' / 32'
  if(!s.Channels?.length)rows.innerHTML='<div id="empty">暂无通道</div>'
  for(const ch of s.Channels||[]){
@@ -114,14 +147,46 @@ function render(s){
  const badge=row.querySelector('span');badge.className=ch.Online?'tag on':'tag';badge.textContent=ch.Online?'在线':'离线'
  for(const [label,action] of [['改名','UPDATE'],[ch.Online?'下线':'上线',ch.Online?'OFF':'ON'],['删除','DEL']]){
  const btn=document.createElement('button');btn.textContent=label
- if(action==='DEL')btn.className='danger'
+ if(action==='DEL'){btn.className='danger';btn.disabled=s.Channels.length<=1}
  btn.onclick=()=>['OFF','ON'].includes(action)?call('channel',{Event:action,...ch}):openEditor(action,ch)
  row.append(btn)
  }
+ const state=s.ptz?.find(p=>p.channel_id===ch.ID)
+ if(state)row.append(ptzDetails(state,expanded.has(ch.ID)))
  rows.append(row)
  }
  }
- current=s
+ renderPosition(s);renderBasic(s);current=s;passwordHint();controls()
+}
+function item(parent,title,value){
+ const box=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd')
+ dt.textContent=title;dd.textContent=value??'—';box.append(dt,dd);parent.append(box)
+}
+function ptzDetails(state,open){
+ const details=document.createElement('details');details.className='ptz';details.dataset.id=state.channel_id;details.open=open
+ const summary=document.createElement('summary');summary.textContent='云台 · 水平 '+state.pan+' · 垂直 '+state.tilt+' · 变倍 '+state.zoom
+ const dl=document.createElement('dl')
+ for(const [name,value] of [['水平速度',state.pan_speed],['垂直速度',state.tilt_speed],['变倍速度',state.zoom_speed],['巡航',state.active_cruise||'—'],['看守位',state.home?.enabled?state.home.preset_index:'关闭']])item(dl,name,value)
+ if(state.home?.enabled)item(dl,'守望时间 (秒)',state.home.reset_time)
+ details.append(summary,dl)
+ const list=document.createElement('ul')
+ for(const p of state.presets||[]){const li=document.createElement('li');li.textContent='预置位 '+p.id+' '+p.name+' · '+p.pan+' / '+p.tilt+' / '+p.zoom;list.append(li)}
+ for(const c of state.cruise||[]){const li=document.createElement('li');li.textContent='巡航 '+c.id+' '+c.name+' · '+(c.points||[]).join(' → ');list.append(li)}
+ if(list.children.length)details.append(list)
+ return details
+}
+function renderPosition(s){
+ $('position-panel').hidden=!s.position
+ if(!s.position)return
+ if(!positionDirty)for(const input of position.querySelectorAll('input'))input.value=s.position[input.name]??''
+ const subscribed=s.subscriptions?.some(x=>x.kind==='MobilePosition')
+ tag('position-sub',subscribed,subscribed?'已订阅':'未订阅')
+}
+function renderBasic(s){
+ $('basic-panel').hidden=!s.basic
+ if(!s.basic||JSON.stringify(s.basic)===JSON.stringify(current.basic))return
+ const list=$('basic-values');list.replaceChildren()
+ for(const [name,value] of [['设备名称',s.basic.name||'—'],['注册有效期 (秒)',s.basic.expiration],['心跳间隔 (秒)',s.basic.heartbeat_interval],['心跳次数',s.basic.heartbeat_count]])item(list,name,value)
 }
 function openEditor(action,ch){
  edit.dataset.action=action
@@ -136,8 +201,15 @@ function openEditor(action,ch){
 $('cancel').onclick=()=>$('editor').close()
 $('add').onclick=()=>openEditor('ADD')
 edit.onsubmit=async e=>{e.preventDefault();const data={Event:edit.dataset.action,...Object.fromEntries(new FormData(edit))};$('editor').close();await call('channel',data)}
-form.onsubmit=async e=>{e.preventDefault();$('control').disabled=true;await call(current.Running?'stop':'start',Object.fromEntries(new FormData(form)));$('control').disabled=false}
-$('save-config').onclick=()=>{if(form.reportValidity())call('save',Object.fromEntries(new FormData(form)))}
+function sameTarget(){return form.elements.Server.value.trim()===current.Config?.Server&&form.elements.Platform.value.trim()===current.Config?.Platform}
+function passwordHint(){const stored=Boolean(current.HasPassword&&sameTarget());form.elements.Password.placeholder=stored?'已保存，留空不改':'请输入注册密码';$('clear-password').hidden=!stored;$('clear-password').textContent=clearPassword?'取消清空密码':'清空已保存密码'}
+form.oninput=e=>{if(!['Transport','Version'].includes(e.target.name))formDirty=true;if(['Server','Platform'].includes(e.target.name)){clearPassword=false;form.elements.Password.value='';passwordHint()}}
+form.elements.Password.oninput=()=>{clearPassword=false;formDirty=true;$('clear-password').textContent='清空已保存密码'}
+$('clear-password').onclick=()=>{clearPassword=!clearPassword;formDirty=true;form.elements.Password.value='';$('clear-password').textContent=clearPassword?'取消清空密码':'清空已保存密码'}
+form.onsubmit=async e=>{e.preventDefault();await call(current.Running?'stop':'start',current.Running?{}:configPayload())}
+$('save-config').onclick=()=>{if(form.reportValidity())call('save',configPayload())}
+position.oninput=()=>{positionDirty=true}
+position.onsubmit=e=>{e.preventDefault();call('position',Object.fromEntries([...new FormData(position)].map(([key,value])=>[key,Number(value)])))}
 let picking=false,changingVersion=false
 const choiceInputs=()=>[form.elements.Version,...form.querySelectorAll('input[name=Transport]')]
 async function changeChoice(field){
@@ -158,5 +230,5 @@ $('source').onclick=async()=>{
  $('source').disabled=Boolean(current.Running)
  picking=false
 }
-async function poll(){if(!picking&&!changingVersion)await call('state');setTimeout(poll,900)}poll()
+async function poll(){if(!picking&&!changingVersion&&!pending)await call('state');setTimeout(poll,900)}poll()
 </script></html>
