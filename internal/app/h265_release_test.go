@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,6 +84,9 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 	defer listener.Close()
 	cfg := conf.DefaultConfig()
 	cfg.Log.Level = "info"
+	if os.Getenv("OWL_INFO_TEST") == "1" {
+		cfg.Log.Level = "debug"
+	}
 	cfg.ConfigDir = filepath.Join(dir, "configs")
 	cfg.ConfigPath = filepath.Join(cfg.ConfigDir, "config.toml")
 	cfg.SimulatorFFmpeg = ffmpeg
@@ -133,13 +138,16 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 	// by Go-ZLM for each stream. Avoid all normal product service ports.
 	rtsp, rtmp := port(), port()
 	ini := fmt.Sprintf("[general]\nlisten_ip=%s\n[http]\nsslport=0\n[rtsp]\nport=%d\nsslport=0\n[rtmp]\nport=%d\nsslport=0\n[rtc]\nport=0\ntcpPort=0\nsignalingPort=0\nsignalingSslPort=0\n[rtp_proxy]\nport=0\n[shell]\nport=0\n", listenIP, rtsp, rtmp)
+	if os.Getenv("OWL_INFO_TEST") == "1" {
+		ini = strings.Replace(ini, "[rtp_proxy]\nport=0", "[rtp_proxy]\nport=0\ntimeoutSec=3", 1)
+	}
 	if err := os.WriteFile(filepath.Join(cfg.ConfigDir, "zlm.ini"), []byte(ini), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := conf.WriteConfig(&cfg, cfg.ConfigPath); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 240*time.Second)
 	defer cancel()
 	ready := make(chan struct{})
 	done := make(chan error, 1)
@@ -330,6 +338,161 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 					t.Fatalf("only %d decoded archived frames", frames)
 				}
 				t.Logf("Download %s: archived %d bytes, %d decoded frames", signaling, len(raw), frames)
+			})
+			t.Run("PlaybackINFO", func(t *testing.T) {
+				if os.Getenv("OWL_INFO_TEST") != "1" {
+					t.Skip("set OWL_INFO_TEST=1")
+				}
+				for _, mode := range []int{0, 1, 2} {
+					t.Run(fmt.Sprintf("RTP%d", mode), func(t *testing.T) {
+						jcall(t, "PUT", "/devices/"+device.ID, map[string]any{"device_id": devID, "name": device.Name, "password": "", "stream_mode": mode}, nil)
+						start := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local).Unix()
+						var play struct {
+							App, Stream, Session string
+							Items                []sms.StreamLiveAddr
+						}
+						jcall(t, "POST", "/channels/"+channel.ID+"/playback", map[string]any{"start_at": start, "end_at": start + 90}, &play)
+						if play.Session == "" || len(play.Items) != 1 {
+							t.Fatal("missing playback session")
+						}
+						defer jcall(t, "POST", "/channels/"+channel.ID+"/stop", nil, nil)
+						c, stop := context.WithCancel(ctx)
+						defer stop()
+						cmd := exec.CommandContext(c, ffmpeg, "-v", "error", "-xerror", "-rtsp_transport", "tcp", "-analyzeduration", "1000000", "-probesize", "100000", "-i", play.Items[0].RTSP, "-map", "0:v:0", "-an", "-f", "framemd5", "-")
+						pipe, e := cmd.StdoutPipe()
+						if e != nil {
+							t.Fatal(e)
+						}
+						var stderr bytes.Buffer
+						cmd.Stderr = &stderr
+						if e = cmd.Start(); e != nil {
+							t.Fatal(e)
+						}
+						var frames, audio atomic.Int64
+						var audioCmd *exec.Cmd
+						var audioDone chan error
+						if hasAudio {
+							audioCmd = exec.CommandContext(c, ffmpeg, "-v", "error", "-xerror", "-rtsp_transport", "tcp", "-analyzeduration", "1000000", "-probesize", "100000", "-i", play.Items[0].RTSP, "-map", "0:a:0", "-vn", "-f", "s16le", "-")
+							ap, e := audioCmd.StdoutPipe()
+							if e != nil {
+								t.Fatal(e)
+							}
+							if e = audioCmd.Start(); e != nil {
+								t.Fatal(e)
+							}
+							audioDone = make(chan error, 1)
+							go func() {
+								buf := make([]byte, 4096)
+								for {
+									n, e := ap.Read(buf)
+									audio.Add(int64(n))
+									if e != nil {
+										break
+									}
+								}
+								audioDone <- audioCmd.Wait()
+							}()
+							defer func() { stop(); <-audioDone }()
+						}
+						done := make(chan error, 1)
+						go func() {
+							sc := bufio.NewScanner(pipe)
+							for sc.Scan() {
+								line := sc.Text()
+								if strings.HasPrefix(line, "0,") {
+									frames.Add(1)
+								} else if strings.HasPrefix(line, "1,") {
+									audio.Add(1)
+								}
+							}
+							done <- cmd.Wait()
+						}()
+						defer func() {
+							stop()
+							e := <-done
+							if t.Failed() {
+								t.Logf("decoder result=%v video=%d audio=%d error=%s", e, frames.Load(), audio.Load(), stderr.String())
+							}
+						}()
+						poll(t, "first decoded frames", func() bool { return frames.Load() >= 15 && (!hasAudio || audio.Load() > 0) })
+						before := frames.Load()
+						control := func(action string, extra map[string]any) gbs.PlaybackControlState {
+							t.Helper()
+							in := map[string]any{"action": action, "session": play.Session}
+							for k, v := range extra {
+								in[k] = v
+							}
+							var result gbs.PlaybackControlState
+							jcall(t, "POST", "/channels/"+channel.ID+"/playback/control", in, &result)
+							if result.Stream != play.Stream || result.Session != play.Session {
+								t.Fatalf("dialog changed: %+v", result)
+							}
+							return result
+						}
+						if r := control("pause", nil); !r.Paused {
+							t.Fatal("not paused")
+						}
+						time.Sleep(2 * time.Second)
+						stable := frames.Load()
+						time.Sleep(4 * time.Second)
+						if frames.Load() != stable {
+							t.Fatalf("decoded frames did not stop: %d->%d", stable, frames.Load())
+						}
+						jcall(t, "GET", "/simulator", nil, &status)
+						if status.Streams != 1 {
+							t.Fatalf("paused source ended: %d", status.Streams)
+						}
+						if r := control("resume", nil); r.Paused {
+							t.Fatal("still paused")
+						}
+						audioBefore := audio.Load()
+						poll(t, "resume same decoder", func() bool { return frames.Load() >= stable+12 && (!hasAudio || audio.Load() > audioBefore) })
+						pos := 20
+						if r := control("seek", map[string]any{"position": pos}); r.Position == nil || *r.Position != int64(pos) {
+							t.Fatal("seek not acknowledged")
+						}
+						prior := frames.Load()
+						poll(t, "seek resumes same decoder", func() bool { return frames.Load() >= prior+12 })
+						if r := control("speed", map[string]any{"speed": 2}); r.Speed != 2 {
+							t.Fatal("2x not acknowledged")
+						}
+						prior = frames.Load()
+						time.Sleep(2 * time.Second)
+						delta := frames.Load() - prior
+						if delta < 20 {
+							t.Fatalf("insufficient resumed/2x media frames: %d", delta)
+						}
+						jcall(t, "GET", "/simulator", nil, &status)
+						count := 0
+						for _, l := range status.Log {
+							if strings.Contains(l, "SIP ← INFO") {
+								count++
+							}
+						}
+						if count < 4 || status.Streams != 1 {
+							t.Fatalf("missing real INFO or stream lost: INFO=%d streams=%d", count, status.Streams)
+						}
+						// Stale session and invalid seek must be non-200 and send no SIP.
+						for _, in := range []map[string]any{{"session": "not-this-session", "action": "pause"}, {"session": play.Session, "action": "seek", "position": 90}} {
+							b, _ := json.Marshal(in)
+							req, e := http.NewRequestWithContext(ctx, "POST", base+"/channels/"+channel.ID+"/playback/control", bytes.NewReader(b))
+							if e != nil {
+								t.Fatal(e)
+							}
+							req.Header.Set("Authorization", "Bearer "+cfg.Server.HTTP.APISecret)
+							req.Header.Set("Content-Type", "application/json")
+							resp, e := client.Do(req)
+							if e != nil {
+								t.Fatal(e)
+							}
+							resp.Body.Close()
+							if resp.StatusCode == 200 {
+								t.Fatal("invalid control accepted")
+							}
+						}
+						t.Logf("INFO %s/RTP%d: source single stream, initial=%d paused=%d final=%d audio=%d 2x delta=%d", signaling, mode, before, stable, frames.Load(), audio.Load(), delta)
+					})
+				}
 			})
 			t.Run("PlaybackRTP2", func(t *testing.T) {
 				start := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local).Unix()

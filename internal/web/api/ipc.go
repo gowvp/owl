@@ -174,6 +174,7 @@ func registerGB28181(g gin.IRouter, api IPCAPI, handler ...gin.HandlerFunc) {
 		group.GET("/:id/media_info", web.WrapH(api.getMediaInfo))          // 获取流详细信息（音视频编码等）
 		group.POST("/:id/records", web.WrapH(api.queryRecords))            // 设备录像目录查询（GB28181 RecordInfo）
 		group.GET("/:id/records/progress", web.WrapH(api.recordsProgress)) // 检索操作进度轮询
+		group.POST("/:id/playback/control", web.WrapH(api.controlPlayback))
 		group.POST("/:id/playback", web.WrapH(api.playback))               // 设备录像回放（GB28181 INVITE + SDP t= 时段）
 		group.POST("/:id/download", web.WrapH(api.download))               // 设备录像下载（GB28181，ZLM 录制归档）
 		group.GET("/:id/download", web.WrapH(api.getDownload))             // 查询下载任务状态
@@ -390,7 +391,11 @@ func (a IPCAPI) playback(c *gin.Context, in *deviceRangeInput) (*playOutput, err
 
 	// 回放使用独立的 ZLM 流（ch.ID + "_playback"），与实时预览隔离，
 	// 避免两者抢占同一个 RTP 服务器导致 "This stream already exists"
-	playbackStream := gbs.PlayStreamID(ch.ID, 1)
+	session, err := a.uc.SipServer.PlaybackSession(ch)
+	if err != nil {
+		return nil, reason.ErrUsedLogic.WithMsg(err.Error())
+	}
+	playbackStream := session.Stream
 
 	playToken, err := web.NewToken(
 		map[string]any{"stream": playbackStream, "app": "rtp"},
@@ -403,9 +408,10 @@ func (a IPCAPI) playback(c *gin.Context, in *deviceRangeInput) (*playOutput, err
 
 	item := a.uc.SMSAPI.smsCore.GetStreamLiveAddr(svr, prefix, host, "rtp", playbackStream, playToken)
 	return &playOutput{
-		App:    "rtp",
-		Stream: playbackStream,
-		Items:  []sms.StreamLiveAddr{item},
+		App:     "rtp",
+		Stream:  playbackStream,
+		Session: session.Session,
+		Items:   []sms.StreamLiveAddr{item},
 	}, nil
 }
 

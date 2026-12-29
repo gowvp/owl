@@ -354,3 +354,8 @@ func (d *ZLMDriver) GetMediaList(ctx context.Context, ms *MediaServer) (*zlm.Get
 	engine := d.withConfig(ms)
 	return engine.GetMediaList()
 }
+
+func (d *ZLMDriver) SetRTPTimeoutPaused(ctx context.Context, ms *MediaServer, stream string, paused bool, seconds uint32) error {
+	engine := d.withConfig(ms)
+	return engine.SetRTPTimeoutPaused(ctx, stream, paused, seconds)
+}

@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gowvp/owl/internal/core/sms"
 	"github.com/gowvp/owl/pkg/gbs/sip"
 )
 
@@ -52,7 +53,13 @@ type Streams struct {
 	// invitedAt 本次 Play 为这条流发起拉流的时刻（条目创建后、开 RTP/发 INVITE 前记录）。
 	// Play 的并发守卫据此判断"进行中 / 刚应答"：钩子风暴引发并发 Play 时复用同一条流，
 	// 而不是停掉重拉（见 playReusable）。零值表示从未发起。
-	invitedAt time.Time
+	invitedAt     time.Time
+	rtspSeq       uint32
+	paused        bool
+	playbackSpeed float64
+	playbackMedia *sms.MediaServer
+	dialogID      atomic.Pointer[string]
+	ended         atomic.Bool
 }
 
 // 当前系统中存在的流列表

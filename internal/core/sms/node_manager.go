@@ -225,3 +225,17 @@ func (n *NodeManager) GetMediaList(server *MediaServer) (*zlm.GetMediaListRespon
 	}
 	return driver.GetMediaList(context.Background(), server)
 }
+
+func (n *NodeManager) SetRTPTimeoutPaused(ctx context.Context, ms *MediaServer, stream string, paused bool, seconds uint32) error {
+	driver, err := n.getDriver(ms.Type)
+	if err != nil {
+		return err
+	}
+	controller, ok := driver.(interface {
+		SetRTPTimeoutPaused(context.Context, *MediaServer, string, bool, uint32) error
+	})
+	if !ok {
+		return fmt.Errorf("当前媒体引擎不支持回放暂停超时保护")
+	}
+	return controller.SetRTPTimeoutPaused(ctx, ms, stream, paused, seconds)
+}

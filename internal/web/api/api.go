@@ -176,9 +176,10 @@ func setupRouter(r *gin.Engine, uc *Usecase) {
 }
 
 type playOutput struct {
-	App    string               `json:"app"`
-	Stream string               `json:"stream"`
-	Items  []sms.StreamLiveAddr `json:"items"`
+	Session string               `json:"session,omitempty"`
+	App     string               `json:"app"`
+	Stream  string               `json:"stream"`
+	Items   []sms.StreamLiveAddr `json:"items"`
 }
 
 func (uc *Usecase) proxySMS(c *gin.Context) {

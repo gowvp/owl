@@ -31,10 +31,7 @@ func (g *GB28181API) handleBYE(ctx *sip.Context) {
 	var foundKey string
 	var foundStream *Streams
 	g.streams.Range(func(key string, stream *Streams) bool {
-		if stream.Resp == nil {
-			return true
-		}
-		if respCallID, ok := stream.Resp.CallID(); ok && respCallID.String() == callIDStr {
+		if dialog := stream.dialogID.Load(); dialog != nil && *dialog == callIDStr {
 			foundKey = key
 			foundStream = stream
 			return false
@@ -47,7 +44,16 @@ func (g *GB28181API) handleBYE(ctx *sip.Context) {
 		return
 	}
 
-	g.streams.Delete(foundKey)
+	foundStream.ended.Store(true)
+	// Serialize cleanup with an in-flight INFO or new INVITE. A delayed BYE
+	// must not close a replacement which reuses the same stream name.
+	if ch, ok := g.svr.memoryStorer.GetChannel(foundStream.DeviceID, foundStream.ChannelID); ok {
+		ch.device.playMutex.Lock()
+		defer ch.device.playMutex.Unlock()
+	}
+	if !g.streams.CompareAndDelete(foundKey, foundStream) {
+		return
+	}
 	ctx.Log.Debug("BYE 已清理 streams 条目", "key", foundKey)
 
 	// key 格式: "play:deviceID:channelID"

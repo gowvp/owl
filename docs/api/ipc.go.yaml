@@ -880,7 +880,17 @@ paths:
       summary: 设备录像回放
       responses:
         '200':
-          description: 成功
+          description: 成功，返回流地址及当前回放会话标识 session
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [app, stream, items, session]
+                properties:
+                  app: {type: string}
+                  stream: {type: string}
+                  session: {type: string}
+                  items: {type: array, items: {type: object}}
         default:
           description: 失败，返回 reason、msg 和可选 trace_id
       parameters:
@@ -923,6 +933,52 @@ paths:
                   - type: string
                   deprecated: true
                   description: v1.6.0 起弃用，仍可使用。请改为 end_at
+  /channels/{id}/playback/control:
+    post:
+      tags:
+      - 通道管理
+      summary: 控制设备录像回放
+      description: |
+        通过原 GB28181 SIP 对话发送 INFO（Application/MANSRTSP），不重新发起 INVITE。
+        session 为本次回放返回的会话标识。position 为原回放起始时间后的整数秒，范围 [0, duration)。
+        seek 与 speed 使用 PLAY 命令，若暂停则继续播放；暂停的 RTP 超时保护最长 24 小时。
+        不支持 INFO 的设备返回错误。
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session, action]
+              properties:
+                session: {type: string}
+                action: {type: string, enum: [pause, resume, seek, speed]}
+                position: {type: integer, format: int64, minimum: 0}
+                speed: {type: number, enum: [0.25, 0.5, 1, 2, 4, 8]}
+      responses:
+        '200':
+          description: 设备已确认操作；position 仅表示已确认的跳转目标，并非持续播放时间
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stream, session, paused, speed]
+                properties:
+                  stream: {type: string}
+                  session: {type: string}
+                  paused: {type: boolean}
+                  speed: {type: number}
+                  position: {type: integer, format: int64}
+        '403': {description: 设备拒绝}
+        '501': {description: 设备不支持 INFO}
+        '504': {description: 等待设备响应超时}
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id
   /channels/{id}/download:
     post:
       tags:

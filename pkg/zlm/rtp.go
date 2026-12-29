@@ -105,3 +105,42 @@ func (e *Engine) ConnectRTPServer(ctx context.Context, streamID, host string, po
 	}
 	return e.ErrHandle(*result.Code, result.Msg)
 }
+
+// SetRTPTimeoutPaused controls the existing RTP process; success requires an
+// explicit ZLM code=0, not merely an HTTP response.
+func (e *Engine) SetRTPTimeoutPaused(ctx context.Context, streamID string, paused bool, seconds uint32) error {
+	path := "/index/api/resumeRtpCheck"
+	params := map[string]any{"secret": e.cfg.Secret, "stream_id": streamID, "app": "rtp", "vhost": "__defaultVhost__"}
+	if paused {
+		path = "/index/api/pauseRtpCheck"
+		params["pause_seconds"] = seconds
+	}
+	body, err := json.Marshal(params)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.cfg.URL+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := e.cli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("RTP timeout check HTTP %d", resp.StatusCode)
+	}
+	var result struct {
+		Code *int   `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return err
+	}
+	if result.Code == nil {
+		return fmt.Errorf("RTP timeout check missing code")
+	}
+	return e.ErrHandle(*result.Code, result.Msg)
+}

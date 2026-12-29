@@ -38,7 +38,7 @@ const (
 // playReusable 判断已存在的 streams 条目能否被当前 Play 复用（无需停掉重拉）。
 // 纯函数便于单测；调用方（Play）持有 ch.device.playMutex，判定期间无并发写。
 func playReusable(s *Streams, now time.Time) bool {
-	if s == nil || s.invitedAt.IsZero() {
+	if s == nil || s.invitedAt.IsZero() || s.ended.Load() {
 		return false
 	}
 	age := now.Sub(s.invitedAt)
@@ -117,6 +117,7 @@ func (g *GB28181API) stopPlay(ch *Channel, in *StopPlayInput) error {
 		}
 	}
 	for _, t := range targets {
+		t.stream.ended.Store(true)
 		g.streams.Delete(t.key)
 		stopped++
 		if streamID := strings.TrimPrefix(t.key, prefix); streamID != "" && defaultSvr != nil {
@@ -129,7 +130,7 @@ func (g *GB28181API) stopPlay(ch *Channel, in *StopPlayInput) error {
 			slog.Debug("stopPlay: Resp 为空，跳过 BYE", "key", t.key)
 			continue
 		}
-		req := sip.NewRequestFromResponse(sip.MethodBYE, t.stream.Resp)
+		req := t.stream.dialogRequest(sip.MethodBYE)
 		req.SetDestination(ch.Source())
 		req.SetConnection(ch.Conn())
 		// 忽略响应，此处必须尽快返回
@@ -335,6 +336,12 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	ssrcVal, _ := strconv.ParseUint(ssrc, 10, 64)
 	stream.ssrc = ssrc
 	stream.T = in.T
+	if in.T == 1 {
+		stream.S = time.Unix(in.StartTime, 0)
+		stream.E = time.Unix(in.EndTime, 0)
+		stream.playbackSpeed = 1
+		stream.playbackMedia = in.SMS
+	}
 	// 记录国标设备/通道编码：streams key 里的 streamID 用的是 ipc 通道 ID（带类型后缀），
 	// 无法反推出国标通道编码。下载任务以 国标DeviceID:国标ChannelID 为 key，handleBYE
 	// 必须靠这里保存的编码才能把任务正确标记为 completed（否则会永远卡在 streaming）。
@@ -721,6 +728,12 @@ func (g *GB28181API) sipPlayPush2(ch *Channel, in *PlayInput, port int, stream *
 		return fmt.Errorf("TCP 主动收流响应来源与注册设备不一致")
 	}
 	stream.Resp = resp
+	if call, ok := resp.CallID(); ok {
+		stream.dialogID.Store(new(call.String()))
+	}
+	if c, ok := resp.CSeq(); ok {
+		stream.CseqNo = c.SeqNo
+	}
 
 	ackReq := sip.NewRequestFromResponse(sip.MethodACK, resp)
 	if err := tx.Request(ackReq); err != nil {

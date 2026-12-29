@@ -92,6 +92,7 @@ func NewRequestFromResponse(method string, resp *Response) *Request {
 	CopyHeaders("To", resp, ackRequest)
 	CopyHeaders("Call-ID", resp, ackRequest)
 	if cseq, ok := resp.CSeq(); ok && cseq != nil {
+		cseq = cseq.Clone().(*CSeq)
 		cseq.MethodName = method
 		// https://www.rfc-editor.org/rfc/rfc3261.html#section-12.2.1.1
 		if !(method == MethodACK || method == MethodCancel) {
