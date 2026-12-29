@@ -23,6 +23,7 @@ type stream struct {
 	cancel       context.CancelFunc
 	dest, answer string
 	tcp, sub     bool
+	listener     *net.TCPListener
 	playback     bool
 	ssrc         uint32
 	payloadType  byte
@@ -85,12 +86,38 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 	// distinct media node. Do not infer media destination from the SIP address.
 	s.dest = net.JoinHostPort(offer.addr.String(), strconv.Itoa(offer.port))
 	ip := addrIP(d.conn.LocalAddr()).String()
-	s.answer = fmt.Sprintf("v=0\r\no=%s 0 0 IN IP4 %s\r\ns=%s\r\nc=IN IP4 %s\r\nt=%s\r\nm=video 9 %s %d\r\na=sendonly\r\na=rtpmap:%d PS/90000\r\n", channel, ip, session, ip, timing, offer.proto, offer.pt, offer.pt)
+	port := 9
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	if offer.passive {
+		// Select the route toward the SDP media peer, not the SIP platform.
+		probe, e := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IP(offer.addr.AsSlice()), Port: offer.port})
+		if e != nil {
+			s.cancel()
+			d.reply(h, "488 Not Acceptable Here", "", "")
+			return
+		}
+		local := probe.LocalAddr().(*net.UDPAddr).IP
+		probe.Close()
+		s.listener, e = net.ListenTCP("tcp4", &net.TCPAddr{IP: local})
+		if e != nil {
+			s.cancel()
+			d.reply(h, "500 Server Internal Error", "", "")
+			return
+		}
+		context.AfterFunc(s.ctx, func() { s.listener.Close() })
+		ip = local.String()
+		port = s.listener.Addr().(*net.TCPAddr).Port
+	}
+	s.answer = fmt.Sprintf("v=0\r\no=%s 0 0 IN IP4 %s\r\ns=%s\r\nc=IN IP4 %s\r\nt=%s\r\nm=video %d %s %d\r\na=sendonly\r\na=rtpmap:%d PS/90000\r\n", channel, ip, session, ip, timing, port, offer.proto, offer.pt, offer.pt)
 	if s.tcp {
-		s.answer += "a=setup:active\r\na=connection:new\r\n"
+		if offer.passive {
+			s.answer += "a=setup:passive\r\n"
+		} else {
+			s.answer += "a=setup:active\r\n"
+		}
+		s.answer += "a=connection:new\r\n"
 	}
 	s.answer += fmt.Sprintf("y=%010d\r\n", s.ssrc)
-	s.ctx, s.cancel = context.WithCancel(context.Background())
 	d.streams[id] = s
 	d.reply(h, "200 OK", "Content-Type: application/sdp\r\n", s.answer)
 	d.log("INVITE · %s · %s · %s · SSRC=%d · %s · dialog=%s", session, channel, map[bool]string{true: "子码流", false: "主码流"}[s.sub], s.ssrc, offer.proto, traceDialog(id))
@@ -134,7 +161,30 @@ func (d *Device) push(id string, s *stream) {
 		report("结束 · " + reason)
 	}()
 	dial := net.Dialer{Timeout: 5 * time.Second}
-	conn, err := dial.DialContext(s.ctx, network, s.dest)
+	var conn net.Conn
+	var err error
+	if s.listener != nil {
+		// The listener lives from SDP answer until ACK/accept/cancel. Reject
+		// unexpected peer IPs, but allow any source port of the negotiated peer.
+		defer s.listener.Close()
+		_ = s.listener.SetDeadline(time.Now().Add(5 * time.Second))
+		peer, _, _ := net.SplitHostPort(s.dest)
+		for {
+			conn, err = s.listener.AcceptTCP()
+			if err != nil {
+				break
+			}
+			if addrIP(conn.RemoteAddr()).Equal(net.ParseIP(peer)) {
+				break
+			}
+			conn.Close()
+		}
+		if err == nil {
+			_ = s.listener.Close()
+		}
+	} else {
+		conn, err = dial.DialContext(s.ctx, network, s.dest)
+	}
 	if err != nil {
 		reason = "媒体连接失败"
 		return

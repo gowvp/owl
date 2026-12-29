@@ -27,7 +27,7 @@ func TestMediaOfferCompatibility(t *testing.T) {
 		{"bad proto", base + "m=video 30000 UDP/INVALID 96\r\n", "", 0, 0, true},
 		{"bad PT", base + "m=video 30000 RTP/AVP 128\r\n", "", 0, 0, true},
 		{"explicit incompatible mapping", base + "m=video 30000 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n", "", 0, 0, true},
-		{"active TCP unsupported", base + "m=video 30000 TCP/RTP/AVP 96\r\na=setup:active\r\n", "", 0, 0, true},
+		{"active TCP supported", base + "m=video 30000 TCP/RTP/AVP 96\r\na=setup:active\r\n", "192.0.2.1", 30000, 96, false},
 		{"no video", base + "m=audio 30000 RTP/AVP 8\r\n", "", 0, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

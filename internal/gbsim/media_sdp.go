@@ -13,7 +13,7 @@ type mediaOffer struct {
 	proto           string
 	pt              byte
 	session, timing string
-	sub             bool
+	sub, passive    bool
 	ssrc            uint32
 }
 type mediaSection struct {
@@ -126,10 +126,7 @@ func parseMediaOffer(body string) (mediaOffer, error) {
 		if setup == "" {
 			setup = session.setup
 		}
-		if m.proto == "TCP/RTP/AVP" && setup == "active" {
-			rejected = errors.New("SDP 要求设备使用 TCP 被动模式，暂不支持")
-			continue
-		}
+
 		getMap := func(pt byte) string {
 			if mapping, ok := m.maps[pt]; ok {
 				return mapping
@@ -169,6 +166,7 @@ func parseMediaOffer(body string) (mediaOffer, error) {
 		result.addr = ip
 		result.port = m.port
 		result.proto = m.proto
+		result.passive = m.proto == "TCP/RTP/AVP" && setup == "active"
 		result.pt = *selected
 		result.sub = m.sub || session.sub
 		return result, nil
