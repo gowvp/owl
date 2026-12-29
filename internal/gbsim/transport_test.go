@@ -186,18 +186,18 @@ func TestTCPFragmentedAndCoalescedOnWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer media.Close()
-	body := fmt.Sprintf("v=0\r\ns=Play\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=video %d RTP/AVP 96\r\na=rtpmap:96 PS/90000\r\ny=0000000001\r\n", media.LocalAddr().(*net.UDPAddr).Port)
+	body := fmt.Sprintf("v=0\r\ns=Play\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=video %d RTP/AVP 110\r\ny=0000000001\r\n", media.LocalAddr().(*net.UDPAddr).Port)
 	mediaReq := func(method, body string) string {
 		return fmt.Sprintf("%s sip:34010000001320000001@127.0.0.1 SIP/2.0\r\nCall-ID: media\r\nCSeq: 9 %s\r\nContent-Length: %d\r\n\r\n%s", method, method, len(body), body)
 	}
 	write(mediaReq("INVITE", body))
-	if answer := read(); !strings.HasPrefix(answer, "SIP/2.0 200") || !strings.Contains(answer, "RTP/AVP 96") {
+	if answer := read(); !strings.HasPrefix(answer, "SIP/2.0 200") || !strings.Contains(answer, "RTP/AVP 110") {
 		t.Fatal("TCP SIP / UDP RTP SDP failed", answer)
 	}
 	write(mediaReq("ACK", ""))
 	_ = media.SetReadDeadline(time.Now().Add(3 * time.Second))
 	packet := make([]byte, 2048)
-	if n, err := media.Read(packet); err != nil || n < 12 || packet[0]>>6 != 2 {
+	if n, err := media.Read(packet); err != nil || n < 12 || packet[0]>>6 != 2 || packet[1]&127 != 110 {
 		t.Fatalf("no RTP over UDP: n=%d err=%v", n, err)
 	}
 	write(mediaReq("BYE", ""))

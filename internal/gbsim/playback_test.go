@@ -56,7 +56,7 @@ func TestPlaybackAdmission(t *testing.T) {
 		{"1765000000 1765003600", "1765003600 1765000000"},
 		{"1765000000 1765003600", "invalid"},
 		{"1000000001", "invalid"},
-		{"127.0.0.1", "127.0.0.2"},
+		{"127.0.0.1", "224.0.0.1"},
 		{"s=Playback", "s=Download"},
 	} {
 		request("INVITE", tc.old, strings.Replace(base, tc.old, tc.new, 1), 488)
@@ -65,7 +65,7 @@ func TestPlaybackAdmission(t *testing.T) {
 		t.Fatalf("invalid invites created %d streams", n)
 	}
 	// Live and playback share the same limit. Duplicate invite is idempotent.
-	request("INVITE", "live", strings.Replace(base, "s=Playback", "s=Play", 1), 200)
+	request("INVITE", "live", strings.Replace(strings.Replace(base, "s=Playback", "s=Play", 1), "127.0.0.1", "127.0.0.2", 1), 200)
 	for i := range 7 {
 		request("INVITE", fmt.Sprintf("replay%d", i), base, 200)
 	}
