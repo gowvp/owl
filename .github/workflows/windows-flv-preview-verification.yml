@@ -43,7 +43,7 @@ jobs:
           import "encoding/base64"
           func init() { embeddedIcon, _ = base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAN0lEQVR4nO3QQREAMAgDQYpC5CCs/spUBZ+Ngcvsqb4vFpebcQcIECBAgAABAgQIECBAgACBLzAOngK7CVylsAAAAABJRU5ErkJggg==") }
           '@ | Set-Content -Encoding utf8 cmd/desktop/fixture_assets.go
-          go build -trimpath -tags desktop,production,nomsgpack -ldflags "-s -w -H windowsgui" -o candidate-bin/owl.exe ./cmd/desktop
+          go build -trimpath -tags desktop,production,nomsgpack -ldflags "-s -w -H windowsgui -X main.buildVersion=v1.6.10" -o candidate-bin/owl.exe ./cmd/desktop
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item cmd/desktop/fixture_assets.go
       - name: Original release local red and candidate real Wails modes
