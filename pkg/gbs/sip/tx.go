@@ -55,6 +55,8 @@ type Transaction struct {
 	resp   chan *Response
 	active chan int
 	once   sync.Once
+	mu     sync.Mutex
+	closed bool
 	// gotResp 标记是否已收到过任意响应（含 100 Trying）。
 	// 用于 UDP 重传判定：已收到响应则不再重传请求。
 	gotResp atomic.Bool
@@ -172,14 +174,20 @@ func (tx *Transaction) WaitResponse(ctx context.Context, req *Request, retransmi
 	}
 }
 
-// sendActive 通知 watch 重置空闲计时
-// 为什么加 recover: watch 超时分支会并发 Close 关闭 active，
-// 响应恰好在关闭后到达时，向已关闭 channel 发送会 panic，此处兜底
+// 活跃通知只需一个待处理信号即可重置空闲计时。与 Close 共用锁，
+// 不再依赖 recover 掩盖并发关闭 channel。
 func (tx *Transaction) sendActive(v int) {
-	defer func() {
-		_ = recover()
-	}()
-	tx.active <- v
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	if !tx.closed {
+		tx.signalActive(v)
+	}
+}
+func (tx *Transaction) signalActive(v int) {
+	select {
+	case tx.active <- v:
+	default:
+	}
 }
 
 // Close Close
@@ -188,28 +196,26 @@ func (tx *Transaction) Close() {
 		if activeTX != nil {
 			activeTX.rmTX(tx)
 		}
+		tx.mu.Lock()
+		defer tx.mu.Unlock()
+		tx.closed = true
 		close(tx.resp)
 		close(tx.active)
 	})
 }
-
-// Response Response
 func (tx *Transaction) receiveResponse(msg *Response) {
-	defer func() {
-		if r := recover(); r != nil {
-			// logrus.Errorln("send to closed channel, txkey:", tx.key, "message: \n", msg.String())
-		}
-	}()
-	// 无论缓冲是否已满，先标记已收到响应，避免 WaitResponse 误重传。
-	tx.gotResp.Store(true)
-	// logrus.Traceln("receiveResponse tx", tx.Key(), time.Now().Format("2006-01-02 15:04:05"))
-	select {
-	case tx.resp <- msg:
-	default:
-		slog.Warn("事务响应缓冲已满，丢弃响应", "txkey", tx.key)
+	tx.mu.Lock()
+	defer tx.mu.Unlock()
+	if tx.closed {
 		return
 	}
-	tx.active <- 1
+	tx.gotResp.Store(true)
+	select {
+	case tx.resp <- msg:
+		tx.signalActive(1)
+	default:
+		slog.Warn("事务响应缓冲已满，丢弃响应", "txkey", tx.key)
+	}
 }
 
 // Respond Respond

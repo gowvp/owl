@@ -97,3 +97,22 @@ func TestReceiveResponseDropsWhenBufferFull(t *testing.T) {
 		t.Fatal("receiveResponse 在 resp 缓冲满时阻塞")
 	}
 }
+
+func TestConcurrentResponseAndClose(t *testing.T) {
+	ensureActiveTX()
+	for range 50 {
+		tx := NewTransaction("concurrent-close", nopConn{})
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for range 20 {
+				tx.receiveResponse(&Response{})
+				tx.sendActive(1)
+			}
+		})
+		wg.Go(tx.Close)
+		wg.Wait()
+		// Late responses and duplicate Close remain safe.
+		tx.receiveResponse(&Response{})
+		tx.Close()
+	}
+}
