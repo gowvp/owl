@@ -16,6 +16,7 @@ local_probe=[]
 foreign_probe=[]
 foreign_done=threading.Event()
 foreign_url=""
+local_channel_id=None
 def api(method,path,data=None,contenttype="application/json"):
     headers={"Authorization":"Bearer "+SECRET}
     if data is not None:
@@ -26,7 +27,10 @@ def api(method,path,data=None,contenttype="application/json"):
         raw=response.read()
         return json.loads(raw) if raw else {}
 def prepare_stream(codec):
+    global local_channel_id
     if codec not in ("h264","hevc"):raise ValueError("unknown codec")
+    if local_channel_id:
+        api("POST","/channels/"+local_channel_id+"/stop")
     api("POST","/simulator/stop")
     api("PUT","/simulator/config",{"Device":DEVICE,"Password":"","Transport":"UDP"})
     source=base.ROOT/f"{codec}.mp4"
@@ -43,7 +47,9 @@ def prepare_stream(codec):
         channels=api("GET","/channels").get("items",[])
         dev=next((d for d in devices if d.get("device_id")==DEVICE and d.get("is_online")),None)
         ch=next((c for c in channels if c.get("channel_id")==CHANNEL and c.get("is_online")),None)
-        if dev and ch:return ch["id"]
+        if dev and ch:
+            local_channel_id=ch["id"]
+            return local_channel_id
         time.sleep(.5)
     raise RuntimeError("local Owl simulator did not register actual SIP device/channel")
 class Handler(web.Handler):
@@ -123,7 +129,7 @@ Engine = "go-zlm"
 IP = "127.0.0.1"
 HTTPPort = 18080
 WebHookIP = "127.0.0.1"
-SDPIP = "127.0.0.1"
+SDPIP = "localhost"
 PreviewDisabled = true
 ''')
     (exe.parent/"www"/"index.html").write_text(html,encoding="utf-8")
@@ -150,7 +156,9 @@ def local(exe,url):
     reset()
     local_html=base.HTML.replace('window.selectFixture=async codec=>{const j=await(await fetch(\'/channels/\'+codec+\'/play?streamnumber=0\',{method:\'POST\'})).json();', '''window.selectFixture=async codec=>{
       const setup=await(await fetch("REPORT_URL/fixture/setup?codec="+codec)).json();
-      const j=await(await fetch('/channels/'+setup.id+'/play?streamnumber=0',{method:'POST',headers:{Authorization:'Bearer '+setup.auth}})).json();'''.replace("REPORT_URL",url))
+      const response=await fetch('/channels/'+setup.id+'/play?streamnumber=0',{method:'POST',headers:{Authorization:'Bearer '+setup.auth}});
+      const j=await response.json();
+      if(!response.ok||!Array.isArray(j.items)||!j.items.length)throw Error('Local Owl play HTTP '+response.status+': '+(j.msg||j.message||'missing playback items'));'''.replace("REPORT_URL",url))
     local_html=local_html.replace("j.items[0].webrtc;","(j.items[0].webrtc||j.items[0].flv);")
     auto=web.AUTO.replace('fetch(path,{method:"POST",headers:{"Content-Type":"application/json"}','fetch("'+url+'"+path,{method:"POST",headers:{"Content-Type":"text/plain"}')
     configure_local(exe,local_html+auto)
@@ -181,30 +189,33 @@ def main():
     # After remote test's own done report, navigate to an unconfigured origin.
     web.AUTO=web.AUTO.replace('await post("/fixture/done",{pass:true});', 'await post("/fixture/done",{pass:true});location.assign('+json.dumps(foreign_url)+');')
     try:
-        original=copy_package(exe,"original-local")
-        reset()
-        html=base.HTML+'''<script>(async()=>{await new Promise(r=>setTimeout(r,12000));await fetch("REPORT_URL/fixture/local-probe",{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({bridge:typeof window.owlNativePlayer,ua:navigator.userAgent,location:location.origin,dpr:devicePixelRatio})})})()</script>'''.replace("REPORT_URL",url)
-        configure_local(original,html)
-        p,l=launch(original,"official-local")
-        try:
-            assert web.done.wait(45),"official local page did not report"
-            assert len(local_probe)==1 and local_probe[0]["bridge"]=="undefined",local_probe
-            RECORD["scenarios"]["official-local-red"]=local_probe
-        except Exception as e:errors.append("official-local-red: "+str(e))
-        finally:stop(p,l)
-        try:remote(copy_package(exe,"candidate-remote",candidate),url)
-        except Exception as e:errors.append("candidate-remote: "+str(e));traceback.print_exc()
+        if not os.environ.get("OWL_WINDOWS_LOCAL_ONLY"):
+            original=copy_package(exe,"original-local")
+            reset()
+            html=base.HTML+'''<script>(async()=>{await new Promise(r=>setTimeout(r,12000));await fetch("REPORT_URL/fixture/local-probe",{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({bridge:typeof window.owlNativePlayer,ua:navigator.userAgent,location:location.origin,dpr:devicePixelRatio})})})()</script>'''.replace("REPORT_URL",url)
+            configure_local(original,html)
+            p,l=launch(original,"official-local")
+            try:
+                assert web.done.wait(45),"official local page did not report"
+                assert len(local_probe)==1 and local_probe[0]["bridge"]=="undefined",local_probe
+                RECORD["scenarios"]["official-local-red"]=local_probe
+            except Exception as e:errors.append("official-local-red: "+str(e))
+            finally:stop(p,l)
+            try:remote(copy_package(exe,"candidate-remote",candidate),url)
+            except Exception as e:errors.append("candidate-remote: "+str(e));traceback.print_exc()
         # Don't navigate local scenario away to the separate origin afterwards.
         web.AUTO=web.AUTO.replace('location.assign('+json.dumps(foreign_url)+');','')
         try:local(copy_package(exe,"candidate-local",candidate),url)
         except Exception as e:errors.append("candidate-local: "+str(e));traceback.print_exc()
         # Separate real canvas and OS-composited screenshot acceptance.
-        for name in ("candidate-remote","candidate-local"):
+        names=("candidate-local",) if os.environ.get("OWL_WINDOWS_LOCAL_ONLY") else ("candidate-remote","candidate-local")
+        for name in names:
             windows=RECORD["scenarios"].get(name,{}).get("window",[])
             if len(windows)!=6 or not all(x.get("pass") for x in windows):
                 errors.append(name+": real HWND screenshot evidence incomplete")
     finally:
         server.shutdown();server.server_close();foreign.shutdown();foreign.server_close()
+        RECORD["scope"]="local-only supplemental" if os.environ.get("OWL_WINDOWS_LOCAL_ONLY") else "local and remote"
         RECORD["errors"]=errors;RECORD["result"]="pass" if not errors else "failed_or_incomplete"
         (OUT/"candidate-results.json").write_text(json.dumps(RECORD,indent=2),encoding="utf-8")
     if errors:raise RuntimeError(errors)
