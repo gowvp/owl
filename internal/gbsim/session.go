@@ -18,6 +18,7 @@ type settings struct {
 	Channels  []Channel
 	Video     string
 	VideoName string
+	External  bool // Explicit opt-in for embedded platform registration; legacy defaults to local.
 }
 
 type SessionState struct {
@@ -25,6 +26,7 @@ type SessionState struct {
 	Config  Config
 	Running bool
 	Source  string
+	Local   bool
 }
 
 // Session owns the device and serializes all writes to its TOML configuration.
@@ -97,7 +99,7 @@ func (s *Session) Status() SessionState {
 	if s.device != nil {
 		state = s.device.State()
 	}
-	return SessionState{State: state, Config: s.settings.Config, Running: s.device != nil, Source: s.settings.VideoName}
+	return SessionState{State: state, Config: s.settings.Config, Running: s.device != nil, Source: s.settings.VideoName, Local: !s.settings.External}
 }
 
 func (s *Session) Save(cfg Config) error {
@@ -108,6 +110,39 @@ func (s *Session) Save(cfg Config) error {
 func (s *Session) SaveConfig(cfg Config, password *string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.saveConfig(cfg, password, s.settings.External)
+}
+
+// SaveEmbeddedConfig changes the platform only after explicit selection.
+// Older clients omit local and retain the previously selected target.
+func (s *Session) SaveEmbeddedConfig(cfg Config, password *string, local *bool, defaults Config) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	external := s.settings.External
+	if local != nil {
+		external = !*local
+	}
+	if !external {
+		cfg.Server, cfg.Platform = defaults.Server, defaults.Platform
+	} else {
+		if !s.settings.External && (cfg.Server == "" || cfg.Platform == "") {
+			return errors.New("请输入外部平台地址和编号")
+		}
+		if cfg.Server == "" {
+			cfg.Server = s.settings.Config.Server
+		}
+		if cfg.Platform == "" {
+			cfg.Platform = s.settings.Config.Platform
+		}
+	}
+	// Never silently reuse credentials when changing the destination.
+	if password == nil && (external != s.settings.External || cfg.Server != s.settings.Config.Server || cfg.Platform != s.settings.Config.Platform) {
+		password = new("")
+	}
+	return s.saveConfig(cfg, password, external)
+}
+
+func (s *Session) saveConfig(cfg Config, password *string, external bool) error {
 	if s.closed || s.device != nil {
 		return errors.New("请先停止模拟器")
 	}
@@ -137,6 +172,7 @@ func (s *Session) SaveConfig(cfg Config, password *string) error {
 	}
 	next := s.settings
 	next.Config = cfg
+	next.External = external
 	return s.save(next)
 }
 
@@ -196,7 +232,7 @@ func (s *Session) StartLocal(tool, server, platform string) error {
 		return err
 	}
 	cfg := s.settings.Config
-	if server != "" {
+	if server != "" && !s.settings.External {
 		cfg.Server = server
 		cfg.Platform = platform
 	}

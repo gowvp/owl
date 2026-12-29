@@ -160,3 +160,46 @@ func TestSimulatorTransportImmediate(t *testing.T) {
 		}
 	}
 }
+
+func TestSimulatorExternalTarget(t *testing.T) {
+	cfg := conf.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Server.Username = "owner"
+	uc := Usecase{Conf: &cfg}
+	r := gin.New()
+	uc.registerSimulator(r, func(c *gin.Context) { c.Set("username", c.GetHeader("Authorization")) })
+	t.Cleanup(uc.simulator.Close)
+	request := func(method, path, actor, body string, code int) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", actor)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != code {
+			t.Fatalf("%d want %d: %s", w.Code, code, w.Body)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &m)
+		return m
+	}
+	target := `{"Device":"34010000001110000002","Local":false,"Server":"127.0.0.2:15061","Platform":"34020000002000000001","Password":"private"}`
+	request("PUT", "/simulator/config", "other", target, 403)
+	m := request("GET", "/simulator", "owner", "", 200)
+	if m["Local"] != true {
+		t.Fatalf("default not local: %+v", m)
+	}
+	m = request("PUT", "/simulator/config", "owner", target, 200)
+	if m["Local"] != false || m["Config"].(map[string]any)["Server"] != "127.0.0.2:15061" || m["Config"].(map[string]any)["Password"] != "" {
+		t.Fatalf("external config not applied or password leaked: %+v", m)
+	}
+	m = request("PUT", "/simulator/config", "owner", `{"Device":"34010000001110000003"}`, 200)
+	if m["Local"] != false || m["Config"].(map[string]any)["Server"] != "127.0.0.2:15061" {
+		t.Fatal("old client discarded explicit external target")
+	}
+	request("PUT", "/simulator/config", "owner", `{"Device":"34010000001110000003","Local":false,"Server":"invalid"}`, 400)
+	m = request("PUT", "/simulator/config", "owner", `{"Device":"34010000001110000003","Local":true}`, 200)
+	if m["Local"] != true || m["Config"].(map[string]any)["Server"] != m["DefaultServer"] {
+		t.Fatal("local reset failed")
+	}
+}

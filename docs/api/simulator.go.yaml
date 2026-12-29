@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Owl 内嵌国标模拟器
   version: 1.0.0
-  description: 仅管理员可用。配置写入 simulator.toml；只能注册到当前 Owl 实例。视频须手动上传，不提供默认视频。
+  description: 仅管理员可用。配置写入 simulator.toml；默认注册到当前 Owl 实例；管理员可显式选择外部平台。视频须手动上传，不提供默认视频。
 security:
   - adminToken: []
 paths:
@@ -28,6 +28,7 @@ paths:
       description: |
         2026-12-28：新增可选 Version（2022/2016/2011），仅影响 SIP X-GB-Ver 声明，不改变模拟能力。
         省略时保留已选版本，旧配置默认 2022。
+        2026-12-29：Local 默认 true；首次选择外部平台须提交 Server 与 Platform。仅修改目标时不复用旧平台密码。
       requestBody:
         required: true
         content:
@@ -36,12 +37,21 @@ paths:
               type: object
               required: [Device]
               properties:
+                Local:
+                  type: boolean
+                  description: true 使用本机; false 显式外部; 省略保留已选模式
+                Server:
+                  type: string
+                  description: 外部 SIP 平台 host:port
+                Platform:
+                  type: string
+                  pattern: '^[0-9]{20}$'
                 Device:
                   type: string
                   pattern: '^[0-9]{20}$'
                 Password:
                   type: string
-                  description: 省略保留原值；空字符串清除
+                  description: 同平台省略保留；切换目标省略清除；空字符串清除
                 Transport:
                   type: string
                   enum: ["UDP", "TCP"]
@@ -86,7 +96,7 @@ paths:
       responses: *state
   /simulator/start:
     post:
-      summary: 注册到本机 SIP 服务
+      summary: 注册到所选 SIP 服务
       description: 须已上传视频并添加至少一个模拟通道。
       responses: *state
   /simulator/stop:
@@ -139,6 +149,9 @@ components:
     SimulatorState:
       type: object
       properties:
+        Local: {type: boolean}
+        DefaultServer: {type: string}
+        DefaultPlatform: {type: string}
         Running: {type: boolean}
         Registered: {type: boolean}
         Subscribed: {type: boolean}

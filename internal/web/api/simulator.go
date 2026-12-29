@@ -55,15 +55,18 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 		}
 		state := sim.Status()
 		defaults := defaultConfig()
-		// Embedded mode only registers to this Owl instance, never arbitrary hosts.
-		state.Config.Server = defaults.Server
-		state.Config.Platform = defaults.Platform
+		if state.Local {
+			state.Config.Server = defaults.Server
+			state.Config.Platform = defaults.Platform
+		}
 		hasPassword := state.Config.Password != ""
 		state.Config.Password = ""
 		c.JSON(http.StatusOK, struct {
 			gbsim.SessionState
-			HasPassword bool
-		}{state, hasPassword})
+			HasPassword     bool
+			DefaultServer   string
+			DefaultPlatform string
+		}{state, hasPassword, defaults.Server, defaults.Platform})
 	}
 	tool := func() string {
 		if cfg.SimulatorFFmpeg != "" {
@@ -88,6 +91,9 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 	group.PUT("/config", func(c *gin.Context) {
 		var in struct {
 			Device    string
+			Server    string
+			Platform  string
+			Local     *bool
 			Password  *string
 			Version   string
 			Transport string
@@ -97,11 +103,8 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 			respond(c, err)
 			return
 		}
-		next := defaultConfig()
-		next.Device = in.Device
-		next.Transport = in.Transport
-		next.Version = in.Version // empty preserves the saved version for older clients
-		respond(c, sim.SaveConfig(next, in.Password))
+		next := gbsim.Config{Device: in.Device, Server: in.Server, Platform: in.Platform, Transport: in.Transport, Version: in.Version}
+		respond(c, sim.SaveEmbeddedConfig(next, in.Password, in.Local, defaultConfig()))
 	})
 	group.PUT("/version", func(c *gin.Context) {
 		var in struct {
