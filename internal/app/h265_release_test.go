@@ -99,6 +99,28 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 	cfg.Media.IP = "127.0.0.1"
 	cfg.Media.WebHookIP = "127.0.0.1"
 	cfg.Media.SDPIP = "localhost"
+	listenIP := "127.0.0.1"
+	// Optional real-LAN regression: SIP still registers over loopback but
+	// the media engine advertises a different, local, valid receiver IP.
+	if mediaIP := os.Getenv("OWL_H265_TEST_MEDIA_IP"); mediaIP != "" {
+		ip := net.ParseIP(mediaIP)
+		addrs, err := net.InterfaceAddrs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		local := false
+		for _, addr := range addrs {
+			if a, ok := addr.(*net.IPNet); ok && a.IP.Equal(ip) {
+				local = true
+				break
+			}
+		}
+		if ip == nil || ip.To4() == nil || ip.IsLoopback() || !local {
+			t.Fatalf("OWL_H265_TEST_MEDIA_IP must be an assigned non-loopback local IPv4 address")
+		}
+		cfg.Media.SDPIP = mediaIP
+		listenIP = "0.0.0.0" // ephemeral fixture media listeners must be reachable via both addresses
+	}
 	cfg.Media.HTTPPort = port()
 	mediaRange := port()
 	if mediaRange > 65520 {
@@ -109,7 +131,7 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 	// Separate real ephemeral media listeners. The PS/RTP receive port is assigned
 	// by Go-ZLM for each stream. Avoid all normal product service ports.
 	rtsp, rtmp := port(), port()
-	ini := fmt.Sprintf("[general]\nlisten_ip=127.0.0.1\n[http]\nsslport=0\n[rtsp]\nport=%d\nsslport=0\n[rtmp]\nport=%d\nsslport=0\n[rtc]\nport=0\ntcpPort=0\nsignalingPort=0\nsignalingSslPort=0\n[rtp_proxy]\nport=0\n[shell]\nport=0\n", rtsp, rtmp)
+	ini := fmt.Sprintf("[general]\nlisten_ip=%s\n[http]\nsslport=0\n[rtsp]\nport=%d\nsslport=0\n[rtmp]\nport=%d\nsslport=0\n[rtc]\nport=0\ntcpPort=0\nsignalingPort=0\nsignalingSslPort=0\n[rtp_proxy]\nport=0\n[shell]\nport=0\n", listenIP, rtsp, rtmp)
 	if err := os.WriteFile(filepath.Join(cfg.ConfigDir, "zlm.ini"), []byte(ini), 0600); err != nil {
 		t.Fatal(err)
 	}
