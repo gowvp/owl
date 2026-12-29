@@ -10,7 +10,6 @@ import (
 	"html"
 	"net"
 	"net/textproto"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -45,6 +44,14 @@ type Device struct {
 	closed                          bool
 	conn                            net.Conn
 	sipDone                         chan struct{}
+	ctx                             context.Context
+	cancel                          context.CancelFunc
+	registerSeq                     uint32
+	registerPending                 bool
+	heartbeatCall                   string
+	heartbeatMisses                 int
+	connectionFailed                bool
+	retryDelay                      time.Duration
 	state                           State
 	call, tag, auth                 string
 	seq                             uint32
@@ -104,7 +111,8 @@ func start(cfg Config, channels []Channel, source *MP4) (*Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &Device{cfg: cfg, conn: conn, sipDone: make(chan struct{}), tag: token(), call: token(), streams: make(map[string]*stream)}
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &Device{cfg: cfg, conn: conn, sipDone: make(chan struct{}), tag: token(), call: token(), streams: make(map[string]*stream), ctx: ctx, cancel: cancel}
 	d.source = source
 	d.state.Channels = channels
 	if channels == nil {
@@ -147,14 +155,19 @@ func (d *Device) Close() {
 		return
 	}
 	d.closed = true
-	if d.state.Registered {
+	if d.state.Registered && d.conn != nil {
 		d.register(0)
 	}
 	for k, s := range d.streams {
 		s.cancel()
 		delete(d.streams, k)
 	}
-	d.conn.Close()
+	if d.cancel != nil {
+		d.cancel()
+	}
+	if d.conn != nil {
+		d.conn.Close()
+	}
 	d.state.Registered = false
 	d.mu.Unlock()
 	<-d.sipDone
@@ -163,13 +176,60 @@ func (d *Device) Close() {
 	d.log("模拟器已停止")
 	d.mu.Unlock()
 }
+
+// run owns the connection and its framing state. Dial occurs outside the
+// device lock and is canceled by Close; the old socket is never reused.
 func (d *Device) run() {
 	defer close(d.sipDone)
 	buf := make([]byte, 65535)
 	var framing sipStream
 	for {
-		_ = d.conn.SetReadDeadline(time.Now().Add(time.Second))
-		n, err := d.conn.Read(buf)
+		d.mu.Lock()
+		if d.closed {
+			d.mu.Unlock()
+			return
+		}
+		conn := d.conn
+		if conn == nil {
+			delay := d.retryDelay
+			if delay == 0 {
+				delay = time.Second
+			}
+			d.retryDelay = min(30*time.Second, delay*2)
+			d.mu.Unlock()
+			timer := time.NewTimer(delay)
+			select {
+			case <-d.ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			dial := net.Dialer{Timeout: 5 * time.Second}
+			next, err := dial.DialContext(d.ctx, strings.ToLower(d.cfg.Transport)+"4", d.cfg.Server)
+			d.mu.Lock()
+			if d.closed {
+				if next != nil {
+					next.Close()
+				}
+				d.mu.Unlock()
+				return
+			}
+			if err != nil {
+				d.log("SIP 重新连接失败，稍后重试")
+				d.mu.Unlock()
+				continue
+			}
+			d.conn = next
+			framing = sipStream{}
+			d.call, d.tag, d.auth = token(), token(), ""
+			d.register(3600)
+			d.log("SIP 已重新连接，正在注册")
+			d.mu.Unlock()
+			continue
+		}
+		d.mu.Unlock()
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		n, err := conn.Read(buf)
 		d.mu.Lock()
 		if d.closed {
 			d.mu.Unlock()
@@ -193,31 +253,61 @@ func (d *Device) run() {
 				d.receive(string(buf[:n]))
 			}
 		}
-		if d.cfg.Transport == "TCP" && err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, os.ErrDeadlineExceeded) {
-			d.state.Registered = false
-			d.expires = time.Time{}
-			for k, s := range d.streams {
-				s.cancel()
-				delete(d.streams, k)
-			}
-			_ = d.conn.Close()
-			d.log("SIP TCP 连接已断开，请停止后重新注册")
+		var netErr net.Error
+		if d.connectionFailed || (err != nil && !(errors.As(err, &netErr) && netErr.Timeout())) {
+			d.disconnect()
 			d.mu.Unlock()
-			return
+			continue
 		}
-		if time.Now().After(d.nextRegister) {
+		now := time.Now()
+		if now.After(d.nextRegister) {
+			if d.registerPending {
+				d.disconnect()
+				d.mu.Unlock()
+				continue
+			}
+			d.auth = ""
 			d.register(3600)
 		}
-		if d.state.Registered && time.Now().After(d.nextBeat) {
-			d.sendXML("Notify", "Keepalive", uint64(d.seq+1), d.cfg.Device, "<Status>OK</Status>")
-			d.nextBeat = time.Now().Add(30 * time.Second)
+		if d.state.Registered && now.After(d.nextBeat) {
+			if d.heartbeatCall != "" {
+				d.heartbeatMisses++
+			}
+			if d.heartbeatMisses >= 3 {
+				d.disconnect()
+				d.mu.Unlock()
+				continue
+			}
+			d.heartbeatCall = token()
+			body := fmt.Sprintf("<Notify><CmdType>Keepalive</CmdType><SN>%d</SN><DeviceID>%s</DeviceID><Status>OK</Status></Notify>", d.seq+1, d.cfg.Device)
+			d.request("MESSAGE", d.heartbeatCall, "", body, "Keepalive")
+			d.nextBeat = now.Add(30 * time.Second)
 		}
 		d.mu.Unlock()
-		if err != nil && !errors.Is(err, context.DeadlineExceeded) {
-			time.Sleep(200 * time.Millisecond)
-		}
 	}
 }
+
+// disconnect is called with mu held. Clear subscriptions and all media
+// dialogs before re-registering; the platform must request a new stream.
+func (d *Device) disconnect() {
+	if d.conn != nil {
+		_ = d.conn.Close()
+		d.conn = nil
+	}
+	d.state.Registered = false
+	d.expires = time.Time{}
+	d.sub = nil
+	d.registerPending = false
+	d.connectionFailed = false
+	d.heartbeatCall = ""
+	d.heartbeatMisses = 0
+	for id, s := range d.streams {
+		s.cancel()
+		delete(d.streams, id)
+	}
+	d.log("SIP 连接或心跳异常，自动重新注册")
+}
+
 func (d *Device) platform() string { return "sip:" + d.cfg.Platform + "@" + d.cfg.Platform[:10] }
 func (d *Device) contact() string {
 	transport := ""
@@ -229,6 +319,8 @@ func (d *Device) contact() string {
 
 func (d *Device) register(ttl int) {
 	d.nextRegister = time.Now().Add(10 * time.Second)
+	d.registerSeq = d.seq + 1
+	d.registerPending = ttl != 0
 	purpose := "注册"
 	if ttl == 0 {
 		purpose = "注销"
@@ -254,6 +346,7 @@ func (d *Device) request(method, call, extra, body, purpose string) {
 	}
 	msg := fmt.Sprintf("%s %s SIP/2.0\r\nVia: SIP/2.0/%s %s;rport;branch=z9hG4bK%s\r\nFrom: %s\r\nTo: %s\r\nContact: %s\r\nCall-ID: %s\r\nCSeq: %d %s\r\nMax-Forwards: 70\r\n%sContent-Length: %d\r\n\r\n%s", method, d.platform(), d.cfg.Transport, d.conn.LocalAddr(), token(), from, to, d.contact(), call, d.seq, method, extra, len(body), body)
 	if err := d.writeSIP(msg); err != nil {
+		d.connectionFailed = true
 		d.log("SIP 发送失败 · %s", method)
 	} else {
 		d.traceSIP("→", fmt.Sprintf("%d %s", d.seq, method), call, "", purpose)
@@ -269,6 +362,7 @@ func (d *Device) reply(h textproto.MIMEHeader, status, extra, body string) {
 	}
 	msg += "Contact: " + d.contact() + "\r\n" + d.cfg.versionHeader() + extra + fmt.Sprintf("Content-Length: %d\r\n\r\n%s", len(body), body)
 	if err := d.writeSIP(msg); err != nil {
+		d.connectionFailed = true
 		d.log("SIP 响应发送失败")
 	} else {
 		d.traceSIP("→", h.Get("CSeq"), h.Get("Call-ID"), status, "")
@@ -297,13 +391,19 @@ func (d *Device) receive(raw string) {
 	}
 	if fields[0] == "SIP/2.0" {
 		d.traceSIP("←", h.Get("CSeq"), call, fields[1], "")
-		if call != d.call || !strings.HasSuffix(h.Get("CSeq"), " REGISTER") {
+		if call == d.heartbeatCall && fields[1] == "200" && strings.HasSuffix(h.Get("CSeq"), " MESSAGE") {
+			d.heartbeatCall = ""
+			d.heartbeatMisses = 0
+			return
+		}
+		if call != d.call || h.Get("CSeq") != fmt.Sprintf("%d REGISTER", d.registerSeq) || !d.registerPending {
 			return
 		}
 		switch fields[1] {
 		case "401":
 			if d.auth != "" {
 				d.auth = ""
+				d.connectionFailed = true
 				d.state.Registered = false
 				d.log("请检查注册密码")
 				return
@@ -317,11 +417,22 @@ func (d *Device) receive(raw string) {
 			d.auth = "Authorization: " + auth.String() + "\r\n"
 			d.register(3600)
 		case "200":
+			d.registerPending = false
+			d.retryDelay = 0
+			d.heartbeatMisses = 0
 			if !d.state.Registered {
 				d.nextBeat = time.Now().Add(15 * time.Second)
 			}
 			d.state.Registered = true
-			d.nextRegister = time.Now().Add(50 * time.Minute)
+			ttl := 3600
+			if v, err := strconv.Atoi(h.Get("Expires")); err == nil && v > 0 {
+				ttl = min(ttl, v)
+			}
+			d.nextRegister = time.Now().Add(time.Duration(ttl) * time.Second * 5 / 6)
+		default:
+			if code, err := strconv.Atoi(fields[1]); err == nil && code >= 300 {
+				d.connectionFailed = true
+			}
 		}
 		return
 	}
@@ -388,6 +499,7 @@ func (d *Device) receive(raw string) {
 			if q.TeleBoot == "Boot" {
 				d.log("远程重启 · 3 秒后重新注册")
 				d.register(0)
+				d.registerPending = false
 				d.state.Registered = false
 				d.expires = time.Time{}
 				d.call = token()
