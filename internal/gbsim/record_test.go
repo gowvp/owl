@@ -45,8 +45,8 @@ func TestRecordInfoOverUDP(t *testing.T) {
 		name, id, start, end, typ string
 		status, count             int
 	}{
-		{"time", channel, "2026-01-02T03:04:05", "2026-01-02T04:04:05", "time", 200, 1},
-		{"all", channel, "2026-01-02T03:04:05", "2026-01-02T04:04:05", "all", 200, 1},
+		{"time", channel, "2026-01-02T03:04:05", "2026-01-02T04:04:05", "time", 200, 13},
+		{"all", channel, "2026-01-02T03:04:05", "2026-01-02T04:04:05", "all", 200, 13},
 		{"event", channel, "2026-01-02T03:04:05", "2026-01-02T04:04:05", "event", 200, 0},
 		{"offline", "34010000001320000003", "2026-01-02T03:04:05", "2026-01-02T04:04:05", "time", 200, 0},
 		{"unknownType", channel, "2026-01-02T03:04:05", "2026-01-02T04:04:05", "unknown", 200, 0},
@@ -70,22 +70,49 @@ func TestRecordInfoOverUDP(t *testing.T) {
 			if tc.status != 200 {
 				return
 			}
-			msg, _ := read(t)
-			_, xml, _ := strings.Cut(msg, "\r\n\r\n")
+			type recordItem struct{ DeviceID, Name, FilePath, StartTime, EndTime, Type string }
 			var result struct {
 				CmdType, DeviceID string
 				SN, SumNum        int
-				Items             []struct{ DeviceID, Name, FilePath, StartTime, EndTime, Type string } `xml:"RecordList>Item"`
+				Items             []recordItem `xml:"RecordList>Item"`
 			}
-			if err := sip.XMLDecode([]byte(xml), &result); err != nil {
-				t.Fatal(err)
+			var items []recordItem
+			var xml string
+			for {
+				msg, _ := read(t)
+				_, page, _ := strings.Cut(msg, "\r\n\r\n")
+				xml += page
+				result.Items = nil
+				if err := sip.XMLDecode([]byte(page), &result); err != nil {
+					t.Fatal(err)
+				}
+				if result.CmdType != "RecordInfo" || result.SN != sn || result.DeviceID != tc.id || result.SumNum != tc.count {
+					t.Fatalf("unexpected result: %+v", result)
+				}
+				items = append(items, result.Items...)
+				if len(items) >= tc.count {
+					break
+				}
+				if len(result.Items) == 0 {
+					t.Fatal("empty page")
+				}
 			}
-			if result.CmdType != "RecordInfo" || result.SN != sn || result.DeviceID != tc.id || result.SumNum != tc.count || len(result.Items) != tc.count {
-				t.Fatalf("unexpected result: %+v", result)
+			if len(items) != tc.count {
+				t.Fatalf("got %d want %d", len(items), tc.count)
 			}
-			if tc.count == 1 {
+			result.Items = items
+			for i := 1; i < len(items); i++ {
+				if items[i-1].EndTime != items[i].StartTime {
+					t.Fatalf("gap or overlap: %+v", items)
+				}
+			}
+			if len(items) > 0 && items[len(items)-1].EndTime != tc.end {
+				t.Fatalf("invalid last boundary: %+v", items)
+			}
+
+			if tc.count > 0 {
 				item := result.Items[0]
-				if item.DeviceID != tc.id || item.StartTime != tc.start || item.EndTime != tc.end || !strings.Contains(item.Name, "模拟") || item.Type != "time" || strings.Contains(xml, "/private/path") {
+				if item.DeviceID != tc.id || item.StartTime != tc.start || item.EndTime != "2026-01-02T03:05:00" || !strings.Contains(item.Name, "模拟") || item.Type != "time" || strings.Contains(xml, "/private/path") {
 					t.Fatalf("invalid synthetic record: %+v", item)
 				}
 			}
