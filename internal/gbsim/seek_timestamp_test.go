@@ -15,17 +15,9 @@ func TestHistoricalSeekKeepsAudioSampleEnd(t *testing.T) {
 	if err != nil {
 		t.Skip("ffmpeg unavailable")
 	}
-	file := os.Getenv("OWL_DTS_SOURCE")
-	if file == "" {
-		file = filepath.Join(t.TempDir(), "seek.mp4")
-		cmd := exec.CommandContext(t.Context(), tool, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=8000", "-t", "4", "-c:v", "libx264", "-bf", "0", "-g", "25", "-threads", "1", "-c:a", "aac", file)
-		if b, e := cmd.CombinedOutput(); e != nil {
-			t.Fatalf("fixture %v %s", e, b)
-		}
-	}
-	source, e := OpenMP4(tool, file)
-	if e != nil {
-		t.Fatal(e)
+	remuxer := os.Getenv("OWL_SIM_FFMPEG")
+	if remuxer == "" {
+		remuxer = tool
 	}
 	for _, tail := range []bool{false, true} {
 		name := "full-pes"
@@ -33,13 +25,34 @@ func TestHistoricalSeekKeepsAudioSampleEnd(t *testing.T) {
 			name = "short-tail"
 		}
 		t.Run(name, func(t *testing.T) {
+			file := os.Getenv("OWL_DTS_SOURCE")
+			if tail || file == "" {
+				file = filepath.Join(t.TempDir(), "seek.mp4")
+				args := []string{"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=8000", "-c:v", "libx264", "-bf", "0", "-g", "25", "-threads", "1"}
+				if tail {
+					// AAC encoder priming/padding varies by FFmpeg version.
+					// Lossless ALAC preserves exactly eight 4096-sample frames
+					// plus a 256-sample tail in the MP4, with video extending
+					// beyond it so the actual PS pipeline emits the final PES.
+					args = append(args, "-af", "atrim=end_sample=33024", "-t", "4.16", "-c:a", "alac")
+				} else {
+					args = append(args, "-t", "4", "-c:a", "aac")
+				}
+				if b, err := exec.CommandContext(t.Context(), tool, append(args, file)...).CombinedOutput(); err != nil {
+					t.Fatalf("fixture %v %s", err, b)
+				}
+			}
+			source, err := OpenMP4(remuxer, file)
+			if err != nil {
+				t.Fatal(err)
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
 			ctl := newPlaybackControl(90, 2)
 			var audioEnd int64
 			stage := 0
 			stop := errors.New("verified two seeks")
-			e = source.playHistorical(ctx, 0, ctl, func(ps []byte, rtp uint64) error {
+			e := source.playHistorical(ctx, 0, ctl, func(ps []byte, rtp uint64) error {
 				a := collectTestPES(t, ps, 0xc0)
 				if len(a) == 0 {
 					return nil
@@ -60,6 +73,9 @@ func TestHistoricalSeekKeepsAudioSampleEnd(t *testing.T) {
 						return nil
 					}
 					if tail {
+						if len(a[0].payload) != 256 {
+							t.Fatalf("fixture expected exactly 256 tail samples, got %d", len(a[0].payload))
+						}
 						t.Logf("seeking after short audio PES %d samples", len(a[0].payload))
 					}
 					stage++
