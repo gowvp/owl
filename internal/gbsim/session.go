@@ -110,6 +110,9 @@ func (s *Session) Save(cfg Config) error {
 func (s *Session) SaveConfig(cfg Config, password *string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if password == nil && (cfg.Server != s.settings.Config.Server || cfg.Platform != s.settings.Config.Platform) {
+		password = new("")
+	}
 	return s.saveConfig(cfg, password, s.settings.External)
 }
 
