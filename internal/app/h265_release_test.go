@@ -247,7 +247,7 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 			var channel ipc.Channel
 			poll(t, "device and catalog", func() bool {
 				var devices struct{ Items []ipc.Device }
-				jcall(t, "GET", "/devices", nil, &devices)
+				jcall(t, "GET", "/devices?size=100", nil, &devices)
 				for _, d := range devices.Items {
 					if d.DeviceID == devID && d.IsOnline {
 						device = d
@@ -255,7 +255,7 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 					}
 				}
 				var channels struct{ Items []ipc.Channel }
-				jcall(t, "GET", "/channels", nil, &channels)
+				jcall(t, "GET", "/channels?size=100", nil, &channels)
 				for _, c := range channels.Items {
 					if c.ChannelID == chID && c.IsOnline {
 						channel = c
@@ -277,9 +277,9 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 				}
 				t.Logf("RecordInfo %s: received %d / %d, merged display covers complete hour", signaling, result.Received, result.SumNum)
 			})
-			t.Run("Download", func(t *testing.T) {
+			t.Run("DownloadRTP2", func(t *testing.T) {
 				start := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local).Unix()
-				jcall(t, "PUT", "/devices/"+device.ID, map[string]any{"device_id": devID, "name": device.Name, "password": "", "stream_mode": 1}, nil)
+				jcall(t, "PUT", "/devices/"+device.ID, map[string]any{"device_id": devID, "name": device.Name, "password": "", "stream_mode": 2}, nil)
 				var task gbs.DownloadTask
 				jcall(t, "POST", "/channels/"+channel.ID+"/download", map[string]any{"start_at": start, "end_at": start + 10}, &task)
 				deadline := time.Now().Add(25 * time.Second)
@@ -331,7 +331,122 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 				}
 				t.Logf("Download %s: archived %d bytes, %d decoded frames", signaling, len(raw), frames)
 			})
-			for _, mode := range []int{0, 1} {
+			t.Run("PlaybackRTP2", func(t *testing.T) {
+				start := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local).Unix()
+				jcall(t, "PUT", "/devices/"+device.ID, map[string]any{"device_id": devID, "name": device.Name, "password": "", "stream_mode": 2}, nil)
+				var play struct {
+					App, Stream string
+					Items       []sms.StreamLiveAddr
+				}
+				jcall(t, "POST", "/channels/"+channel.ID+"/playback", map[string]any{"start_at": start, "end_at": start + 12}, &play)
+				if len(play.Items) != 1 {
+					t.Fatal("no playback address")
+				}
+				// Allow the source to register, then decode actual remote frames.
+				time.Sleep(300 * time.Millisecond)
+				c, stop := context.WithTimeout(ctx, 10*time.Second)
+				defer stop()
+				out, e := exec.CommandContext(c, ffmpeg, "-v", "error", "-xerror", "-rtsp_transport", "tcp", "-i", play.Items[0].RTSP, "-map", "0:v:0", "-an", "-frames:v", "50", "-f", "framemd5", "-").CombinedOutput()
+				if e != nil {
+					t.Fatalf("history RTP2 decode: %v %s", e, out)
+				}
+				frames := 0
+				for _, l := range strings.Split(string(out), "\n") {
+					if strings.Contains(l, ",") && !strings.HasPrefix(l, "#") {
+						frames++
+					}
+				}
+				if frames != 50 {
+					t.Fatalf("historical frames=%d", frames)
+				}
+				jcall(t, "POST", "/channels/"+channel.ID+"/stop", nil, nil)
+				poll(t, "history stop", func() bool { jcall(t, "GET", "/simulator", nil, &status); return status.Streams == 0 })
+				t.Logf("Playback RTP2 %s: %d decoded frames", signaling, frames)
+			})
+			t.Run("ConcurrentRTP2", func(t *testing.T) {
+				// A second standalone simulator is a distinct registered device;
+				// both mode-2 media descriptors must survive concurrently.
+				secondID := "34020000001110009999"
+				mediaSource, e := gbsim.OpenMP4(cfg.SimulatorFFmpeg, source)
+				if e != nil {
+					t.Fatal(e)
+				}
+				second, e := gbsim.Start(gbsim.Config{Server: fmt.Sprintf("127.0.0.1:%d", cfg.Sip.Port), Platform: cfg.Sip.ID, Device: secondID, Transport: signaling, Password: cfg.Sip.Password})
+				if e != nil {
+					t.Fatal(e)
+				}
+				defer second.Close()
+				defer func() {
+					if t.Failed() {
+						t.Logf("second simulator log: %v", second.State().Log)
+					}
+				}()
+				second.SetSource(mediaSource)
+				var secondDevice ipc.Device
+				var secondChannel ipc.Channel
+				poll(t, "second registered catalog", func() bool {
+					var devices struct{ Items []ipc.Device }
+					jcall(t, "GET", "/devices?size=100", nil, &devices)
+					for _, d := range devices.Items {
+						if d.DeviceID == secondID && d.IsOnline {
+							secondDevice = d
+						}
+					}
+					var channels struct{ Items []ipc.Channel }
+					jcall(t, "GET", "/channels?size=100", nil, &channels)
+					for _, ch := range channels.Items {
+						if ch.ChannelID == secondID[:10]+"1320000001" && ch.IsOnline {
+							secondChannel = ch
+						}
+					}
+					return secondDevice.ID != "" && secondChannel.ID != ""
+				})
+				for _, d := range []ipc.Device{device, secondDevice} {
+					jcall(t, "PUT", "/devices/"+d.ID, map[string]any{"device_id": d.DeviceID, "name": d.Name, "password": "", "stream_mode": 2}, nil)
+				}
+				links := make([]string, 0, 2)
+				for _, ch := range []ipc.Channel{channel, secondChannel} {
+					var play struct{ Items []sms.StreamLiveAddr }
+					jcall(t, "POST", "/channels/"+ch.ID+"/play?streamnumber=0", nil, &play)
+					if len(play.Items) != 1 {
+						t.Fatal("missing live URL")
+					}
+					links = append(links, play.Items[0].RTSP)
+				}
+				results := make(chan error, 2)
+				for _, link := range links {
+					go func() {
+						c, stop := context.WithTimeout(ctx, 12*time.Second)
+						defer stop()
+						out, e := exec.CommandContext(c, ffmpeg, "-v", "error", "-xerror", "-rtsp_transport", "tcp", "-i", link, "-map", "0:v:0", "-an", "-frames:v", "50", "-f", "framemd5", "-").CombinedOutput()
+						frames := 0
+						for _, l := range strings.Split(string(out), "\n") {
+							if strings.Contains(l, ",") && !strings.HasPrefix(l, "#") {
+								frames++
+							}
+						}
+						if e != nil || frames != 50 {
+							results <- fmt.Errorf("concurrent RTP2 frames=%d %v %s", frames, e, out)
+							return
+						}
+						results <- nil
+					}()
+				}
+				for range links {
+					if e := <-results; e != nil {
+						t.Error(e)
+					}
+				}
+				for _, ch := range []ipc.Channel{channel, secondChannel} {
+					jcall(t, "POST", "/channels/"+ch.ID+"/stop", nil, nil)
+				}
+				poll(t, "both independent streams stopped", func() bool {
+					jcall(t, "GET", "/simulator", nil, &status)
+					return status.Streams == 0 && second.State().Streams == 0
+				})
+				t.Log("Concurrent mode2: both devices decoded 50 frames, both streams stopped")
+			})
+			for _, mode := range []int{0, 1, 2} {
 				t.Run(fmt.Sprintf("RTP%d", mode), func(t *testing.T) {
 					jcall(t, "PUT", "/devices/"+device.ID, map[string]any{"device_id": devID, "name": device.Name, "password": "", "stream_mode": mode}, nil)
 					var updated ipc.Device
@@ -440,7 +555,7 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 					}
 					jcall(t, "GET", "/simulator", nil, &status)
 					network := "udp4"
-					if mode == 1 {
+					if mode != 0 {
 						network = "tcp4"
 					}
 					lastFirstPacket := ""
