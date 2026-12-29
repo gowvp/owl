@@ -283,6 +283,11 @@ func (d *ZLMDriver) OpenRTPServer(ctx context.Context, ms *MediaServer, req *zlm
 	return engine.OpenRTPServer(*req)
 }
 
+func (d *ZLMDriver) ConnectRTPServer(ctx context.Context, ms *MediaServer, streamID, host string, port int) error {
+	engine := d.withConfig(ms)
+	return engine.ConnectRTPServer(ctx, streamID, host, port)
+}
+
 func (d *ZLMDriver) CloseRTPServer(ctx context.Context, ms *MediaServer, req *zlm.CloseRTPServerRequest) (*zlm.CloseRTPServerResponse, error) {
 	engine := d.withConfig(ms)
 	return engine.CloseRTPServer(*req)

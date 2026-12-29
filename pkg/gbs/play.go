@@ -54,6 +54,8 @@ type PlayInput struct {
 	Channel    *ipc.Channel
 	SMS        *sms.MediaServer
 	StreamMode int8
+	// Context is optional; active TCP handshake respects caller cancellation.
+	Context context.Context
 	// T: 0=实时播放（默认）, 1=录像回放, 2=录像下载；T>=1 时 StartTime/EndTime 生效
 	T         int
 	StartTime int64 // 回放/下载起始时间，Unix 秒
@@ -268,6 +270,9 @@ func (s *Server) SelectLiveStream(channel *ipc.Channel, subStream bool) error {
 }
 
 func (g *GB28181API) Play(in *PlayInput) error {
+	if in.StreamMode == 2 && in.Context != nil && in.Context.Err() != nil {
+		return in.Context.Err()
+	}
 	if in.T >= 1 && in.EndTime <= in.StartTime {
 		return ErrRecordRangeInvalid
 	}
@@ -343,6 +348,7 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	if err != nil {
 		log.Debug("1.1. 开启RTP服务器失败", "err", err)
 		wsnotify.IPCWarn("RTP服务器开启失败: "+err.Error(), in.Channel.DeviceID, in.Channel.ChannelID)
+		g.streams.Delete(key)
 		return err
 	}
 
@@ -350,6 +356,20 @@ func (g *GB28181API) Play(in *PlayInput) error {
 	if err := g.sipPlayPush2(ch, in, resp.Port, stream); err != nil {
 		log.Debug("2.1. 发送SDP请求失败", "err", err)
 		wsnotify.IPCWarn("INVITE失败: "+err.Error(), in.Channel.DeviceID, in.Channel.ChannelID)
+		// Failed negotiations must release the exact allocated RTP tuple;
+		// a retry must not reuse a stale dialog or consume another port.
+		g.streams.Delete(key)
+		if stream.Resp != nil {
+			bye := sip.NewRequestFromResponse(sip.MethodBYE, stream.Resp)
+			bye.SetDestination(ch.Source())
+			bye.SetConnection(ch.Conn())
+			if _, e := g.svr.Request(bye); e != nil {
+				log.Debug("INVITE失败后注销媒体会话", "err", e)
+			}
+		}
+		if _, e := g.sms.CloseRTPServer(in.SMS, zlm.CloseRTPServerRequest{StreamID: streamID}); e != nil {
+			log.Debug("INVITE失败后释放RTP端口", "err", e)
+		}
 		if in.T == 0 {
 			g.svr.gb.core.UpdatePlaying(context.TODO(), in.Channel.DeviceID, in.Channel.ChannelID, false)
 		}
@@ -697,10 +717,31 @@ func (g *GB28181API) sipPlayPush2(ch *Channel, in *PlayInput, port int, stream *
 		})
 	}
 
+	if in.StreamMode == 2 && (source == nil || resp.Source() == nil || source.String() != resp.Source().String()) {
+		return fmt.Errorf("TCP 主动收流响应来源与注册设备不一致")
+	}
 	stream.Resp = resp
 
 	ackReq := sip.NewRequestFromResponse(sip.MethodACK, resp)
-	return tx.Request(ackReq)
+	if err := tx.Request(ackReq); err != nil {
+		return err
+	}
+	if in.StreamMode != 2 {
+		return nil
+	}
+	// The passive peer starts its accept loop once it receives ACK. Its
+	// listening socket was reserved before SDP 200; connect after ACK.
+	host, mediaPort, err := activeRTPAnswer(string(resp.Body()), source)
+	if err != nil {
+		return err
+	}
+	parent := in.Context
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 7*time.Second)
+	defer cancel()
+	return g.sms.ConnectRTPServer(ctx, in.SMS, PlayStreamID(in.Channel.ID, in.T), host, mediaPort)
 }
 
 // sip 请求播放

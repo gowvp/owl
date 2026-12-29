@@ -361,6 +361,7 @@ func (a IPCAPI) playback(c *gin.Context, in *deviceRangeInput) (*playOutput, err
 
 	// 立即发起回放 INVITE（复用实时播放流程：同 streams key、ZLM 端口与停止逻辑）
 	if err := a.uc.SipServer.Play(&gbs.PlayInput{
+		Context:    c.Request.Context(),
 		Channel:    ch,
 		SMS:        svr,
 		StreamMode: dev.StreamMode,

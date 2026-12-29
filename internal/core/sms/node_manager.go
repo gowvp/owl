@@ -132,6 +132,21 @@ func (n *NodeManager) OpenRTPServer(server *MediaServer, in zlm.OpenRTPServerReq
 	return driver.OpenRTPServer(context.Background(), server, &in)
 }
 
+// ConnectRTPServer activates an already allocated mode-2 RTP receiver.
+func (n *NodeManager) ConnectRTPServer(ctx context.Context, server *MediaServer, streamID, host string, port int) error {
+	driver, err := n.getDriver(server.Type)
+	if err != nil {
+		return err
+	}
+	connector, ok := driver.(interface {
+		ConnectRTPServer(context.Context, *MediaServer, string, string, int) error
+	})
+	if !ok {
+		return fmt.Errorf("当前媒体引擎不支持 TCP 主动收流")
+	}
+	return connector.ConnectRTPServer(ctx, server, streamID, host, port)
+}
+
 // CloseRTPServer 关闭RTP服务器
 func (n *NodeManager) CloseRTPServer(server *MediaServer, in zlm.CloseRTPServerRequest) (*zlm.CloseRTPServerResponse, error) {
 	driver, err := n.getDriver(server.Type)

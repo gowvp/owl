@@ -1,8 +1,18 @@
 package zlm
 
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+)
+
 const (
-	openRtpServer  = `/index/api/openRtpServer`
-	closeRtpServer = `/index/api/closeRtpServer`
+	openRtpServer    = `/index/api/openRtpServer`
+	connectRtpServer = `/index/api/connectRtpServer`
+	closeRtpServer   = `/index/api/closeRtpServer`
 )
 
 type OpenRTPServerResponse struct {
@@ -58,4 +68,40 @@ func (e *Engine) CloseRTPServer(in CloseRTPServerRequest) (*CloseRTPServerRespon
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// ConnectRTPServer starts the outbound TCP receive connection on an already
+// opened mode-2 RTP service. Both C++ ZLM and Go-ZLM use the same API.
+func (e *Engine) ConnectRTPServer(ctx context.Context, streamID, host string, port int) error {
+	body, err := json.Marshal(map[string]any{"secret": e.cfg.Secret, "stream_id": streamID, "dst_url": host, "dst_port": port})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.cfg.URL+connectRtpServer, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	// The server dial itself has a 5s timeout. Allow a little response margin.
+	cli := *e.cli
+	cli.Timeout = 7 * time.Second
+	resp, err := cli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("connectRtpServer HTTP %d", resp.StatusCode)
+	}
+	var result struct {
+		Code *int   `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return err
+	}
+	if result.Code == nil {
+		return fmt.Errorf("connectRtpServer missing code")
+	}
+	return e.ErrHandle(*result.Code, result.Msg)
 }
