@@ -104,6 +104,10 @@ func Start(cfg Config) (*Device, error) {
 }
 
 func start(cfg Config, channels []Channel, source *MP4) (*Device, error) {
+	return startAt(cfg, channels, source, PositionState{})
+}
+
+func startAt(cfg Config, channels []Channel, source *MP4, position PositionState) (*Device, error) {
 	if err := cfg.normalizeVersion(); err != nil {
 		return nil, err
 	}
@@ -124,6 +128,7 @@ func start(cfg Config, channels []Channel, source *MP4) (*Device, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Device{cfg: cfg, conn: conn, sipDone: make(chan struct{}), tag: token(), call: token(), streams: make(map[string]*stream), ctx: ctx, cancel: cancel}
 	d.initControl()
+	d.position = position
 	d.source = source
 	d.state.Channels = channels
 	if channels == nil {

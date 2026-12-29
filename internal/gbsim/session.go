@@ -14,6 +14,7 @@ import (
 )
 
 type settings struct {
+	Position  PositionState
 	Config    Config
 	Channels  []Channel
 	Video     string
@@ -63,6 +64,9 @@ func OpenSession(path string, defaults Config) (*Session, error) {
 	if err := s.settings.Config.normalizeTransport(); err != nil {
 		return nil, err
 	}
+	if err := s.settings.Position.Validate(); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -95,7 +99,7 @@ func (s *Session) save(next settings) error {
 func (s *Session) Status() SessionState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	state := State{Channels: append([]Channel{}, s.settings.Channels...), Log: append([]string{}, s.logs...)}
+	state := State{Position: s.settings.Position, Basic: defaultBasic(), Channels: append([]Channel{}, s.settings.Channels...), Log: append([]string{}, s.logs...)}
 	if s.device != nil {
 		state = s.device.State()
 	}
@@ -216,6 +220,27 @@ func (s *Session) SetTransport(transport string) error {
 	return s.save(next)
 }
 
+// SetPosition persists the selected base position and updates a running device.
+func (s *Session) SetPosition(position PositionState) error {
+	if err := position.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("模拟器已关闭")
+	}
+	next := s.settings
+	next.Position = position
+	if err := s.save(next); err != nil {
+		return err
+	}
+	if s.device != nil {
+		return s.device.SetPosition(position)
+	}
+	return nil
+}
+
 func (s *Session) Start(tool string) error { return s.StartLocal(tool, "", "") }
 
 func (s *Session) StartLocal(tool, server, platform string) error {
@@ -239,7 +264,7 @@ func (s *Session) StartLocal(tool, server, platform string) error {
 		cfg.Server = server
 		cfg.Platform = platform
 	}
-	s.device, err = start(cfg, s.settings.Channels, src)
+	s.device, err = startAt(cfg, s.settings.Channels, src, s.settings.Position)
 	if err == nil {
 		s.logs = nil
 	}

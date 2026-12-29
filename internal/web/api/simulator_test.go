@@ -312,3 +312,40 @@ func TestSimulatorExternalRegistrationOnWire(t *testing.T) {
 	j("POST", "/simulator/start", "")
 	reg(local, cfg.Sip.ID)
 }
+
+func TestSimulatorPositionAPI(t *testing.T) {
+	cfg := conf.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	cfg.Server.Username = "owner"
+	uc := Usecase{Conf: &cfg}
+	r := gin.New()
+	uc.registerSimulator(r, func(c *gin.Context) { c.Set("username", c.GetHeader("Authorization")) })
+	t.Cleanup(uc.simulator.Close)
+	req := func(actor, body string, code int) {
+		t.Helper()
+		q := httptest.NewRequest("PUT", "/simulator/position", strings.NewReader(body))
+		q.Header.Set("Authorization", actor)
+		q.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, q)
+		if w.Code != code {
+			t.Fatalf("status %d want %d: %s", w.Code, code, w.Body)
+		}
+	}
+	body := `{"longitude":117.23,"latitude":31.82,"speed":0,"direction":120,"altitude":6}`
+	req("other", body, 403)
+	req("owner", body, 200)
+	req("owner", `{"longitude":181,"latitude":31}`, 400)
+	req("owner", `{}`, 400)
+	if st := uc.simulator.Status(); st.Position.Longitude != 117.23 || st.Position.Latitude != 31.82 {
+		t.Fatalf("invalid update mutated position: %+v", st.Position)
+	}
+	reopened, e := gbsim.OpenSession(filepath.Join(cfg.ConfigDir, "simulator.toml"), gbsim.Config{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer reopened.Close()
+	if st := reopened.Status(); st.Position.Longitude != 117.23 || st.Position.Direction != 120 {
+		t.Fatalf("position did not persist: %+v", st.Position)
+	}
+}

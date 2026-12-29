@@ -48,11 +48,13 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 			web.AbortWithStatusJSON(c, reason.ErrServer.WithHTTPStatus(http.StatusServiceUnavailable).WithMsg("无法读取 simulator.toml，请检查配置文件"))
 		}
 	})
-	respond := func(c *gin.Context, err error) {
-		if err != nil {
-			web.Fail(c, reason.ErrBadRequest.WithHTTPStatus(http.StatusBadRequest).WithMsg(err.Error()))
-			return
-		}
+	type simulatorResponse struct {
+		gbsim.SessionState
+		HasPassword     bool
+		DefaultServer   string
+		DefaultPlatform string
+	}
+	snapshot := func() simulatorResponse {
 		state := sim.Status()
 		defaults := defaultConfig()
 		if state.Local {
@@ -61,12 +63,14 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 		}
 		hasPassword := state.Config.Password != ""
 		state.Config.Password = ""
-		c.JSON(http.StatusOK, struct {
-			gbsim.SessionState
-			HasPassword     bool
-			DefaultServer   string
-			DefaultPlatform string
-		}{state, hasPassword, defaults.Server, defaults.Platform})
+		return simulatorResponse{state, hasPassword, defaults.Server, defaults.Platform}
+	}
+	respond := func(c *gin.Context, err error) {
+		if err != nil {
+			web.Fail(c, reason.ErrBadRequest.WithHTTPStatus(http.StatusBadRequest).WithMsg(err.Error()))
+			return
+		}
+		c.JSON(http.StatusOK, snapshot())
 	}
 	tool := func() string {
 		if cfg.SimulatorFFmpeg != "" {
@@ -126,6 +130,23 @@ func (uc *Usecase) registerSimulator(r *gin.Engine, auth gin.HandlerFunc) {
 		}
 		respond(c, sim.SetTransport(in.Transport))
 	})
+	group.PUT("/position", func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
+	}, web.WrapH(func(c *gin.Context, in *struct {
+		Longitude *float64 `json:"longitude"`
+		Latitude  *float64 `json:"latitude"`
+		Speed     float64  `json:"speed"`
+		Direction float64  `json:"direction"`
+		Altitude  float64  `json:"altitude"`
+	}) (simulatorResponse, error) {
+		if in.Longitude == nil || in.Latitude == nil {
+			return simulatorResponse{}, reason.ErrBadRequest.WithMsg("请填写经纬度")
+		}
+		if err := sim.SetPosition(gbsim.PositionState{Longitude: *in.Longitude, Latitude: *in.Latitude, Speed: in.Speed, Direction: in.Direction, Altitude: in.Altitude}); err != nil {
+			return simulatorResponse{}, reason.ErrBadRequest.WithMsg(err.Error())
+		}
+		return snapshot(), nil
+	}))
 	group.POST("/start", func(c *gin.Context) {
 		defaults := defaultConfig()
 		respond(c, sim.StartLocal(tool(), defaults.Server, defaults.Platform))

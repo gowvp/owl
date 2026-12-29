@@ -94,6 +94,17 @@ paths:
                   type: string
                   enum: ["UDP", "TCP"]
       responses: *state
+  /simulator/position:
+    put:
+      summary: 保存模拟位置并更新当前设备位置
+      description: 经纬度必填；方向为角度，速度为 km/h。运行时模拟位置随时间更新；不读取真实 GPS。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Position'
+      responses: *state
   /simulator/start:
     post:
       summary: 注册到所选 SIP 服务
@@ -146,6 +157,21 @@ components:
       type: http
       scheme: bearer
   schemas:
+    Position:
+      type: object
+      required: [longitude, latitude]
+      properties:
+        longitude: {type: number, minimum: -180, maximum: 180}
+        latitude: {type: number, minimum: -90, maximum: 90}
+        altitude: {type: number, minimum: -12000, maximum: 100000}
+        direction: {type: number, minimum: 0, exclusiveMaximum: 360}
+        speed: {type: number, minimum: 0, maximum: 1000}
+    Pose:
+      type: object
+      properties:
+        pan: {type: number}
+        tilt: {type: number}
+        zoom: {type: number}
     SimulatorState:
       type: object
       properties:
@@ -176,6 +202,59 @@ components:
               ID: {type: string}
               Name: {type: string}
               Online: {type: boolean}
+        position: {$ref: '#/components/schemas/Position'}
+        basic:
+          type: object
+          properties:
+            name: {type: string}
+            expiration: {type: integer}
+            heartbeat_interval: {type: integer}
+            heartbeat_count: {type: integer}
+        subscriptions:
+          type: [array, 'null']
+          items:
+            type: object
+            properties:
+              kind: {type: string}
+              target: {type: string}
+              expires_at: {type: string, format: date-time}
+        ptz:
+          type: [array, 'null']
+          items:
+            allOf:
+              - $ref: '#/components/schemas/Pose'
+              - type: object
+                properties:
+                  channel_id: {type: string}
+                  pan_speed: {type: number}
+                  tilt_speed: {type: number}
+                  zoom_speed: {type: number}
+                  active_cruise: {type: integer}
+                  presets:
+                    type: [array, 'null']
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/Pose'
+                        - type: object
+                          properties:
+                            id: {type: integer}
+                            name: {type: string}
+                  cruise:
+                    type: [array, 'null']
+                    items:
+                      type: object
+                      properties:
+                        id: {type: integer}
+                        name: {type: string}
+                        points: {type: array, items: {type: integer}}
+                        speed: {type: integer}
+                        stay_time: {type: integer}
+                  home:
+                    type: object
+                    properties:
+                      enabled: {type: integer}
+                      reset_time: {type: integer}
+                      preset_index: {type: integer}
         Log:
           type: [array, 'null']
           items: {type: string}
