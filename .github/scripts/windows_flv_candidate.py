@@ -62,7 +62,7 @@ class Handler(web.Handler):
         elif self.path.startswith("/web"):
             # Remote candidate uses two document generations: initial page
             # => reload => real test, proving per-document JS injection.
-            auto=web.AUTO.replace('const dialog=document.querySelector '''if(!sessionStorage.getItem("owl-test-reloaded")) {
+            auto=web.AUTO.replace('const dialog=document.querySelector', '''if(!sessionStorage.getItem("owl-test-reloaded")) {
               sessionStorage.setItem("owl-test-reloaded","yes");location.reload();return;
             }
             const dialog=document.querySelector''')
