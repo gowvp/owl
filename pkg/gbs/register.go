@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unicode"
@@ -15,6 +16,7 @@ import (
 	"github.com/gowvp/owl/internal/core/sms"
 	wsnotify "github.com/gowvp/owl/internal/notify"
 	"github.com/gowvp/owl/pkg/gbs/sip"
+	"github.com/gowvp/owl/pkg/zlm"
 	"github.com/ixugo/goddd/pkg/conc"
 	"github.com/ixugo/goddd/pkg/orm"
 )
@@ -270,6 +272,35 @@ func (g *GB28181API) logout(deviceID string, changeFn func(*ipc.Device) error) e
 	// 设备离线前，遍历其所有通道，对有活跃流的通道发 BYE 释放 SIP 会话，
 	if dev, ok := g.svr.memoryStorer.Load(deviceID); ok {
 		dev.stopCatalog()
+		dev.playMutex.Lock()
+		defer dev.playMutex.Unlock()
+		// Historical playback uses the IPC stream UID, not the GB channel code.
+		// Close paused RTP processes explicitly; their timeout guard otherwise
+		// deliberately keeps them alive after the device disconnects.
+		prefix := "play:" + deviceID + ":"
+		g.streams.Range(func(key string, stream *Streams) bool {
+			if !strings.HasPrefix(key, prefix) || stream.T != 1 {
+				return true
+			}
+			stream.ended.Store(true)
+			if !g.streams.CompareAndDelete(key, stream) {
+				return true
+			}
+			if stream.playbackMedia != nil {
+				if _, err := g.sms.CloseRTPServer(stream.playbackMedia, zlm.CloseRTPServerRequest{StreamID: strings.TrimPrefix(key, prefix)}); err != nil {
+					slog.Warn("logout: 回放RTP关闭失败", "err", err)
+				}
+			}
+			if stream.Resp != nil {
+				req := stream.dialogRequest(sip.MethodBYE)
+				req.SetDestination(dev.source)
+				req.SetConnection(dev.conn)
+				if _, err := g.svr.Request(req); err != nil {
+					slog.Debug("logout: 回放BYE失败", "err", err)
+				}
+			}
+			return true
+		})
 		dev.Channels.Range(func(channelID string, ch *Channel) bool {
 			key := "play:" + deviceID + ":" + channelID
 			if stream, loaded := g.streams.LoadAndDelete(key); loaded && stream.Resp != nil {

@@ -120,8 +120,12 @@ func (g *GB28181API) stopPlay(ch *Channel, in *StopPlayInput) error {
 		t.stream.ended.Store(true)
 		g.streams.Delete(t.key)
 		stopped++
-		if streamID := strings.TrimPrefix(t.key, prefix); streamID != "" && defaultSvr != nil {
-			if _, cerr := g.sms.CloseRTPServer(defaultSvr, zlm.CloseRTPServerRequest{StreamID: streamID}); cerr != nil {
+		node := defaultSvr
+		if t.stream.playbackMedia != nil {
+			node = t.stream.playbackMedia
+		}
+		if streamID := strings.TrimPrefix(t.key, prefix); streamID != "" && node != nil {
+			if _, cerr := g.sms.CloseRTPServer(node, zlm.CloseRTPServerRequest{StreamID: streamID}); cerr != nil {
 				slog.Debug("stopPlay: 关闭 ZLM RTP 服务器失败", "stream_id", streamID, "err", cerr)
 			}
 		}

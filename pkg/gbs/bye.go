@@ -88,7 +88,11 @@ func (g *GB28181API) handleBYE(ctx *sip.Context) {
 		wsnotify.IPCWarn("设备主动终止推流(BYE)", deviceID, gbChannelID)
 	}
 
-	svr, err := g.svr.mediaService.GetMediaServer(context.Background(), sms.DefaultMediaServerID)
+	svr := foundStream.playbackMedia
+	var err error
+	if svr == nil {
+		svr, err = g.svr.mediaService.GetMediaServer(context.Background(), sms.DefaultMediaServerID)
+	}
 	if err != nil {
 		slog.Warn("BYE closeRTP: 获取流媒体服务器失败", "err", err)
 		return

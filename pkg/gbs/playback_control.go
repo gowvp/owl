@@ -87,6 +87,7 @@ func (s *Streams) controlRequest(in PlaybackControlInput, header string) *sip.Re
 	r.SetBody([]byte(fmt.Sprintf("%s RTSP/1.0\r\nCSeq: %d\r\n%s\r\n\r\n", method, s.rtspSeq, header)), true)
 	ct := sip.ContentType("Application/MANSRTSP")
 	r.AppendHeader(&ct)
+	r.AppendHeader(new(sip.MaxForwards(70)))
 	return r
 }
 func (s *Server) PlaybackSession(channel *ipc.Channel) (PlaybackControlState, error) {

@@ -13,12 +13,14 @@ import (
 	"github.com/gowvp/owl/internal/core/ipc"
 	"github.com/gowvp/owl/internal/core/sms"
 	"github.com/gowvp/owl/pkg/gbs/sip"
+	"github.com/gowvp/owl/pkg/zlm"
 	"github.com/ixugo/goddd/pkg/conc"
 )
 
 type controlDriver struct {
 	sms.Driver
 	checks []bool
+	closed []string
 }
 
 func (d *controlDriver) SetRTPTimeoutPaused(_ context.Context, _ *sms.MediaServer, _ string, paused bool, _ uint32) error {
@@ -52,7 +54,7 @@ func TestPlaybackINFORealSIP(t *testing.T) {
 	driver := new(controlDriver)
 	node.RegisterDriver("test", driver)
 	api := &GB28181API{cfg: cfg, sms: node, streams: &conc.Map[string, *Streams]{}}
-	srv := &Server{Server: transport, gb: api, memoryStorer: activeTCPMemory{ch: channel}}
+	srv := &Server{Server: transport, gb: api, memoryStorer: playbackMemory{activeTCPMemory{ch: channel}}}
 	api.svr = srv
 	ch := &ipc.Channel{ID: "gb_fixture", DeviceID: devID, ChannelID: chID}
 	parseOne := func(t *testing.T, line string) sip.Header {
@@ -156,4 +158,25 @@ func TestPlaybackINFORealSIP(t *testing.T) {
 	if c, _ := bye.CSeq(); c.SeqNo != uint32(seq+1) || c.MethodName != sip.MethodBYE {
 		t.Fatal("BYE CSeq not monotonic")
 	}
+	// A disconnected device must free the paused RTP stream, even when the
+	// stream uses an IPC UID and the timeout protection is enabled.
+	p.paused = true
+	if err := api.logout(devID, func(*ipc.Device) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := api.streams.Load("play:" + devID + ":" + streamID); ok || !p.ended.Load() || !slices.Equal(driver.closed, []string{streamID}) {
+		t.Fatal("paused historical stream leaked on logout")
+	}
+}
+
+type playbackMemory struct{ activeTCPMemory }
+
+func (m playbackMemory) Load(string) (*Device, bool) { return m.ch.device, true }
+func (m playbackMemory) Change(_ string, _ func(*ipc.Device) error, change func(*Device)) error {
+	change(m.ch.device)
+	return nil
+}
+func (d *controlDriver) CloseRTPServer(_ context.Context, _ *sms.MediaServer, r *zlm.CloseRTPServerRequest) (*zlm.CloseRTPServerResponse, error) {
+	d.closed = append(d.closed, r.StreamID)
+	return &zlm.CloseRTPServerResponse{Hit: 1}, nil
 }
