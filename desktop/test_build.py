@@ -70,7 +70,7 @@ class PlayerBundleTests(unittest.TestCase):
                 self.assertEqual((assets / name).read_bytes(), data)
 
     def test_pinned_web_release_fail_closed(self):
-        tag = "v1.6.11"
+        tag = "v1.6.12"
         sha = "1" * 40
         url = f"https://github.com/{build.WEB_REPO}/releases/download/{tag}/www.zip"
         fixture = io.BytesIO()

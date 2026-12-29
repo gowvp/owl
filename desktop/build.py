@@ -37,8 +37,12 @@ WEB_RELEASE_PINS = {
         "commit": "b4090b724370372f42165295ef48d0cf2076d4da",
         "sha256": "9152262e3b99ca834ad50572d127818948c5e9bd7ad601ab3989efc49de9f2ab",
     },
+    "v1.6.12": {
+        "commit": "fdff6f26876d740fdadf82645e04fa2958df5ccf",
+        "sha256": "58087578e1b843f55dec179520dbaf29452f9ec3009f028c37d4fa76f9ec7828",
+    },
 }
-REQUIRE_WEB_PIN = {"v1.6.9", "v1.6.10", "v1.6.11"}
+REQUIRE_WEB_PIN = {"v1.6.9", "v1.6.10", "v1.6.11", "v1.6.12"}
 MPV_REPO = "jason-yau/mpv-prebuilt"
 MPV_TAG = "20260906162952"
 SDL_VERSION = "2.32.10"
