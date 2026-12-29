@@ -57,7 +57,6 @@ func TestPlaybackAdmission(t *testing.T) {
 		{"1765000000 1765003600", "invalid"},
 		{"1000000001", "invalid"},
 		{"127.0.0.1", "224.0.0.1"},
-		{"s=Playback", "s=Download"},
 	} {
 		request("INVITE", tc.old, strings.Replace(base, tc.old, tc.new, 1), 488)
 	}

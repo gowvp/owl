@@ -533,8 +533,16 @@ func (d *Device) receive(raw string) {
 		}
 	case "INFO":
 		if s := d.streams[call]; s != nil && s.playback {
-			d.reply(h, "501 Not Implemented", "", "")
-			d.log("Playback · 不支持暂停、倍速或跳转控制")
+			cmd, err := parsePlaybackCommand(body)
+			if err == nil {
+				err = s.control.apply(cmd)
+			}
+			if err != nil {
+				d.reply(h, "400 Bad Request", "", "")
+			} else {
+				d.reply(h, "200 OK", "", "")
+				d.log("Playback · 回放控制")
+			}
 		} else {
 			d.reply(h, "405 Method Not Allowed", "", "")
 		}

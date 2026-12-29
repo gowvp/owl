@@ -102,8 +102,8 @@ func testLive(t *testing.T, source *MP4, dims []string, playback bool) {
 		if playback {
 			request("INFO", "PLAY RTSP/1.0\r\nCSeq: 1\r\nScale: 2.0\r\n")
 			info, _ := read(platform)
-			if !bytes.HasPrefix(info, []byte("SIP/2.0 501")) {
-				t.Fatalf("INFO must be rejected: %s", info)
+			if !bytes.HasPrefix(info, []byte("SIP/2.0 200")) {
+				t.Fatalf("INFO must be accepted: %s", info)
 			}
 		}
 		readPacket := func() []byte { b, _ := read(media); return b }

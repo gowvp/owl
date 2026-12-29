@@ -97,9 +97,7 @@ func parseMediaOffer(body string) (mediaOffer, error) {
 			}
 		}
 	}
-	if strings.EqualFold(result.session, "Download") {
-		return result, errors.New("不支持 Download 会话")
-	}
+
 	var rejected error = errors.New("SDP 没有有效的视频媒体描述")
 	for _, m := range sections {
 		if m.kind != "video" {

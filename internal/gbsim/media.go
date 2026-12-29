@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"net/textproto"
@@ -25,6 +26,9 @@ type stream struct {
 	tcp, sub     bool
 	listener     *net.TCPListener
 	playback     bool
+	control      *playbackControl
+	historyStart int64
+	inviteHeader textproto.MIMEHeader
 	ssrc         uint32
 	payloadType  byte
 }
@@ -61,11 +65,14 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 	s.sub = offer.sub
 	s.ssrc = offer.ssrc
 	s.payloadType = offer.pt
-	s.playback = strings.EqualFold(offer.session, "Playback")
+	s.playback = strings.EqualFold(offer.session, "Playback") || strings.EqualFold(offer.session, "Download")
 	timing, session := "0 0", "Play"
-	// Historic timing is only validated and echoed, never used as an offset.
+	// The historical range controls both source position and finite completion.
 	if s.playback {
 		session = "Playback"
+		if strings.EqualFold(offer.session, "Download") {
+			session = "Download"
+		}
 		fields := strings.Fields(offer.timing)
 		if len(fields) != 2 || s.source == nil || s.ssrc == 0 {
 			d.reply(h, "488 Not Acceptable Here", "", "")
@@ -74,12 +81,15 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 		}
 		begin, err1 := strconv.ParseInt(fields[0], 10, 64)
 		end, err2 := strconv.ParseInt(fields[1], 10, 64)
-		if err1 != nil || err2 != nil || begin < 0 || end <= begin {
+		if err1 != nil || err2 != nil || begin < 0 || end <= begin || end-begin > int64(maxRecordRange/time.Second) {
 			d.reply(h, "488 Not Acceptable Here", "", "")
 			d.log("INVITE 拒绝 · 回放时间范围无效")
 			return
 		}
 		timing = fmt.Sprintf("%d %d", begin, end)
+		s.control = newPlaybackControl(end-begin, 1)
+		s.historyStart = begin
+		s.inviteHeader = h
 	}
 	// SIP is a connected UDP socket or TCP connection. receive() only accepts
 	// requests after registration; that trusted platform may negotiate a
@@ -231,7 +241,16 @@ func (d *Device) push(id string, s *stream) {
 		return nil
 	}
 	if s.source != nil {
-		if err := s.source.play(s.ctx, send); err != nil && s.ctx.Err() == nil {
+		var err error
+		if s.playback {
+			err = s.source.playHistorical(s.ctx, s.historyStart, s.control, send)
+		} else {
+			err = s.source.play(s.ctx, send)
+		}
+		if errors.Is(err, errPlaybackEnd) {
+			reason = "录像结束"
+			d.completePlayback(id, s)
+		} else if err != nil && s.ctx.Err() == nil {
 			if reason != "媒体发送失败" {
 				reason = "MP4 推流失败"
 			}
@@ -295,4 +314,32 @@ func programMap(codec, id byte, audio ...bool) []byte {
 		}
 	}
 	return binary.BigEndian.AppendUint32(m, crc)
+}
+
+// Notify the platform of historical end and terminate the original dialog.
+// Device.Close or an incoming BYE may win the race; do not send after either.
+func (d *Device) completePlayback(id string, s *stream) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed || !d.state.Registered || s.ctx.Err() != nil || d.streams[id] != s {
+		return
+	}
+	d.sendXML("Notify", "MediaStatus", uint64(d.seq+1), s.channel, "<NotifyType>121</NotifyType>")
+	h := s.inviteHeader
+	target := d.platform()
+	if contact := h.Get("Contact"); contact != "" {
+		if _, rest, ok := strings.Cut(contact, "<"); ok {
+			if uri, _, ok := strings.Cut(rest, ">"); ok && strings.HasPrefix(uri, "sip:") {
+				target = uri
+			}
+		}
+	}
+	d.seq++
+	msg := fmt.Sprintf("BYE %s SIP/2.0\r\nVia: SIP/2.0/%s %s;rport;branch=z9hG4bK%s\r\nFrom: %s\r\nTo: %s\r\nContact: %s\r\nCall-ID: %s\r\nCSeq: %d BYE\r\nMax-Forwards: 70\r\n%sContent-Length: 0\r\n\r\n", target, d.cfg.Transport, d.conn.LocalAddr(), token(), h.Get("To"), h.Get("From"), d.contact(), id, d.seq, d.cfg.versionHeader())
+	if err := d.writeSIP(msg); err != nil {
+		d.log("录像结束 · BYE 发送失败")
+	} else {
+		d.traceSIP("→", fmt.Sprintf("%d BYE", d.seq), id, "", "Playback")
+	}
+	delete(d.streams, id)
 }
