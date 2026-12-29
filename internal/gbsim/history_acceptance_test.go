@@ -80,7 +80,11 @@ func TestHistoricalControlsAndDownload(t *testing.T) {
 			}
 			open := func(id, kind string, duration int) net.Conn {
 				t.Helper()
-				req("INVITE", id, fmt.Sprintf("v=0\r\ns=%s\r\nc=IN IP4 127.0.0.1\r\nt=1765000200 %d\r\nm=video 9 TCP/RTP/AVP 96\r\na=setup:active\r\ny=1000000001\r\n", kind, 1765000200+duration))
+				body := fmt.Sprintf("v=0\r\ns=%s\r\nc=IN IP4 127.0.0.1\r\nt=1765000200 %d\r\nm=video 9 TCP/RTP/AVP 96\r\na=setup:active\r\ny=1000000001\r\n", kind, 1765000200+duration)
+				if kind == "Download" {
+					body += "a=downloadspeed:2\r\n"
+				}
+				req("INVITE", id, body)
 				resp, _ := readSip()
 				if !strings.HasPrefix(resp, "SIP/2.0 200") {
 					t.Fatal(resp)
@@ -108,7 +112,8 @@ func TestHistoricalControlsAndDownload(t *testing.T) {
 				_, e := io.ReadFull(conn, buf)
 				return buf, e
 			}
-			var lastStamp uint32
+			var lastStamp, firstStamp uint32
+			var newSample bool
 			var lastSeq uint16
 			var received bool
 			var ps bytes.Buffer
@@ -125,6 +130,10 @@ func TestHistoricalControlsAndDownload(t *testing.T) {
 					stamp, seq := binary.BigEndian.Uint32(b[4:]), binary.BigEndian.Uint16(b[2:])
 					if received && (int32(stamp-lastStamp) < 0 || seq != lastSeq+1) {
 						t.Fatalf("discontinuous RTP %d/%d => %d/%d", lastStamp, lastSeq, stamp, seq)
+					}
+					if newSample {
+						firstStamp = stamp
+						newSample = false
 					}
 					lastStamp, lastSeq, received = stamp, seq, true
 					ps.Write(b[12:])
@@ -152,13 +161,44 @@ func TestHistoricalControlsAndDownload(t *testing.T) {
 			}
 			req("INFO", "history", "PLAY RTSP/1.0\r\nCSeq: 2\r\nRange: npt=9-\r\n")
 			expect(400)
+			req("INFO", "history", "PLAY RTSP/1.0\r\nRange: npt=-1-\r\n")
+			expect(400)
+			ps.Reset()
 			req("INFO", "history", "PLAY RTSP/1.0\r\nCSeq: 3\r\nRange: npt=2-\r\nScale: 2.0\r\n")
 			expect(200)
+			newSample = true
 			start := time.Now()
 			readUnits(conn, 25)
 			t.Logf("25 access units after seek at 2x in %v", time.Since(start))
-			if time.Since(start) > 1500*time.Millisecond {
-				t.Fatal("seek/speed stalled")
+			mediaSeconds := float64(lastStamp-firstStamp) / 90000
+			speed := mediaSeconds / time.Since(start).Seconds()
+			if speed < 1.4 || speed > 2.5 {
+				t.Fatalf("expected ~2x media pacing, got %.2f (%.3f s media)", speed, mediaSeconds)
+			}
+			t.Logf("measured media/wall speed %.2fx", speed)
+			firstFrameHash := func(args []string, data []byte) string {
+				t.Helper()
+				cmd := exec.Command("ffmpeg", append(args, "-an", "-frames:v", "1", "-f", "framemd5", "pipe:1")...)
+				if data != nil {
+					cmd.Stdin = bytes.NewReader(data)
+				}
+				out, e := cmd.CombinedOutput()
+				if e != nil {
+					t.Fatalf("seek decode: %v %s", e, out)
+				}
+				for line := range strings.SplitSeq(string(out), "\n") {
+					if strings.HasPrefix(line, "0,") {
+						fields := strings.Split(line, ",")
+						return strings.TrimSpace(fields[len(fields)-1])
+					}
+				}
+				t.Fatalf("missing decoded frame: %s", out)
+				return ""
+			}
+			got := firstFrameHash([]string{"-v", "error", "-xerror", "-f", "mpeg", "-i", "pipe:0"}, ps.Bytes())
+			want := firstFrameHash([]string{"-v", "error", "-ss", "2", "-i", file}, nil)
+			if got != want {
+				t.Fatalf("seek chose wrong source frame: got %s want %s", got, want)
 			}
 			req("BYE", "history", "")
 			expect(200)
@@ -170,6 +210,7 @@ func TestHistoricalControlsAndDownload(t *testing.T) {
 			conn = open("download", "Download", 4)
 			defer conn.Close()
 			frames := 0
+			downloadStarted := time.Now()
 			for {
 				b, e := packet(conn, 6*time.Second)
 				if e != nil {
@@ -191,6 +232,11 @@ func TestHistoricalControlsAndDownload(t *testing.T) {
 					frames++
 				}
 			}
+			downloadElapsed := time.Since(downloadStarted)
+			if downloadElapsed > 3300*time.Millisecond || downloadElapsed < 1300*time.Millisecond {
+				t.Fatalf("4s download requested 2x took %v", downloadElapsed)
+			}
+			t.Logf("4s download requested 2x took %v", downloadElapsed)
 			gotStatus, gotBye := false, false
 			for range 2 {
 				msg, _ := readSip()

@@ -118,3 +118,25 @@ func TestMediaRegistrationAndNegotiatedPayload(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestDownloadSpeedOffer(t *testing.T) {
+	const sdp = "v=0\r\ns=Download\r\nc=IN IP4 127.0.0.1\r\nt=100 200\r\nm=video 30000 RTP/AVP 96\r\n"
+	for _, v := range []struct {
+		attr string
+		want float64
+		bad  bool
+	}{
+		{"", 1, false}, {"a=downloadspeed:4\r\n", 4, false}, {"a=downloadspeed:NaN\r\n", 0, true}, {"a=downloadspeed:0\r\n", 0, true}, {"a=downloadspeed:999\r\n", 0, true},
+	} {
+		got, err := parseMediaOffer(sdp + v.attr)
+		if v.bad {
+			if err == nil {
+				t.Fatal("invalid speed accepted")
+			}
+			continue
+		}
+		if err != nil || got.downloadSpeed != v.want {
+			t.Fatalf("got %+v %v", got, err)
+		}
+	}
+}

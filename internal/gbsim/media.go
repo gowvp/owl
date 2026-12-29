@@ -87,7 +87,7 @@ func (d *Device) invite(h textproto.MIMEHeader, uri, body string) {
 			return
 		}
 		timing = fmt.Sprintf("%d %d", begin, end)
-		s.control = newPlaybackControl(end-begin, 1)
+		s.control = newPlaybackControl(end-begin, offer.downloadSpeed)
 		s.historyStart = begin
 		s.inviteHeader = h
 	}

@@ -2,6 +2,7 @@ package gbsim
 
 import (
 	"errors"
+	"math"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -15,13 +16,14 @@ type mediaOffer struct {
 	session, timing string
 	sub, passive    bool
 	ssrc            uint32
+	downloadSpeed   float64
 }
 type mediaSection struct {
-	kind, proto, addr, setup string
-	port                     int
-	payloads                 []byte
-	maps                     map[byte]string
-	sub                      bool
+	kind, proto, addr, setup, downloadSpeed string
+	port                                    int
+	payloads                                []byte
+	maps                                    map[byte]string
+	sub                                     bool
 }
 
 // parseMediaOffer reads only the session and selected video transport fields
@@ -75,6 +77,8 @@ func parseMediaOffer(body string) (mediaOffer, error) {
 			switch strings.ToLower(attr) {
 			case "setup":
 				current.setup = strings.ToLower(strings.TrimSpace(v))
+			case "downloadspeed":
+				current.downloadSpeed = strings.TrimSpace(v)
 			case "streamnumber", "stream":
 				if strings.TrimSpace(v) == "1" {
 					current.sub = true
@@ -160,6 +164,23 @@ func parseMediaOffer(body string) (mediaOffer, error) {
 		if selected == nil {
 			rejected = errors.New("SDP 视频没有可用于 PS 的 RTP 负载类型")
 			continue
+		}
+		// Default to 1x so short recordings do not finish before a platform
+		// starts its recorder. Honor an explicit historical download speed.
+		result.downloadSpeed = 1
+		if strings.EqualFold(result.session, "Download") {
+			v := m.downloadSpeed
+			if v == "" {
+				v = session.downloadSpeed
+			}
+			if v != "" {
+				speed, e := strconv.ParseFloat(v, 64)
+				if e != nil || math.IsNaN(speed) || math.IsInf(speed, 0) || speed < 0.25 || speed > 8 {
+					rejected = errors.New("SDP 下载倍速无效")
+					continue
+				}
+				result.downloadSpeed = speed
+			}
 		}
 		result.addr = ip
 		result.port = m.port

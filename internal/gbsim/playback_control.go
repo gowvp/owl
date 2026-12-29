@@ -66,7 +66,11 @@ func parsePlaybackCommand(body string) (playbackCommand, error) {
 			if !strings.HasPrefix(strings.ToLower(v), "npt=") {
 				return c, errors.New("unsupported playback range")
 			}
-			value, _, _ := strings.Cut(v[4:], "-")
+			span := v[4:]
+			if strings.HasPrefix(span, "-") {
+				return c, errors.New("invalid playback range")
+			}
+			value, _, _ := strings.Cut(span, "-")
 			if value == "" || strings.EqualFold(value, "now") {
 				continue
 			}

@@ -3,6 +3,7 @@ module github.com/gowvp/owl
 go 1.27
 
 require (
+	github.com/abema/go-mp4 v1.8.0
 	github.com/ebitengine/purego v0.11.1
 	github.com/gin-contrib/cors v1.7.5
 	github.com/gin-contrib/gzip v1.2.3
@@ -37,7 +38,6 @@ require (
 require (
 	filippo.io/edwards25519 v1.1.0 // indirect
 	github.com/DeRuina/timberjack v1.4.7 // indirect
-	github.com/abema/go-mp4 v1.8.0 // indirect
 	github.com/arl/statsviz v0.8.1 // indirect
 	github.com/asticode/go-astikit v0.30.0 // indirect
 	github.com/asticode/go-astits v1.17.0 // indirect
