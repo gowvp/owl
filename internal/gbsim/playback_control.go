@@ -155,7 +155,7 @@ func (c *playbackControl) wait(ctx context.Context, generation uint64, position,
 }
 
 func (m *MP4) playHistorical(ctx context.Context, start int64, c *playbackControl, send func([]byte, uint64) error) error {
-	var lastOutput int64 = -3600
+	var nextBase int64
 	for {
 		generation, position := c.snapshot()
 		offset := time.Duration(0)
@@ -165,16 +165,16 @@ func (m *MP4) playHistorical(ctx context.Context, start int64, c *playbackContro
 		}
 		var first, last int64
 		var haveFirst bool
-		base := lastOutput + 3600
+		base := nextBase
 		mux := psMux{audio: m.audio}
-		err := m.playUnits(ctx, false, offset, func(p tsProgram) error { mux.codec = p.video; return nil }, func(a accessUnit) error {
-			if !haveFirst {
-				// Preserve complete keyframe + codec headers at each seek.
-				if a.audio || !a.key {
-					return nil
-				}
-				first, last, haveFirst = a.dts, a.dts, true
-			}
+		// Historical input is read ahead without -re. Keep at most the
+		// current video timestamp interval, so the next video DTS supplies
+		// the actual duration rather than assuming a fixed frame rate. Audio
+		// duration is known exactly from PCMA sample count. Only emitted units
+		// advance the common seek base; discarded lookahead never does.
+		var pending []accessUnit
+		pendingBytes := 0
+		emit := func(a accessUnit, videoDuration int64) error {
 			elapsed := max(a.dts-first, 0)
 			delta := max(a.dts-last, 0)
 			if e := c.wait(ctx, generation, position+elapsed, delta); e != nil {
@@ -183,8 +183,42 @@ func (m *MP4) playHistorical(ctx context.Context, start int64, c *playbackContro
 			last = a.dts
 			a.pts = base + (a.pts - first)
 			a.dts = base + elapsed
-			lastOutput = a.dts
-			return send(mux.pack(a), uint64(a.dts))
+			if err := send(mux.pack(a), uint64(a.dts)); err != nil {
+				return err
+			}
+			if a.audio {
+				// Mono 8kHz G711A is one encoded byte per sample; ceil to the
+				// 90kHz clock so a partial final sample cannot overlap a seek.
+				nextBase = max(nextBase, a.dts+(int64(len(a.data))*90000+7999)/8000)
+			} else {
+				nextBase = max(nextBase, max(a.dts, a.pts)+videoDuration)
+			}
+			return nil
+		}
+		err := m.playUnits(ctx, false, offset, func(p tsProgram) error { mux.codec = p.video; return nil }, func(a accessUnit) error {
+			if !haveFirst {
+				if a.audio || !a.key {
+					return nil
+				}
+				first, last, haveFirst = a.dts, a.dts, true
+			}
+			if !a.audio && len(pending) > 0 && a.dts > pending[0].dts {
+				duration := a.dts - pending[0].dts
+				for _, u := range pending {
+					if e := emit(u, duration); e != nil {
+						return e
+					}
+				}
+				clear(pending)
+				pending = pending[:0]
+				pendingBytes = 0
+			}
+			pendingBytes += len(a.data)
+			if pendingBytes > maxMuxQueue {
+				return errors.New("video interval exceeds historical timing buffer")
+			}
+			pending = append(pending, a)
+			return nil
 		})
 		if errors.Is(err, errPlaybackSeek) {
 			continue
