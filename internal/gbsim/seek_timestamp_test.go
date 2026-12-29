@@ -32,9 +32,9 @@ func TestHistoricalSeekKeepsAudioSampleEnd(t *testing.T) {
 				if tail {
 					// AAC encoder priming/padding varies by FFmpeg version.
 					// Lossless ALAC preserves exactly eight 4096-sample frames
-					// plus a 256-sample tail in the MP4, with video extending
+					// plus a 768-sample tail in the MP4, with video extending
 					// beyond it so the actual PS pipeline emits the final PES.
-					args = append(args, "-af", "atrim=end_sample=33024", "-t", "4.16", "-c:a", "alac")
+					args = append(args, "-af", "atrim=end_sample=33536", "-t", "4.24", "-c:a", "alac")
 				} else {
 					args = append(args, "-t", "4", "-c:a", "aac")
 				}
@@ -73,8 +73,8 @@ func TestHistoricalSeekKeepsAudioSampleEnd(t *testing.T) {
 						return nil
 					}
 					if tail {
-						if len(a[0].payload) != 256 {
-							t.Fatalf("fixture expected exactly 256 tail samples, got %d", len(a[0].payload))
+						if len(a[0].payload) != 768 {
+							t.Fatalf("fixture expected exactly 768 tail samples, got %d", len(a[0].payload))
 						}
 						t.Logf("seeking after short audio PES %d samples", len(a[0].payload))
 					}
