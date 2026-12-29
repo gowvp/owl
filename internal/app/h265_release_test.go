@@ -22,6 +22,7 @@ import (
 	"github.com/gowvp/owl/internal/core/ipc"
 	"github.com/gowvp/owl/internal/core/sms"
 	"github.com/gowvp/owl/internal/gbsim"
+	"github.com/gowvp/owl/pkg/gbs"
 )
 
 // TestOwlH265ReleaseMatrix exercises the real Owl HTTP API, in-process Go-ZLM,
@@ -262,6 +263,19 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 					}
 				}
 				return device.ID != "" && channel.ID != "" && device.Transport == strings.ToLower(signaling)
+			})
+			// RecordInfo returns independent five-minute pieces. Owl may merge
+			// adjacent items for display; the progress counters must still
+			// show the true number of device responses without gaps.
+			t.Run("RecordInfo", func(t *testing.T) {
+				start := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local).Unix()
+				end := start + 3600
+				var result gbs.Records
+				jcall(t, "POST", "/channels/"+channel.ID+"/records", map[string]any{"start_at": start, "end_at": end, "type": "time", "query_id": "sim-" + signaling}, &result)
+				if result.Partial || result.Received != 12 || result.SumNum != 12 || len(result.Data) != 1 || len(result.Data[0].Items) != 1 || result.Data[0].Items[0].Start != start || result.Data[0].Items[0].End != end {
+					t.Fatalf("unexpected recording range: %+v", result)
+				}
+				t.Logf("RecordInfo %s: received %d / %d, merged display covers complete hour", signaling, result.Received, result.SumNum)
 			})
 			for _, mode := range []int{0, 1} {
 				t.Run(fmt.Sprintf("RTP%d", mode), func(t *testing.T) {
