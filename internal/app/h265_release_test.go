@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -339,6 +340,63 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 				}
 				t.Logf("Download %s: archived %d bytes, %d decoded frames", signaling, len(raw), frames)
 			})
+			// Opt-in exact regression for zero-origin PCMA RTP; the user supplied
+			// fixture previously failed before any INFO was sent.
+			t.Run("PlaybackDTS", func(t *testing.T) {
+				if os.Getenv("OWL_DTS_TEST") != "1" {
+					t.Skip("set OWL_DTS_TEST=1")
+				}
+				for _, mode := range []int{0, 1, 2} {
+					t.Run(fmt.Sprintf("RTP%d", mode), func(t *testing.T) {
+						jcall(t, "PUT", "/devices/"+device.ID, map[string]any{"device_id": devID, "name": device.Name, "password": "", "stream_mode": mode}, nil)
+						start := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local).Unix()
+						var play struct {
+							App, Stream, Session string
+							Items                []sms.StreamLiveAddr
+						}
+						jcall(t, "POST", "/channels/"+channel.ID+"/playback", map[string]any{"start_at": start, "end_at": start + 90}, &play)
+						defer jcall(t, "POST", "/channels/"+channel.ID+"/stop", nil, nil)
+						c, stop := context.WithTimeout(ctx, 12*time.Second)
+						defer stop()
+						out, e := exec.CommandContext(c, ffmpeg, "-v", "error", "-xerror", "-rtsp_transport", "tcp", "-analyzeduration", "1000000", "-probesize", "100000", "-i", play.Items[0].RTSP, "-map", "0:v:0", "-map", "0:a?", "-t", "5", "-f", "framemd5", "-").CombinedOutput()
+						if e != nil {
+							t.Fatalf("strict A/V decode: %v: %s", e, out)
+						}
+						counts := map[int]int{}
+						last := map[int]int64{}
+						for _, line := range strings.Split(string(out), "\n") {
+							if strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
+								continue
+							}
+							parts := strings.Split(line, ",")
+							if len(parts) != 6 {
+								t.Fatalf("unexpected framemd5 output %q", line)
+							}
+							index, e := strconv.Atoi(strings.TrimSpace(parts[0]))
+							if e != nil {
+								t.Fatal(e)
+							}
+							dts, e := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+							if e != nil {
+								t.Fatal(e)
+							}
+							// FFmpeg may reset the first audio timestamp when the
+							// initial RTCP SR arrives (raw RTP remains strictly +160).
+							// Do not permit later duplicates or any backward step.
+							startupEqual := index == 1 && counts[index] == 1 && dts == 0 && last[index] == 0
+							if counts[index] > 0 && (dts < last[index] || (dts == last[index] && !startupEqual)) {
+								t.Fatalf("decoded DTS regressed track=%d %d->%d", index, last[index], dts)
+							}
+							counts[index]++
+							last[index] = dts
+						}
+						if counts[0] < 40 || hasAudio && counts[1] < 150 || !hasAudio && counts[1] != 0 {
+							t.Fatalf("insufficient actual decoded media %v", counts)
+						}
+						t.Logf("DTS %s/RTP%d: strict 5s video=%d audio=%d", signaling, mode, counts[0], counts[1])
+					})
+				}
+			})
 			t.Run("PlaybackINFO", func(t *testing.T) {
 				if os.Getenv("OWL_INFO_TEST") != "1" {
 					t.Skip("set OWL_INFO_TEST=1")
@@ -358,7 +416,15 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 						defer jcall(t, "POST", "/channels/"+channel.ID+"/stop", nil, nil)
 						c, stop := context.WithCancel(ctx)
 						defer stop()
-						cmd := exec.CommandContext(c, ffmpeg, "-v", "error", "-xerror", "-rtsp_transport", "tcp", "-analyzeduration", "1000000", "-probesize", "100000", "-i", play.Items[0].RTSP, "-map", "0:v:0", "-an", "-f", "framemd5", "-")
+						strictAV := os.Getenv("OWL_DTS_TEST") == "1"
+						args := []string{"-v", "error", "-xerror", "-rtsp_transport", "tcp", "-analyzeduration", "1000000", "-probesize", "100000", "-i", play.Items[0].RTSP, "-map", "0:v:0"}
+						if strictAV {
+							args = append(args, "-map", "0:a?")
+						} else {
+							args = append(args, "-an")
+						}
+						args = append(args, "-f", "framemd5", "-")
+						cmd := exec.CommandContext(c, ffmpeg, args...)
 						pipe, e := cmd.StdoutPipe()
 						if e != nil {
 							t.Fatal(e)
@@ -371,7 +437,7 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 						var frames, audio atomic.Int64
 						var audioCmd *exec.Cmd
 						var audioDone chan error
-						if hasAudio {
+						if hasAudio && !strictAV {
 							audioCmd = exec.CommandContext(c, ffmpeg, "-v", "error", "-xerror", "-rtsp_transport", "tcp", "-analyzeduration", "1000000", "-probesize", "100000", "-i", play.Items[0].RTSP, "-map", "0:a:0", "-vn", "-f", "s16le", "-")
 							ap, e := audioCmd.StdoutPipe()
 							if e != nil {
@@ -410,6 +476,9 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 						defer func() {
 							stop()
 							e := <-done
+							if strictAV && strings.Contains(stderr.String(), "Non-monotonic DTS") {
+								t.Errorf("strict A/V decoder DTS regressed after INFO: %s", stderr.String())
+							}
 							if t.Failed() {
 								t.Logf("decoder result=%v video=%d audio=%d error=%s", e, frames.Load(), audio.Load(), stderr.String())
 							}
@@ -462,6 +531,15 @@ func testOwlReleaseMatrix(t *testing.T, codec, source string) {
 						if delta < 20 {
 							t.Fatalf("insufficient resumed/2x media frames: %d", delta)
 						}
+						if strictAV {
+							beforeSeek := frames.Load()
+							audioBefore := audio.Load()
+							if r := control("seek", map[string]any{"position": 5}); r.Position == nil || *r.Position != 5 {
+								t.Fatal("backward seek not confirmed")
+							}
+							poll(t, "backward seek same decoder continues", func() bool { return frames.Load() >= beforeSeek+20 && (!hasAudio || audio.Load() > audioBefore) })
+						}
+
 						jcall(t, "GET", "/simulator", nil, &status)
 						count := 0
 						for _, l := range status.Log {
