@@ -56,6 +56,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   simulator:
+    # Isolated v1.6.13 missing-asset recovery; dispatch only on this temporary branch.
     # Preserve complete packages already verified and attached to a draft.
     if: >-
       github.event_name != 'release' ||
@@ -73,6 +74,17 @@ jobs:
         with:
           ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
           persist-credentials: false
+      - name: Verify exact released source
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          test "$INPUT_TAG" = v1.6.13
+          test "$(git rev-parse HEAD)" = 85c5447381d422531ed9ed1481f1a9fd574def5b
+          test -z "$(git status --porcelain)"
+          test "$RUNNER_OS" = Linux
+          if [ "$RUNNER_OS" = macOS ]; then echo MACOSX_DEPLOYMENT_TARGET=11.0 >> "$GITHUB_ENV"; fi
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -89,17 +101,80 @@ jobs:
         if: matrix.runner == 'ubuntu-24.04'
         run: |
           sudo apt-get install -y ffmpeg
+          # Only the test source differs: Ubuntu FFmpeg AAC packets have no short tail.
+          # The tested ALAC fixture has an actual short 768-sample tail, independently verified.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            git fetch --depth=1 origin "$GITHUB_SHA"
+            git show "$GITHUB_SHA:internal/gbsim/seek_timestamp_test.go" > internal/gbsim/seek_timestamp_test.go
+            test "$(git diff --name-only)" = internal/gbsim/seek_timestamp_test.go
+          fi
           OWL_SIM_FFMPEG="$PWD/cmd/simulator/ffmpeg.bin" go test -count=1 ./internal/gbsim ./pkg/gbs/...
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            git restore internal/gbsim/seek_timestamp_test.go
+            test -z "$(git status --porcelain)"
+            test "$(git rev-parse HEAD)" = 85c5447381d422531ed9ed1481f1a9fd574def5b
+          fi
       - name: Package standalone Wails simulator
         env:
           OWL_BUILD_VERSION: ${{ github.event.release.tag_name || inputs.tag }}
         run: python cmd/simulator/package.py
+      - name: Independently inspect recovered package
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 85c5447381d422531ed9ed1481f1a9fd574def5b
+          test -z "$(git status --porcelain)"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            pkg=build/simulator/owl-simulator-linux-amd64.tar.gz
+            temp=$(mktemp -d)
+            gzip -t "$pkg"
+            tar -xzf "$pkg" -C "$temp"
+            file "$temp/owl-simulator" | grep 'x86-64'
+            go version -m "$temp/owl-simulator" > "$temp/buildinfo"
+            grep 'vcs.revision=85c5447381d422531ed9ed1481f1a9fd574def5b' "$temp/buildinfo"
+            grep 'vcs.modified=false' "$temp/buildinfo"
+            grep 'GOOS=linux' "$temp/buildinfo"
+            grep 'GOARCH=amd64' "$temp/buildinfo"
+            grep -a -q 'v1.6.13' "$temp/owl-simulator"
+            sha256sum "$pkg"
+            rm -r "$temp"
+          else
+            pkg=build/simulator/owl-simulator-darwin-arm64.dmg
+            temp=$(mktemp -d)
+            hdiutil verify "$pkg"
+            hdiutil attach -readonly -nobrowse -mountpoint "$temp" "$pkg"
+            app="$temp/Owl Simulator.app"
+            binary="$app/Contents/MacOS/owl-simulator"
+            codesign --verify --strict --deep "$app"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 1.6.12
+            file "$binary" | grep arm64
+            go version -m "$binary" | grep 'vcs.revision=85c5447381d422531ed9ed1481f1a9fd574def5b'
+            go version -m "$binary" | grep 'vcs.modified=false'
+            vtool -show-build "$binary" | grep -E "minos +11\.0"
+            vtool -show-build cmd/simulator/ffmpeg.bin | grep -E "minos +11\.0"
+            hdiutil detach "$temp"
+            shasum -a 256 "$pkg"
+          fi
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch'
         with:
           name: owl-simulator-${{ matrix.runner }}
           path: build/simulator/owl-simulator-*
           if-no-files-found: error
+      - name: Attach only the verified missing release asset (never replace)
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          test "$(git ls-remote origin "refs/tags/v1.6.13^{}" | cut -f1)" = 85c5447381d422531ed9ed1481f1a9fd574def5b
+          test "$(gh release view v1.6.13 --repo gowvp/owl --json isDraft,tagName --jq '.isDraft == false and .tagName == "v1.6.13"')" = true
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            pkg=build/simulator/owl-simulator-linux-amd64.tar.gz
+          else
+            pkg=build/simulator/owl-simulator-darwin-arm64.dmg
+          fi
+          gh release upload v1.6.13 "$pkg" --repo gowvp/owl
       - uses: softprops/action-gh-release@v2
         if: github.event_name == 'release'
         with:
