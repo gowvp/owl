@@ -59,15 +59,18 @@ type NotifyPolicy struct {
 	RetentionBefore string `json:"retention_before"`
 }
 
-// DefaultNotifyPolicy 默认策略：站内与 webhook 均通知全部级别、同类 10 秒合并、不设免打扰；
-// 历史告警清理默认关闭（retention_mode=off），避免未配置的实例自动删除旧告警；
-// 管理员显式选择按天数时使用默认 100 天。
+// validRetentionDays 保留天数必须是 1~MaxRetentionDays 的整数，其余一律视为无效配置。
+func validRetentionDays(days int) bool { return days >= 1 && days <= MaxRetentionDays }
+
+// DefaultNotifyPolicy 默认策略：站内与 webhook 均通知全部级别、不合并（0 秒）、不设免打扰
+// （保持升级前逐条通知的行为）；历史告警清理默认关闭（retention_mode=off），避免未配置的
+// 实例自动删除旧告警；管理员显式选择按天数时使用默认 100 天。
 func DefaultNotifyPolicy() NotifyPolicy {
 	return NotifyPolicy{
 		Enabled:         true,
 		Site:            NotifyChannel{Priorities: AllPriorities()},
 		Webhook:         NotifyChannel{Priorities: AllPriorities()},
-		DedupeSeconds:   10,
+		DedupeSeconds:   0,
 		RetentionMode:   RetentionModeOff,
 		RetentionDays:   DefaultRetentionDays,
 		RetentionBefore: "",
@@ -80,7 +83,7 @@ func DefaultNotifyPolicy() NotifyPolicy {
 func (p NotifyPolicy) RetentionCutoff(now time.Time) (cutoff time.Time, ok bool) {
 	switch p.RetentionMode {
 	case RetentionModeDays:
-		if p.RetentionDays <= 0 || p.RetentionDays > MaxRetentionDays {
+		if !validRetentionDays(p.RetentionDays) {
 			return time.Time{}, false
 		}
 		return now.Add(-time.Duration(p.RetentionDays) * 24 * time.Hour), true
@@ -176,45 +179,51 @@ func ParseNotifyPolicy(ext string) NotifyPolicy {
 	if v, ok := raw["quiet_end"]; ok {
 		_ = json.Unmarshal(v, &out.QuietEnd)
 	}
+	// 清理策略严格解析：只有显式且有效的配置才启用清理；非法/缺失一律按关闭处理，绝不回落 100 天。
+	if v, ok := raw["retention_days"]; ok {
+		var days int
+		if json.Unmarshal(v, &days) == nil && validRetentionDays(days) {
+			out.RetentionDays = days
+		}
+	}
+	if v, ok := raw["retention_before"]; ok {
+		var before string
+		if json.Unmarshal(v, &before) == nil {
+			out.RetentionBefore = strings.TrimSpace(before)
+		}
+	}
 	if v, ok := raw["retention_mode"]; ok {
 		var mode string
 		if json.Unmarshal(v, &mode) == nil {
 			switch mode {
-			case RetentionModeOff, RetentionModeDays, RetentionModeBefore:
-				out.RetentionMode = mode
+			case RetentionModeOff:
+				out.RetentionMode = RetentionModeOff
+			case RetentionModeDays:
+				// 仅当 retention_days 为 1~MaxRetentionDays 的整数时才启用
+				var days int
+				if dv, ok := raw["retention_days"]; ok && json.Unmarshal(dv, &days) == nil && validRetentionDays(days) {
+					out.RetentionMode = RetentionModeDays
+					out.RetentionDays = days
+				}
+			case RetentionModeBefore:
+				// 日期必须是合法 YYYY-MM-DD；未来日期由 RetentionCutoff 跳过执行
+				if out.RetentionBefore != "" {
+					if _, err := time.ParseInLocation("2006-01-02", out.RetentionBefore, time.Local); err == nil {
+						out.RetentionMode = RetentionModeBefore
+					}
+				}
 			}
 		}
 	} else if v, ok := raw["retention_enabled"]; ok {
-		// 兼容旧版字段：retention_enabled/retain_days（旧设置曾用开关+天数）
+		// 兼容旧版 retention_enabled/retain_days：仅 enabled=true 且 retain_days 有效才启用，否则关闭
 		var enabled bool
-		if json.Unmarshal(v, &enabled) == nil {
-			if enabled {
-				days := out.RetentionDays
-				if rv, ok := raw["retain_days"]; ok {
-					_ = json.Unmarshal(rv, &days)
-				}
-				if days > 0 {
-					out.RetentionMode = RetentionModeDays
-					out.RetentionDays = days
-				} else {
-					out.RetentionMode = RetentionModeOff
-				}
-			} else {
-				out.RetentionMode = RetentionModeOff
+		if json.Unmarshal(v, &enabled) == nil && enabled {
+			var days int
+			if dv, ok := raw["retain_days"]; ok && json.Unmarshal(dv, &days) == nil && validRetentionDays(days) {
+				out.RetentionMode = RetentionModeDays
+				out.RetentionDays = days
 			}
 		}
-	}
-	if v, ok := raw["retention_days"]; ok {
-		_ = json.Unmarshal(v, &out.RetentionDays)
-	}
-	// 归一化天数：0/负数或超上限都不允许落成危险清理条件
-	if out.RetentionDays <= 0 {
-		out.RetentionDays = DefaultRetentionDays
-	} else if out.RetentionDays > MaxRetentionDays {
-		out.RetentionDays = MaxRetentionDays
-	}
-	if v, ok := raw["retention_before"]; ok {
-		_ = json.Unmarshal(v, &out.RetentionBefore)
 	}
 	if out.DedupeSeconds < 0 {
 		out.DedupeSeconds = 0

@@ -118,7 +118,8 @@ func (n *alarmNotifier) Handle(alarm *gbalarm.GBAlarm, deviceName string) {
 		return
 	}
 	window := time.Duration(p.DedupeSeconds) * time.Second
-	key := alarm.DeviceID + "|" + alarm.AlarmMethod + "|" + alarm.AlarmType
+	// 合并键包含报警级别：不同级别（尤其更高级别）不能因同设备/方式/类型被误合并
+	key := alarm.DeviceID + "|" + alarm.AlarmMethod + "|" + alarm.AlarmType + "|" + gbalarm.PriorityBucket(alarm.AlarmPriority)
 	if siteOK && n.siteSend != nil {
 		if due, suppressed := n.allow("site", key, now, window); due {
 			n.siteSend(buildAlarmNotifyMessage(alarm, deviceName, suppressed), alarm.DeviceID, deviceName)
@@ -191,6 +192,10 @@ func buildAlarmNotifyMessage(alarm *gbalarm.GBAlarm, deviceName string, suppress
 // 因此重试可能产生重复记录；设备重发本身就带同一 SN，属于可接受的最终一致语义。
 const alarmPersistAckBudget = 10 * time.Second
 
+// alarmNotifyQueueSize 异步通知队列容量；满时丢弃本次通知（告警已落库并已应答设备），
+// 不允许通知慢/阻塞反过来拖住入库或让设备误判失败重发。
+const alarmNotifyQueueSize = 256
+
 // alarmPersistItem 队列项：ack 用于把后台写库结果回传给等待的 SIP 回调，
 // 让「分发函数返回 nil」如实代表「告警已写入数据库」而不是「已放进内存队列」。
 type alarmPersistItem struct {
@@ -201,28 +206,41 @@ type alarmPersistItem struct {
 // alarmPersistQueue 报警异步入库队列：按顺序写库（保持设备上报顺序），
 // 但入队方会等待本条写库的确认结果——成功确认语义 = 数据库已提交。
 // 关闭时由 Close 排空队列，已入队（且未超时）的事件不会因进程退出而丢。
+// alarmNotifyItem 已落库、等待发送通知的报警。
+type alarmNotifyItem struct {
+	alarm       *gbalarm.GBAlarm
+	displayName string
+}
+
 type alarmPersistQueue struct {
 	ch       chan alarmPersistItem
+	notifyCh chan alarmNotifyItem
 	core     gbalarm.Core
 	db       *gorm.DB
 	notifier *alarmNotifier
 	dropped  atomic.Int64
+	// notifyDropped 通知队列满导致的通知丢弃计数
+	notifyDropped atomic.Int64
 
 	mu     sync.RWMutex
 	closed bool
-	// done 在 worker 排空并退出后关闭，Close 用以等待
+	// done 在写库 worker 排空队列并退出后关闭，Close 用以等待
 	done chan struct{}
+	// notifyDone 在通知 worker 退出后关闭
+	notifyDone chan struct{}
 	// started 标记 worker 是否已启动（未启动的队列由 Close 直接丢弃，仅测试用）
 	started bool
 }
 
 func newAlarmPersistQueue(core gbalarm.Core, db *gorm.DB, notifier *alarmNotifier, size int) *alarmPersistQueue {
 	q := &alarmPersistQueue{
-		ch:       make(chan alarmPersistItem, size),
-		core:     core,
-		db:       db,
-		notifier: notifier,
-		done:     make(chan struct{}),
+		ch:         make(chan alarmPersistItem, size),
+		notifyCh:   make(chan alarmNotifyItem, alarmNotifyQueueSize),
+		core:       core,
+		db:         db,
+		notifier:   notifier,
+		done:       make(chan struct{}),
+		notifyDone: make(chan struct{}),
 	}
 	q.start()
 	return q
@@ -236,15 +254,46 @@ func (q *alarmPersistQueue) start() {
 	}
 	q.started = true
 	q.mu.Unlock()
-	go func() {
-		defer close(q.done)
-		for it := range q.ch {
-			err := q.process(it.ev)
-			if it.ack != nil {
-				it.ack <- err
-			}
+	go q.runNotifier()
+	go q.runPersister()
+}
+
+// runNotifier 独立消费通知，发送慢或阻塞不会影响写库与设备 ACK。
+func (q *alarmPersistQueue) runNotifier() {
+	defer close(q.notifyDone)
+	for nt := range q.notifyCh {
+		q.notifier.Handle(nt.alarm, nt.displayName)
+	}
+}
+
+// runPersister 顺序写库；写库成功后立刻把结果 ACK 给等待的设备（不等通知），
+// 再把通知非阻塞投递给通知 worker，避免设备误判入库失败而重发同一报警。
+func (q *alarmPersistQueue) runPersister() {
+	defer close(q.done)
+	for it := range q.ch {
+		alarm, displayName, err := q.persist(it.ev)
+		if it.ack != nil {
+			it.ack <- err
 		}
-	}()
+		if err == nil {
+			q.enqueueNotify(alarm, displayName)
+		}
+	}
+	close(q.notifyCh)
+}
+
+// enqueueNotify 非阻塞投递通知；队列满时丢弃通知并记录，告警已落库并已应答设备。
+func (q *alarmPersistQueue) enqueueNotify(alarm *gbalarm.GBAlarm, displayName string) {
+	if q.notifyCh == nil || alarm == nil {
+		return
+	}
+	select {
+	case q.notifyCh <- alarmNotifyItem{alarm: alarm, displayName: displayName}:
+	default:
+		if n := q.notifyDropped.Add(1); n <= 3 || n%100 == 0 {
+			slog.Warn("报警通知队列已满，丢弃本次通知", "device_id", alarm.DeviceID, "dropped_total", n)
+		}
+	}
 }
 
 // enqueue 把事件交给写库 worker 并等待写库结果。
@@ -279,6 +328,7 @@ func (q *alarmPersistQueue) enqueue(ev *gbs.AlarmEvent) error {
 }
 
 // Close 停止接收新事件并排空已入队事件（等待写库完成），供进程退出时调用。
+// 入库必须先全部完成；通知 best-effort 排空：通知发送若长时间阻塞不让停机无限等待。
 func (q *alarmPersistQueue) Close() {
 	q.mu.Lock()
 	if q.closed {
@@ -290,11 +340,17 @@ func (q *alarmPersistQueue) Close() {
 	close(q.ch)
 	if q.started {
 		<-q.done
+		select {
+		case <-q.notifyDone:
+		case <-time.After(time.Second):
+			slog.Warn("等待报警通知排空超时，停机继续")
+		}
 	}
 }
 
-// process 写库并通知：返回 error 表示这条告警没有落库（调用方需让设备重试并记录错误）。
-func (q *alarmPersistQueue) process(ev *gbs.AlarmEvent) error {
+// persist 只负责写库并返回落库实体与显示名；返回 error 表示这条告警没有落库
+// （调用方需让设备重试并记录错误）。通知由独立 worker 另行发送，不阻塞写库与 ACK。
+func (q *alarmPersistQueue) persist(ev *gbs.AlarmEvent) (*gbalarm.GBAlarm, string, error) {
 	// 报警源编码既可能是直连设备编码，也可能是 NVR 子通道编码：两种都能解析出平台设备与可读名称
 	did, displayName := resolveAlarmSource(q.db, ev.DeviceID)
 	alarm, err := q.core.CreateGBAlarm(context.Background(), &gbalarm.CreateGBAlarmInput{
@@ -312,10 +368,9 @@ func (q *alarmPersistQueue) process(ev *gbs.AlarmEvent) error {
 	})
 	if err != nil {
 		slog.Error("报警事件入库失败，将回送设备 ERROR 让其重发", "device_id", ev.DeviceID, "sn", ev.SN, "err", err)
-		return err
+		return nil, "", err
 	}
-	q.notifier.Handle(alarm, displayName)
-	return nil
+	return alarm, displayName, nil
 }
 
 // resolveAlarmSource 从报警源国标编码解析平台设备 ID 与可读名称。

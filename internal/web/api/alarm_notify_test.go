@@ -26,12 +26,14 @@ func alarmTestDB(t *testing.T) *gorm.DB {
 	return db
 }
 
-// 同类报警（同一设备+方式+类型）在合并窗口内只通知一次，下个窗口带出合并条数
+// 同类报警（同一设备+方式+类型+级别）在合并窗口内只通知一次，下个窗口带出合并条数
 func TestAlarmNotifierDedupe(t *testing.T) {
 	var sent []string
 	now := time.Date(2026, 12, 17, 15, 0, 0, 0, time.Local)
+	policy := gbalarm.DefaultNotifyPolicy()
+	policy.DedupeSeconds = 10
 	n := newAlarmNotifierForTest(
-		func() gbalarm.NotifyPolicy { return gbalarm.DefaultNotifyPolicy() },
+		func() gbalarm.NotifyPolicy { return policy },
 		func(msg, deviceID, name string) { sent = append(sent, msg) },
 		nil,
 		func() time.Time { return now },
@@ -129,8 +131,8 @@ func TestAlarmPolicyStoreDefault(t *testing.T) {
 	db := alarmTestDB(t)
 	s := newAlarmPolicyStore(db, time.Minute)
 	p := s.Get()
-	if !p.Enabled || p.DedupeSeconds != 10 {
-		t.Fatalf("未配置应回落默认策略，实际 %+v", p)
+	if !p.Enabled || p.DedupeSeconds != 0 {
+		t.Fatalf("未配置应回落默认策略（默认不合并），实际 %+v", p)
 	}
 }
 
@@ -158,20 +160,22 @@ func TestAlarmPersistQueueFull(t *testing.T) {
 	}
 }
 
-// 报警异步入库 worker：写库成功后才通知，且通知按策略合并
+// 报警异步入库 worker：写库确认后异步通知，通知按策略合并
 func TestAlarmPersistQueueProcess(t *testing.T) {
 	db := alarmTestDB(t)
 	core := gbalarm.NewCore(gbalarmdb.NewDB(db))
-	var sent []string
+	sent := make(chan string, 8)
+	policy := gbalarm.DefaultNotifyPolicy()
+	policy.DedupeSeconds = 10
 	n := newAlarmNotifier(
-		func() gbalarm.NotifyPolicy { return gbalarm.DefaultNotifyPolicy() },
-		func(msg, deviceID, name string) { sent = append(sent, msg) },
+		func() gbalarm.NotifyPolicy { return policy },
+		func(msg, deviceID, name string) { sent <- msg },
 		nil,
 	)
 	q := newAlarmPersistQueue(core, db, n, 8)
 	defer q.Close()
 	ev := &gbs.AlarmEvent{DeviceID: "34020000001320000005", AlarmPriority: "4", AlarmMethod: "5", AlarmTime: "2026-12-17T15:09:48", AlarmType: "2", AlarmTypeParam: "Motion", AlarmDescription: "Local Channel05 Motion"}
-	if err := q.process(ev); err != nil {
+	if err := q.enqueue(ev); err != nil {
 		t.Fatalf("写库应成功: %v", err)
 	}
 	var count int64
@@ -179,19 +183,26 @@ func TestAlarmPersistQueueProcess(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("应入库 1 条报警，实际 %d", count)
 	}
-	if len(sent) != 1 || !contains(sent[0], "运动目标检测") {
-		t.Fatalf("应发出 1 条含类型的通知，实际 %v", sent)
+	select {
+	case msg := <-sent:
+		if !contains(msg, "运动目标检测") {
+			t.Fatalf("通知应含类型，实际 %q", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("应异步发出通知")
 	}
-	// 同一窗口内第二条应被合并（不新增通知）
-	if err := q.process(ev); err != nil {
+	// 同一窗口内第二条应被合并（不新增通知），但仍入库
+	if err := q.enqueue(ev); err != nil {
 		t.Fatal(err)
-	}
-	if len(sent) != 1 {
-		t.Fatalf("窗口内第二条应合并，实际 %d 条通知", len(sent))
 	}
 	db.Model(&gbalarm.GBAlarm{}).Count(&count)
 	if count != 2 {
 		t.Fatalf("两条报警都应入库，实际 %d", count)
+	}
+	select {
+	case msg := <-sent:
+		t.Fatalf("窗口内第二条应合并，实际又收到通知 %q", msg)
+	case <-time.After(150 * time.Millisecond):
 	}
 }
 
@@ -202,6 +213,7 @@ func TestAlarmNotifierWebhookChannel(t *testing.T) {
 	policy := gbalarm.DefaultNotifyPolicy()
 	policy.Site.Priorities = []string{"1", "2"} // 站内只接 1~2 级
 	policy.Webhook.Priorities = []string{"4"}   // webhook 只推 4 级
+	policy.DedupeSeconds = 10
 	now := time.Date(2026, 12, 17, 15, 0, 0, 0, time.Local)
 	n := newAlarmNotifierForTest(
 		func() gbalarm.NotifyPolicy { return policy },
@@ -296,5 +308,39 @@ func TestAlarmPolicyStoreCleanupCutoff(t *testing.T) {
 	}
 	if _, ok := s.CleanupCutoff(now); ok {
 		t.Fatal("读取策略失败时不得执行清理")
+	}
+}
+
+// 不同报警级别不得被同一去重窗口误合并：四级之后紧接一级都应通知
+func TestAlarmNotifierDedupeByLevel(t *testing.T) {
+	var sent []string
+	now := time.Date(2026, 12, 17, 15, 0, 0, 0, time.Local)
+	policy := gbalarm.DefaultNotifyPolicy()
+	policy.DedupeSeconds = 10
+	n := newAlarmNotifierForTest(
+		func() gbalarm.NotifyPolicy { return policy },
+		func(msg, deviceID, name string) { sent = append(sent, msg) },
+		nil,
+		func() time.Time { return now },
+	)
+	base := gbalarm.GBAlarm{DeviceID: "34020000001320000005", AlarmMethod: "5", AlarmType: "2"}
+	lv4 := base
+	lv4.AlarmPriority = "4"
+	n.Handle(&lv4, "NVR")
+	now = now.Add(time.Second)
+	lv1 := base
+	lv1.AlarmPriority = "1"
+	n.Handle(&lv1, "NVR")
+	if len(sent) != 2 {
+		t.Fatalf("不同级别报警不得被去重合并，实际 %d 条: %v", len(sent), sent)
+	}
+	if !contains(sent[0], "四级警情") || !contains(sent[1], "一级警情") {
+		t.Fatalf("通知级别文案错误: %v", sent)
+	}
+	// 同级别窗口内仍应合并
+	now = now.Add(2 * time.Second)
+	n.Handle(&lv1, "NVR")
+	if len(sent) != 2 {
+		t.Fatalf("同级别窗口内应合并，实际 %d", len(sent))
 	}
 }

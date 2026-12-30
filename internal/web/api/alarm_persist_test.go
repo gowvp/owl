@@ -1,19 +1,21 @@
 package api
 
 import (
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gowvp/owl/internal/core/gbalarm"
 	"github.com/gowvp/owl/internal/core/gbalarm/stores/gbalarmdb"
 	"github.com/gowvp/owl/pkg/gbs"
 )
 
-// 入队成功 = 写库已提交：enqueue 返回 nil 之前报警必须已能在库里查到。
+// 入队成功 = 写库已提交：enqueue 返回 nil 之前报警必须已能在库里查到；通知异步发出。
 func TestAlarmEnqueueConfirmsPersistence(t *testing.T) {
 	db := alarmTestDB(t)
 	core := gbalarm.NewCore(gbalarmdb.NewDB(db))
-	sent := 0
-	n := newAlarmNotifier(func() gbalarm.NotifyPolicy { return gbalarm.DefaultNotifyPolicy() }, func(string, string, string) { sent++ }, nil)
+	sent := make(chan string, 2)
+	n := newAlarmNotifier(func() gbalarm.NotifyPolicy { return gbalarm.DefaultNotifyPolicy() }, func(msg, deviceID, name string) { sent <- msg }, nil)
 	q := newAlarmPersistQueue(core, db, n, 8)
 	defer q.Close()
 
@@ -25,8 +27,10 @@ func TestAlarmEnqueueConfirmsPersistence(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("enqueue 返回成功时库里必须已有记录，实际 %d", count)
 	}
-	if sent != 1 {
-		t.Fatalf("写库成功后应发通知，实际 %d", sent)
+	select {
+	case <-sent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("写库成功后应异步发出通知")
 	}
 }
 
@@ -34,8 +38,8 @@ func TestAlarmEnqueueConfirmsPersistence(t *testing.T) {
 func TestAlarmEnqueueReportsPersistFailure(t *testing.T) {
 	db := alarmTestDB(t)
 	core := gbalarm.NewCore(gbalarmdb.NewDB(db))
-	sent := 0
-	n := newAlarmNotifier(func() gbalarm.NotifyPolicy { return gbalarm.DefaultNotifyPolicy() }, func(string, string, string) { sent++ }, nil)
+	var sent atomic.Int32
+	n := newAlarmNotifier(func() gbalarm.NotifyPolicy { return gbalarm.DefaultNotifyPolicy() }, func(string, string, string) { sent.Add(1) }, nil)
 	q := newAlarmPersistQueue(core, db, n, 8)
 	defer q.Close()
 
@@ -46,8 +50,8 @@ func TestAlarmEnqueueReportsPersistFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("写库失败时 enqueue 不得返回 nil")
 	}
-	if sent != 0 {
-		t.Fatalf("写库失败不得发送通知，实际 %d", sent)
+	if sent.Load() != 0 {
+		t.Fatalf("写库失败不得发送通知，实际 %d", sent.Load())
 	}
 }
 
@@ -77,4 +81,41 @@ func TestAlarmQueueDrainsOnClose(t *testing.T) {
 	if err := q.enqueue(&gbs.AlarmEvent{DeviceID: "d2"}); err == nil {
 		t.Fatal("已关闭队列不得再入队成功")
 	}
+}
+
+// 通知发送阻塞不得拖住设备 ACK（必须在写库成功后立刻返回成功），否则设备会误判失败重发同一报警。
+func TestAlarmEnqueueAcksBeforeSlowNotification(t *testing.T) {
+	db := alarmTestDB(t)
+	core := gbalarm.NewCore(gbalarmdb.NewDB(db))
+	release := make(chan struct{})
+	sent := make(chan struct{}, 1)
+	n := newAlarmNotifier(func() gbalarm.NotifyPolicy { return gbalarm.DefaultNotifyPolicy() }, func(msg, deviceID, name string) {
+		<-release
+		sent <- struct{}{}
+	}, nil)
+	q := newAlarmPersistQueue(core, db, n, 8)
+	enqueued := make(chan error, 1)
+	go func() {
+		enqueued <- q.enqueue(&gbs.AlarmEvent{DeviceID: "34020000001320000005", AlarmPriority: "4", AlarmMethod: "5", AlarmTime: "2026-12-17T15:09:48"})
+	}()
+	select {
+	case err := <-enqueued:
+		if err != nil {
+			t.Fatalf("通知阻塞不应导致入库失败: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("通知发送阻塞拖住了入库 ACK")
+	}
+	var count int64
+	db.Model(&gbalarm.GBAlarm{}).Count(&count)
+	if count != 1 {
+		t.Fatalf("入库应已提交，实际 %d", count)
+	}
+	close(release)
+	select {
+	case <-sent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("通知应异步发出")
+	}
+	q.Close()
 }

@@ -63,11 +63,7 @@ func (c Core) runRetention(ctx context.Context, ticks <-chan time.Time, cutoff f
 			if cutoff == nil {
 				return
 			}
-			at, enabled := cutoff(now)
-			if !enabled {
-				continue
-			}
-			n, err := c.PurgeBefore(ctx, at)
+			n, err := c.purgeWithPolicy(ctx, now, cutoff)
 			if err != nil {
 				if ctx.Err() == nil {
 					slog.WarnContext(ctx, "国标报警定时清理失败，下次继续", "err", err)
@@ -75,6 +71,38 @@ func (c Core) runRetention(ctx context.Context, ticks <-chan time.Time, cutoff f
 			} else if n > 0 {
 				slog.InfoContext(ctx, "国标报警历史清理完成", "deleted", n)
 			}
+		}
+	}
+}
+
+// purgeWithPolicy 按清理策略分批删除，每批删除之前都重新读取最新策略：
+//   - 策略关闭/无效/日期在未来：立即停止本轮，不再执行后续批次；
+//   - 策略调整导致截止时间变化（延长/缩短保留期、切换模式）：停止本轮，下一小时按新策略执行，
+//     避免按已过时的截止时间继续批量删除。
+func (c Core) purgeWithPolicy(ctx context.Context, now time.Time, cutoff func(now time.Time) (time.Time, bool)) (int64, error) {
+	var total int64
+	var initial time.Time
+	for i := 0; ; i++ {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		at, enabled := cutoff(now)
+		if !enabled {
+			return total, nil
+		}
+		if i == 0 {
+			initial = at
+		} else if !at.Equal(initial) {
+			slog.InfoContext(ctx, "清理策略已变更，停止本轮清理", "before", initial, "after", at)
+			return total, nil
+		}
+		n, err := c.store.GBAlarm().DeleteBefore(ctx, at, retentionBatchSize)
+		if err != nil {
+			return total, fmt.Errorf("清理过期国标报警: %w", err)
+		}
+		total += n
+		if n < retentionBatchSize {
+			return total, nil
 		}
 	}
 }

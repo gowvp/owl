@@ -71,25 +71,46 @@ type AlarmEvent struct {
 	SN               int    // 命令序列号（应答命令需回显）
 }
 
-// alarmTarget 找到报警源对应的 SIP 目标：直连设备用设备本身；NVR 子通道用通道对象
-// （To URI 为通道编码）。报警事件的 DeviceID 常是通道编码，内存路由表以设备编码为键，需按通道归属回溯。
-func (g *GB28181API) alarmTarget(deviceID string) (Targeter, bool) {
+// alarmTarget 找到报警源对应的 SIP 目标，并优先结合请求来源地址（ctx.Source）解析：
+//  1. DeviceID 直接命中在线设备（直连设备）；
+//  2. NVR 子通道编码回溯所属在线设备的通道，同一通道编码在多设备重复时优先请求来源所属设备；
+//  3. 编码未注册/不在内存通道表时，按请求来源地址回到实际发送设备的设备目标；
+//  4. 仍无来源匹配再退回任意持有该通道的在线设备。
+func (g *GB28181API) alarmTarget(ctx *sip.Context, deviceID string) (Targeter, bool) {
+	var src string
+	if ctx != nil && ctx.Source != nil {
+		src = ctx.Source.String()
+	}
 	if ipc, ok := g.svr.memoryStorer.Load(deviceID); ok && ipc.IsOnline {
 		return ipc, true
 	}
-	var target Targeter
+	var byChannel, bySource, firstChannel Targeter
 	g.svr.memoryStorer.RangeDevices(func(_ string, dev *Device) bool {
 		if !dev.IsOnline {
 			return true
 		}
+		sameSource := src != "" && dev.Source() != nil && dev.Source().String() == src
+		if sameSource && bySource == nil {
+			bySource = dev
+		}
 		if ch, ok := dev.Channels.Load(deviceID); ok {
-			target = ch
-			return false
+			if firstChannel == nil {
+				firstChannel = ch
+			}
+			if sameSource {
+				byChannel = ch
+				return false
+			}
 		}
 		return true
 	})
-	if target != nil {
-		return target, true
+	switch {
+	case byChannel != nil:
+		return byChannel, true
+	case bySource != nil:
+		return bySource, true
+	case firstChannel != nil:
+		return firstChannel, true
 	}
 	return nil, false
 }
@@ -156,7 +177,7 @@ func (g *GB28181API) sipMessageAlarm(ctx *sip.Context) {
 	}
 
 	// 9.4.3.2 报警通知应答命令：以 MESSAGE 回送源设备（SN/DeviceID 回显，Result 反映处理结果）
-	if target, ok := g.alarmTarget(msg.DeviceID); ok {
+	if target, ok := g.alarmTarget(ctx, msg.DeviceID); ok {
 		if _, err := g.svr.wrapRequest(target, sip.MethodMessage, &sip.ContentTypeXML,
 			sip.GetAlarmResponseXML(msg.SN, msg.DeviceID, result)); err != nil {
 			slog.Warn("报警通知应答发送失败", "device_id", msg.DeviceID, "err", err)

@@ -354,8 +354,8 @@ In **Settings → Notifications** (also reachable from the **Notify Settings** b
 - Most NVR motion detection and video occlusion events are reported as **level 4**; unchecking level 4 silences them.
 - In-site and Webhook levels are configured independently; Webhook delivery is also bounded by the **GB alarm** master switch and bot URLs under **Settings → Webhook**.
 - Shared options: muted alarm types (method + type), dedupe window in seconds, and quiet hours.
-- Alarm history cleanup is **disabled by default**. You can keep the most recent N days (presets 7/30/90/100/180/365 or a custom 1–3650, defaulting to 100 when days mode is chosen) or purge alarms received before a chosen date (YYYY-MM-DD 00:00). It runs hourly, deleted records cannot be recovered, and cleanup is skipped when the policy cannot be read or the date is invalid/in the future.
-- The policy is stored in the `metadatas` row `gb_alarm_notify` (JSON) and takes effect within about 10 seconds after saving.
+- Alarm history cleanup is **disabled by default**. You can keep the most recent N days (presets 7/30/90/100/180/365 or a custom 1–3650, defaulting to 100 when days mode is chosen) or purge alarms received before a chosen date (YYYY-MM-DD 00:00). It runs hourly in batches and re-reads the latest policy before every batch (disabling or changing the policy stops the current round). Deleted records cannot be recovered; invalid configs, policy read failures, and invalid/future dates skip cleanup.
+- The policy is stored in the `metadatas` row `gb_alarm_notify` (JSON); notification changes take effect within about 10 seconds, while cleanup reads the latest policy before each run.
 
 ## Webhook Alert Push & Receive
 

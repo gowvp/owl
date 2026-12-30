@@ -7,8 +7,8 @@ import (
 
 func TestParseNotifyPolicyDefaults(t *testing.T) {
 	p := ParseNotifyPolicy("")
-	if !p.Enabled || p.DedupeSeconds != 10 {
-		t.Fatalf("空策略应回落默认值: %+v", p)
+	if !p.Enabled || p.DedupeSeconds != 0 {
+		t.Fatalf("空策略应回落默认值(不合并): %+v", p)
 	}
 	if len(p.Site.Priorities) != 5 || len(p.Webhook.Priorities) != 5 {
 		t.Fatalf("默认站内/webhook 都应允许全部级别(含未分级): %+v", p)
@@ -29,12 +29,12 @@ func TestParseNotifyPolicyDefaults(t *testing.T) {
 	if len(pNew.Webhook.Priorities) != 3 || pNew.Webhook.Priorities[2] != "unknown" {
 		t.Fatalf("webhook 级别解析错误: %+v", pNew.Webhook)
 	}
-	if !pNew.Enabled || pNew.DedupeSeconds != 10 {
-		t.Fatalf("未出现的字段应保留默认值: %+v", pNew)
+	if !pNew.Enabled || pNew.DedupeSeconds != 0 {
+		t.Fatalf("未出现的字段应保留默认值(不合并): %+v", pNew)
 	}
 	// 非法 JSON 回落默认
 	p3 := ParseNotifyPolicy("{bad json")
-	if !p3.Enabled || p3.DedupeSeconds != 10 {
+	if !p3.Enabled || p3.DedupeSeconds != 0 {
 		t.Fatalf("非法 JSON 应回落默认: %+v", p3)
 	}
 }
@@ -122,7 +122,7 @@ func TestNotifyPolicyChannels(t *testing.T) {
 	}
 }
 
-// TestRetentionPolicy 清理策略解析（含旧版字段兼容）、默认关闭与截止时间计算
+// TestRetentionPolicy 清理策略严格解析：默认关闭，非法配置一律不启用；截止时间边界校验
 func TestRetentionPolicy(t *testing.T) {
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.Local)
 	// 默认关闭清理：未配置/升级实例不得自动删除历史告警
@@ -138,35 +138,34 @@ func TestRetentionPolicy(t *testing.T) {
 	if oldLive.RetentionMode != RetentionModeOff {
 		t.Fatalf("旧配置仅含 retain_days 不得自动开启清理: %+v", oldLive)
 	}
-	if _, ok := oldLive.RetentionCutoff(now); ok {
-		t.Fatal("旧配置不得触发清理")
+	// 非法配置不得回落成 100 天清理（retention_days=0/-1/字符串/超上限）
+	for _, ext := range []string{
+		`{"retention_mode":"days","retention_days":0}`,
+		`{"retention_mode":"days","retention_days":-1}`,
+		`{"retention_mode":"days","retention_days":"30"}`,
+		`{"retention_mode":"days","retention_days":999999999}`,
+		`{"retention_mode":"days"}`,
+		`{"retention_mode":"days","retention_days":30.5}`,
+	} {
+		bad := ParseNotifyPolicy(ext)
+		if bad.RetentionMode != RetentionModeOff {
+			t.Fatalf("非法清理天数配置应关闭清理 %s -> %+v", ext, bad)
+		}
+		if _, ok := bad.RetentionCutoff(now); ok {
+			t.Fatalf("非法配置不得执行清理 %s", ext)
+		}
 	}
-	// 按天数
+	// 手工构造的超范围天数同样跳过（防时间计算溢出）
 	p = DefaultNotifyPolicy()
 	p.RetentionMode = RetentionModeDays
-	p.RetentionDays = 30
-	if cutoff, ok := p.RetentionCutoff(now); !ok || !cutoff.Equal(now.Add(-30*24*time.Hour)) {
-		t.Fatalf("按天数清理截止时间错误: %v %v", cutoff, ok)
-	}
-	p.RetentionDays = 0
-	if _, ok := p.RetentionCutoff(now); ok {
-		t.Fatal("天数<=0 时不应清理")
-	}
-	// 超上限天数不得发生时间溢出导致误删
 	p.RetentionDays = MaxRetentionDays + 1
 	if _, ok := p.RetentionCutoff(now); ok {
 		t.Fatal("超上限天数不应清理")
 	}
-	clamped := ParseNotifyPolicy(`{"retention_mode":"days","retention_days":999999999}`)
-	if clamped.RetentionMode != RetentionModeDays || clamped.RetentionDays != MaxRetentionDays {
-		t.Fatalf("超大天数应钳制到 %d: %+v", MaxRetentionDays, clamped)
-	}
-	if cutoff, ok := clamped.RetentionCutoff(now); !ok || cutoff.After(now.Add(-MaxRetentionDays*24*time.Hour)) || cutoff.Before(now.Add(-MaxRetentionDays*24*time.Hour)) {
-		t.Fatalf("钳制后的截止时间错误: %v %v", cutoff, ok)
-	}
-	zeroDays := ParseNotifyPolicy(`{"retention_mode":"days","retention_days":0}`)
-	if zeroDays.RetentionDays != DefaultRetentionDays {
-		t.Fatalf("0 天应回落默认天数而非删光: %+v", zeroDays)
+	// 按天数：合法值
+	p.RetentionDays = 30
+	if cutoff, ok := p.RetentionCutoff(now); !ok || !cutoff.Equal(now.Add(-30*24*time.Hour)) {
+		t.Fatalf("按天数清理截止时间错误: %v %v", cutoff, ok)
 	}
 	// 按指定日期：清理该日 00:00 之前；非法/未来日期不清理
 	p = DefaultNotifyPolicy()
@@ -184,22 +183,39 @@ func TestRetentionPolicy(t *testing.T) {
 	if _, ok := p.RetentionCutoff(now); ok {
 		t.Fatal("未来日期不应清理（否则会删光现有告警）")
 	}
-	// 解析新字段
-	parsed := ParseNotifyPolicy(`{"retention_mode":"before","retention_before":"2026-11-15","retention_days":45}`)
-	if parsed.RetentionMode != RetentionModeBefore || parsed.RetentionBefore != "2026-11-15" || parsed.RetentionDays != 45 {
-		t.Fatalf("清理字段解析错误: %+v", parsed)
+	// 解析合法新字段
+	parsed := ParseNotifyPolicy(`{"retention_mode":"days","retention_days":45}`)
+	if parsed.RetentionMode != RetentionModeDays || parsed.RetentionDays != 45 {
+		t.Fatalf("合法天数解析错误: %+v", parsed)
 	}
-	// 兼容旧版 retention_enabled/retain_days
+	parsedBefore := ParseNotifyPolicy(`{"retention_mode":"before","retention_before":"2026-11-15"}`)
+	if parsedBefore.RetentionMode != RetentionModeBefore || parsedBefore.RetentionBefore != "2026-11-15" {
+		t.Fatalf("按日期解析错误: %+v", parsedBefore)
+	}
+	// 空/非字符串 before 不启用
+	for _, ext := range []string{`{"retention_mode":"before"}`, `{"retention_mode":"before","retention_before":""}`, `{"retention_mode":"before","retention_before":123}`, `{"retention_mode":"before","retention_before":"2026-13-40"}`} {
+		if bad := ParseNotifyPolicy(ext); bad.RetentionMode != RetentionModeOff {
+			t.Fatalf("无效 before 配置应关闭清理 %s -> %+v", ext, bad)
+		}
+	}
+	// 兼容旧版 retention_enabled/retain_days：开启且天数有效才启用，否则关闭
 	legacy := ParseNotifyPolicy(`{"retention_enabled":true,"retain_days":45}`)
 	if legacy.RetentionMode != RetentionModeDays || legacy.RetentionDays != 45 {
 		t.Fatalf("旧版开启清理应映射为按天数: %+v", legacy)
 	}
-	legacyOff := ParseNotifyPolicy(`{"retention_enabled":false,"retain_days":30}`)
-	if legacyOff.RetentionMode != RetentionModeOff {
-		t.Fatalf("旧版关闭清理应映射为 off: %+v", legacyOff)
+	for _, ext := range []string{
+		`{"retention_enabled":true}`,
+		`{"retention_enabled":true,"retain_days":0}`,
+		`{"retention_enabled":true,"retain_days":-5}`,
+		`{"retention_enabled":true,"retain_days":"30"}`,
+		`{"retention_enabled":false,"retain_days":30}`,
+	} {
+		if bad := ParseNotifyPolicy(ext); bad.RetentionMode != RetentionModeOff {
+			t.Fatalf("旧版无效/关闭配置应关闭清理 %s -> %+v", ext, bad)
+		}
 	}
-	bad := ParseNotifyPolicy(`{"retention_mode":"weird"}`)
-	if bad.RetentionMode != RetentionModeOff {
-		t.Fatalf("非法清理模式应回落默认关闭: %+v", bad)
+	badMode := ParseNotifyPolicy(`{"retention_mode":"weird"}`)
+	if badMode.RetentionMode != RetentionModeOff {
+		t.Fatalf("非法清理模式应回落默认关闭: %+v", badMode)
 	}
 }
