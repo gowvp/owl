@@ -64,6 +64,9 @@ func TestZLMWebhookQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := <-captured
+	if got := request["general.mergeWriteMS"]; got != "50" {
+		t.Fatalf("general.mergeWriteMS = %v，期望 50", got)
+	}
 	for _, path := range []string{"on_play", "on_publish", "on_stream_none_reader", "on_stream_not_found", "on_record_mp4", "on_stream_changed", "on_server_keepalive", "on_server_started"} {
 		verifyWebhookURL(t, request["hook."+path], path)
 	}

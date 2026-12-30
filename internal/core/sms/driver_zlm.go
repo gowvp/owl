@@ -188,12 +188,12 @@ func (d *ZLMDriver) Setup(ctx context.Context, ms *MediaServer, webhookURL strin
 		// protocol.add_mute_audio=0: 无音频时不插静音帧, 免去等待音频同步的额外延迟。
 		// rtp.lowLatency=1/rtsp.lowLatency=1: 开启 ZLM 自身的低延迟标志, 关闭 RTP 累积缓冲策略。
 		// general.unready_frame_cache=50: 流未 ready 期间最多缓 50 帧(约 2 秒), 避免冷启动积压过多历史帧。
-		// general.mergeWriteMS=100: 写合并控制在 100ms, 平衡 TCP 发包碎片与延迟(默认 300ms 偏高)。
+		// general.mergeWriteMS=50: 监控直播优先降低合并发送带来的等待时间。
 		ProtocolAddMuteAudio:     new("0"),
 		RtpLowLatency:            new("1"),
 		RtspLowLatency:           new("1"),
 		GeneralUnreadyFrameCache: new("50"),
-		GeneralMergeWriteMS:      new("100"),
+		GeneralMergeWriteMS:      new("50"),
 		GeneralListenIP:          new("0.0.0.0"),
 
 		// 录像配置
