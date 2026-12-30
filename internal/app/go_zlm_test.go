@@ -67,6 +67,10 @@ enable=0
 		t.Fatalf("management API not ready: HTTP %d, code %d, decode error %v", resp.StatusCode, result.Code, decodeErr)
 	}
 
+	if got := result.Data[0]["rtc.maxRtpCacheSize"]; got != "512" {
+		t.Fatalf("Go-ZLM 默认 WebRTC 重传缓存 = %v，期望 512", got)
+	}
+
 	shutdown()
 	done := make(chan error, 1)
 	go func() { done <- server.Wait() }()
