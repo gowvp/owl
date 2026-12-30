@@ -1,8 +1,8 @@
 package api
 
 import (
-	"context"
 	"fmt"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gowvp/owl/internal/conf"
@@ -22,8 +22,9 @@ type GBAlarmAPI struct {
 
 // NewGBAlarmCore 创建报警事件领域核心，并注册 GB28181 报警事件分发函数。
 // 分发函数（gbs.SetAlarmFunc，与 internal/notify 的广播注入同模式）：
-// 解析国标设备编码对应的平台设备 ID（失败不阻断，DID 留空）→ 入库 gb_alarms →
-// 经 WebSocket 向用户端广播报警通知（9.4「将报警信息及时分发给相应的用户终端」）。
+// 解析报警源编码对应的平台设备与可读名称（直连设备或 NVR 子通道，失败不阻断，DID 留空）→
+// 入库 gb_alarms → 站内弹窗（WebSocket）与 Webhook（设备推送机器人）分别按报警级别策略通知
+// （9.4「将报警信息及时分发给相应的用户终端」）。返回值第二个函数为停机清理（停止保留清理、排空入库队列）。
 func NewGBAlarmCore(db *gorm.DB, bc *conf.Bootstrap) (gbalarm.Core, func()) {
 	// 全局开关 orm.EnabledAutoMigrate 默认 false 且 owl 从未开启（既有表来自镜像内置库/
 	// 历史迁移），照搬开关会让 gb_alarms 永远建不出来。此处对本核心强制迁移：
@@ -31,36 +32,32 @@ func NewGBAlarmCore(db *gorm.DB, bc *conf.Bootstrap) (gbalarm.Core, func()) {
 	store := gbalarmdb.NewDB(db).AutoMigrate(true)
 	core := gbalarm.NewCore(store)
 
+	// 报警通知策略存在 metadatas.gb_alarm_notify，默认全部级别通知、同类 10 秒合并；
+	// 短 TTL 缓存（10 秒）避免每条报警都查库，前端保存后最多 10 秒生效。
+	policyStore := newAlarmPolicyStore(db, 10*time.Second)
+	// 站内弹窗（WebSocket）与 Webhook（设备推送机器人）分别按级别策略过滤通知；
+	// Webhook 仍受设备推送配置里的「国标报警」总开关与机器人地址约束。
+	notifier := newAlarmNotifier(policyStore.Get, notify.IPCInfo, func(msg string) { notify.Robot(notify.GBAlarm, msg) })
+
+	// 异步入库队列：按设备上报顺序串行写库，但 SIP 回调会等待「本条已写入数据库」的确认，
+	// 返回 nil 仅当数据库提交成功；写库失败/队列满/确认超时都返回错误，
+	// SIP 层据此回送 Result=ERROR，设备按 9.4 重发，不会静默丢告警。
+	queue := newAlarmPersistQueue(core, db, notifier, alarmQueueSize)
+	setAlarmPersistQueueForShutdown(queue)
+
 	gbs.SetAlarmFunc(func(ev *gbs.AlarmEvent) error {
-		did := ""
-		var dev struct {
-			ID string `gorm:"column:id"`
+		if err := queue.enqueue(ev); err != nil {
+			return fmt.Errorf("报警事件未保存: %w", err)
 		}
-		if err := db.Table("devices").Select("id").Where("device_id = ?", ev.DeviceID).Take(&dev).Error; err == nil {
-			did = dev.ID
-		}
-		alarm, err := core.CreateGBAlarm(context.Background(), &gbalarm.CreateGBAlarmInput{
-			DID:            did,
-			DeviceID:       ev.DeviceID,
-			AlarmPriority:  ev.AlarmPriority,
-			AlarmTime:      ev.AlarmTime,
-			AlarmMethod:    ev.AlarmMethod,
-			Longitude:      ev.Longitude,
-			Latitude:       ev.Latitude,
-			AlarmType:      ev.AlarmType,
-			AlarmTypeParam: ev.AlarmTypeParam,
-			SN:             ev.SN,
-		})
-		if err != nil {
-			return err
-		}
-		msg := fmt.Sprintf("国标报警：设备 %s 级别 %s 方式 %s 时间 %s",
-			alarm.DeviceID, alarm.AlarmPriority, alarm.AlarmMethod, alarm.AlarmTime)
-		notify.IPCInfo(msg, alarm.DeviceID, "")
-		notify.Robot(notify.GBAlarm, msg)
 		return nil
 	})
-	return core, core.StartRetention()
+
+	stopRetention := core.StartRetention()
+	// 停机：先停止保留清理任务并排空报警入库队列（已接收未写库的告警必须在进程退出前落库）
+	return core, func() {
+		stopRetention()
+		closeAlarmPersistQueueForShutdown()
+	}
 }
 
 // NewGBAlarmAPI 创建报警事件 API
