@@ -69,6 +69,26 @@ class PlayerBundleTests(unittest.TestCase):
             for name, data in files.items():
                 self.assertEqual((assets / name).read_bytes(), data)
 
+    def test_backend_only_release_reuses_verified_web(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            assets = root / "assets"
+            assets.mkdir()
+
+            def pinned(tag, archive):
+                self.assertEqual(tag, "v1.6.12")
+                with zipfile.ZipFile(archive, "w") as package:
+                    package.writestr("www/index.html", "verified")
+                    package.writestr("www/favicon.ico", "icon")
+                return {"tag": tag}
+
+            with (patch.dict(os.environ, {"OWL_BUILD_VERSION": "v1.6.13"}),
+                  patch.object(build, "pinned_web_asset", side_effect=pinned)):
+                with self.assertRaisesRegex(ValueError, "requires its exact"):
+                    build.download_web_frontend(SimpleNamespace(web_tag="latest"), root, assets)
+                self.assertEqual(build.download_web_frontend(SimpleNamespace(web_tag=None), root, assets),
+                                 {"tag": "v1.6.12"})
+
     def test_pinned_web_release_fail_closed(self):
         tag = "v1.6.12"
         sha = "1" * 40

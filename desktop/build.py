@@ -130,9 +130,11 @@ def download_web_frontend(args, tmp, assets):
     """Reuse the upstream Release www.zip byte-for-byte; no frontend rebuild."""
     archive = tmp / "www.zip"
     version = os.getenv("OWL_BUILD_VERSION") or git("describe", "--tags", "--exact-match", default="")
-    tag = args.web_tag or (version if version in REQUIRE_WEB_PIN else "latest")
-    if version in REQUIRE_WEB_PIN and tag != version:
-        raise ValueError(f"Owl {version} requires its exact versioned Web package")
+    # Backend-only releases reuse the unchanged, verified Web package.
+    required_tag = "v1.6.12" if version == "v1.6.13" else (version if version in REQUIRE_WEB_PIN else None)
+    tag = args.web_tag or required_tag or "latest"
+    if required_tag and tag != required_tag:
+        raise ValueError(f"Owl {version} requires its exact versioned Web package {required_tag}")
     if tag in REQUIRE_WEB_PIN or tag in WEB_RELEASE_PINS:
         source = pinned_web_asset(tag, archive)
     else:

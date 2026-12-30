@@ -78,7 +78,7 @@ jobs:
     env:
       OWL_GITHUB_TOKEN: ${{ github.token }}
       # Releases with a versioned Web package use that exact version, not the moving latest.
-      OWL_WEB_TAG: ${{ contains(fromJSON('["v1.6.0","v1.6.8","v1.6.9","v1.6.10","v1.6.11","v1.6.12"]'), (github.event.release.tag_name || inputs.release_tag || (github.ref_type == 'tag' && github.ref_name))) && (github.event.release.tag_name || inputs.release_tag || (github.ref_type == 'tag' && github.ref_name)) || 'latest' }}
+      OWL_WEB_TAG: ${{ (github.event.release.tag_name || inputs.release_tag || (github.ref_type == 'tag' && github.ref_name)) == 'v1.6.13' && 'v1.6.12' || contains(fromJSON('["v1.6.0","v1.6.8","v1.6.9","v1.6.10","v1.6.11","v1.6.12"]'), (github.event.release.tag_name || inputs.release_tag || (github.ref_type == 'tag' && github.ref_name))) && (github.event.release.tag_name || inputs.release_tag || (github.ref_type == 'tag' && github.ref_name)) || 'latest' }}
       OWL_BUILD_VERSION: ${{ github.event.release.tag_name || inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
     steps:
       - uses: actions/checkout@v4
