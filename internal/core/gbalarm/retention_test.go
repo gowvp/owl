@@ -32,9 +32,13 @@ type retentionAggregate struct {
 
 func (s retentionAggregate) GBAlarm() GBAlarmStorer { return s.store }
 
+func defaultRetentionCutoff(now time.Time) (time.Time, bool) {
+	return DefaultNotifyPolicy().RetentionCutoff(now)
+}
+
 func TestRetentionTickerRetriesAndStops(t *testing.T) {
-	if retentionInterval != time.Hour || retentionPeriod != 100*24*time.Hour {
-		t.Fatal("wrong retention schedule")
+	if retentionInterval != time.Hour {
+		t.Fatal("wrong retention interval")
 	}
 	store := &retentionStore{cutoffs: make(chan time.Time, 2)}
 	core := NewCore(retentionAggregate{store: store})
@@ -42,7 +46,7 @@ func TestRetentionTickerRetriesAndStops(t *testing.T) {
 	defer cancel()
 	ticks := make(chan time.Time, 2)
 	done := make(chan struct{})
-	go func() { defer close(done); core.runRetention(ctx, ticks) }()
+	go func() { defer close(done); core.runRetention(ctx, ticks, defaultRetentionCutoff) }()
 	now := time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)
 	for _, at := range []time.Time{now, now.Add(time.Hour)} {
 		ticks <- at
@@ -66,7 +70,7 @@ func TestRetentionTickerRetriesAndStops(t *testing.T) {
 		t.Fatal("wrong attempts")
 	}
 	// Real lifecycle cleanup is idempotent and does not require a tick.
-	stop := core.StartRetention()
+	stop := core.StartRetention(defaultRetentionCutoff)
 	stop()
 	stop()
 }
@@ -89,7 +93,7 @@ func TestRetentionCancelsActiveDatabaseWork(t *testing.T) {
 	ticks := make(chan time.Time, 1)
 	ticks <- time.Now()
 	done := make(chan struct{})
-	go func() { defer close(done); core.runRetention(ctx, ticks) }()
+	go func() { defer close(done); core.runRetention(ctx, ticks, defaultRetentionCutoff) }()
 	select {
 	case <-store.started:
 	case <-time.After(time.Second):
@@ -101,4 +105,27 @@ func TestRetentionCancelsActiveDatabaseWork(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("cleanup not canceled")
 	}
+}
+
+// 策略关闭时跳过清理，不调用数据库删除
+func TestRetentionSkipsWhenDisabled(t *testing.T) {
+	store := &retentionStore{cutoffs: make(chan time.Time, 1)}
+	core := NewCore(retentionAggregate{store: store})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ticks := make(chan time.Time, 1)
+	done := make(chan struct{})
+	policy := DefaultNotifyPolicy()
+	policy.RetentionMode = RetentionModeOff
+	go func() {
+		defer close(done)
+		core.runRetention(ctx, ticks, func(now time.Time) (time.Time, bool) { return policy.RetentionCutoff(now) })
+	}()
+	ticks <- time.Now()
+	time.Sleep(20 * time.Millisecond)
+	if store.calls.Load() != 0 {
+		t.Fatal("关闭清理时不得调用数据库删除")
+	}
+	cancel()
+	<-done
 }

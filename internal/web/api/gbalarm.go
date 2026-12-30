@@ -52,7 +52,10 @@ func NewGBAlarmCore(db *gorm.DB, bc *conf.Bootstrap) (gbalarm.Core, func()) {
 		return nil
 	})
 
-	stopRetention := core.StartRetention()
+	// 历史告警每小时按策略清理（关闭/保留最近 N 天/清理指定日期之前）
+	stopRetention := core.StartRetention(func(now time.Time) (time.Time, bool) {
+		return policyStore.Get().RetentionCutoff(now)
+	})
 	// 停机：先停止保留清理任务并排空报警入库队列（已接收未写库的告警必须在进程退出前落库）
 	return core, func() {
 		stopRetention()

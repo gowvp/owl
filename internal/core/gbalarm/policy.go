@@ -14,6 +14,15 @@ const NotifyPolicyID = "gb_alarm_notify"
 // PriorityUnknown 未分级：设备未填写 AlarmPriority 或取值不在 1~4 之间时归入该级别。
 const PriorityUnknown = "unknown"
 
+// 历史告警清理模式。
+const (
+	RetentionModeOff    = "off"    // 不自动清理
+	RetentionModeDays   = "days"   // 保留最近 N 天
+	RetentionModeBefore = "before" // 清理指定日期（YYYY-MM-DD）00:00 之前的记录
+	// DefaultRetentionDays 默认保留天数（沿用原有 100 天保留清理策略）
+	DefaultRetentionDays = 100
+)
+
 // AllPriorities 默认允许通知的全部级别（1~4 与未分级）
 func AllPriorities() []string { return []string{"1", "2", "3", "4", PriorityUnknown} }
 
@@ -39,15 +48,51 @@ type NotifyPolicy struct {
 	// QuietStart/QuietEnd 免打扰时段 "HH:MM"（跨午夜支持），二者为空表示不启用
 	QuietStart string `json:"quiet_start"`
 	QuietEnd   string `json:"quiet_end"`
+	// RetentionMode 历史告警清理模式：off 关闭 / days 保留最近 N 天 / before 清理指定日期之前；
+	// 默认 days + 100 天（与原有保留清理策略一致），由每小时清理任务按此策略执行。
+	RetentionMode string `json:"retention_mode"`
+	// RetentionDays 保留最近天数（RetentionMode=days 生效）
+	RetentionDays int `json:"retention_days"`
+	// RetentionBefore 清理截止日期 YYYY-MM-DD（RetentionMode=before 生效，清理该日 00:00 之前的记录）
+	RetentionBefore string `json:"retention_before"`
 }
 
-// DefaultNotifyPolicy 默认策略：站内与 webhook 均通知全部级别、同类 10 秒合并、不设免打扰。
+// DefaultNotifyPolicy 默认策略：站内与 webhook 均通知全部级别、同类 10 秒合并、不设免打扰；
+// 历史告警默认按保留最近 100 天清理（沿用原有保留策略）。
 func DefaultNotifyPolicy() NotifyPolicy {
 	return NotifyPolicy{
-		Enabled:       true,
-		Site:          NotifyChannel{Priorities: AllPriorities()},
-		Webhook:       NotifyChannel{Priorities: AllPriorities()},
-		DedupeSeconds: 10,
+		Enabled:         true,
+		Site:            NotifyChannel{Priorities: AllPriorities()},
+		Webhook:         NotifyChannel{Priorities: AllPriorities()},
+		DedupeSeconds:   10,
+		RetentionMode:   RetentionModeDays,
+		RetentionDays:   DefaultRetentionDays,
+		RetentionBefore: "",
+	}
+}
+
+// RetentionCutoff 按清理策略计算本轮清理的截止时间（严格早于该时间的告警会被删除）。
+// ok=false 表示本轮不清理：模式为关闭、天数<=0、日期为空/非法，或选择了未来日期
+// （未来日期若不拦截，会把当前所有告警一次删光）。
+func (p NotifyPolicy) RetentionCutoff(now time.Time) (cutoff time.Time, ok bool) {
+	switch p.RetentionMode {
+	case RetentionModeDays:
+		if p.RetentionDays <= 0 {
+			return time.Time{}, false
+		}
+		return now.Add(-time.Duration(p.RetentionDays) * 24 * time.Hour), true
+	case RetentionModeBefore:
+		date := strings.TrimSpace(p.RetentionBefore)
+		if date == "" {
+			return time.Time{}, false
+		}
+		t, err := time.ParseInLocation("2006-01-02", date, now.Location())
+		if err != nil || t.After(now) {
+			return time.Time{}, false
+		}
+		return t, true
+	default:
+		return time.Time{}, false
 	}
 }
 
@@ -127,6 +172,40 @@ func ParseNotifyPolicy(ext string) NotifyPolicy {
 	}
 	if v, ok := raw["quiet_end"]; ok {
 		_ = json.Unmarshal(v, &out.QuietEnd)
+	}
+	if v, ok := raw["retention_mode"]; ok {
+		var mode string
+		if json.Unmarshal(v, &mode) == nil {
+			switch mode {
+			case RetentionModeOff, RetentionModeDays, RetentionModeBefore:
+				out.RetentionMode = mode
+			}
+		}
+	} else if v, ok := raw["retention_enabled"]; ok {
+		// 兼容旧版字段：retention_enabled/retain_days（旧设置曾用开关+天数）
+		var enabled bool
+		if json.Unmarshal(v, &enabled) == nil {
+			if enabled {
+				days := out.RetentionDays
+				if rv, ok := raw["retain_days"]; ok {
+					_ = json.Unmarshal(rv, &days)
+				}
+				if days > 0 {
+					out.RetentionMode = RetentionModeDays
+					out.RetentionDays = days
+				} else {
+					out.RetentionMode = RetentionModeOff
+				}
+			} else {
+				out.RetentionMode = RetentionModeOff
+			}
+		}
+	}
+	if v, ok := raw["retention_days"]; ok {
+		_ = json.Unmarshal(v, &out.RetentionDays)
+	}
+	if v, ok := raw["retention_before"]; ok {
+		_ = json.Unmarshal(v, &out.RetentionBefore)
 	}
 	if out.DedupeSeconds < 0 {
 		out.DedupeSeconds = 0
