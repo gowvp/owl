@@ -19,8 +19,10 @@ const (
 	RetentionModeOff    = "off"    // 不自动清理
 	RetentionModeDays   = "days"   // 保留最近 N 天
 	RetentionModeBefore = "before" // 清理指定日期（YYYY-MM-DD）00:00 之前的记录
-	// DefaultRetentionDays 默认保留天数（沿用原有 100 天保留清理策略）
+	// DefaultRetentionDays 选择「按天数」时的默认保留天数（沿用原有 100 天保留策略）
 	DefaultRetentionDays = 100
+	// MaxRetentionDays 保留天数上限，防止超大数据导致时间计算溢出/误删
+	MaxRetentionDays = 3650
 )
 
 // AllPriorities 默认允许通知的全部级别（1~4 与未分级）
@@ -49,7 +51,7 @@ type NotifyPolicy struct {
 	QuietStart string `json:"quiet_start"`
 	QuietEnd   string `json:"quiet_end"`
 	// RetentionMode 历史告警清理模式：off 关闭 / days 保留最近 N 天 / before 清理指定日期之前；
-	// 默认 days + 100 天（与原有保留清理策略一致），由每小时清理任务按此策略执行。
+	// 默认 off：必须管理员在设置中显式开启清理才会删除旧告警，避免升级后自动删数据。
 	RetentionMode string `json:"retention_mode"`
 	// RetentionDays 保留最近天数（RetentionMode=days 生效）
 	RetentionDays int `json:"retention_days"`
@@ -58,14 +60,15 @@ type NotifyPolicy struct {
 }
 
 // DefaultNotifyPolicy 默认策略：站内与 webhook 均通知全部级别、同类 10 秒合并、不设免打扰；
-// 历史告警默认按保留最近 100 天清理（沿用原有保留策略）。
+// 历史告警清理默认关闭（retention_mode=off），避免未配置的实例自动删除旧告警；
+// 管理员显式选择按天数时使用默认 100 天。
 func DefaultNotifyPolicy() NotifyPolicy {
 	return NotifyPolicy{
 		Enabled:         true,
 		Site:            NotifyChannel{Priorities: AllPriorities()},
 		Webhook:         NotifyChannel{Priorities: AllPriorities()},
 		DedupeSeconds:   10,
-		RetentionMode:   RetentionModeDays,
+		RetentionMode:   RetentionModeOff,
 		RetentionDays:   DefaultRetentionDays,
 		RetentionBefore: "",
 	}
@@ -77,7 +80,7 @@ func DefaultNotifyPolicy() NotifyPolicy {
 func (p NotifyPolicy) RetentionCutoff(now time.Time) (cutoff time.Time, ok bool) {
 	switch p.RetentionMode {
 	case RetentionModeDays:
-		if p.RetentionDays <= 0 {
+		if p.RetentionDays <= 0 || p.RetentionDays > MaxRetentionDays {
 			return time.Time{}, false
 		}
 		return now.Add(-time.Duration(p.RetentionDays) * 24 * time.Hour), true
@@ -203,6 +206,12 @@ func ParseNotifyPolicy(ext string) NotifyPolicy {
 	}
 	if v, ok := raw["retention_days"]; ok {
 		_ = json.Unmarshal(v, &out.RetentionDays)
+	}
+	// 归一化天数：0/负数或超上限都不允许落成危险清理条件
+	if out.RetentionDays <= 0 {
+		out.RetentionDays = DefaultRetentionDays
+	} else if out.RetentionDays > MaxRetentionDays {
+		out.RetentionDays = MaxRetentionDays
 	}
 	if v, ok := raw["retention_before"]; ok {
 		_ = json.Unmarshal(v, &out.RetentionBefore)

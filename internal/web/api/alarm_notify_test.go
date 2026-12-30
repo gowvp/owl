@@ -259,3 +259,42 @@ func TestResolveAlarmSourceByChannel(t *testing.T) {
 		t.Fatalf("未知编码应返回空，实际 did=%q name=%q", did, name)
 	}
 }
+
+// TestAlarmPolicyStoreCleanupCutoff 清理任务绕过 TTL 读取最新策略；读配置失败时跳过本轮清理
+func TestAlarmPolicyStoreCleanupCutoff(t *testing.T) {
+	db := alarmTestDB(t)
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.Local)
+	s := newAlarmPolicyStore(db, time.Hour)
+	// 无策略记录：默认关闭清理
+	if _, ok := s.CleanupCutoff(now); ok {
+		t.Fatal("默认策略不应执行清理")
+	}
+	// 写入按天数策略：即使 TTL 未过期也必须立即读到最新策略
+	if err := db.Create(&metadata.Metadata{ID: gbalarm.NotifyPolicyID, Ext: `{"retention_mode":"days","retention_days":30}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if cutoff, ok := s.CleanupCutoff(now); !ok || !cutoff.Equal(now.Add(-30*24*time.Hour)) {
+		t.Fatalf("应绕过 TTL 读取最新清理策略: %v %v", cutoff, ok)
+	}
+	// 切换为按指定日期
+	if err := db.Model(&metadata.Metadata{}).Where("id = ?", gbalarm.NotifyPolicyID).Update("ext", `{"retention_mode":"before","retention_before":"2026-12-01"}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if cutoff, ok := s.CleanupCutoff(now); !ok || !cutoff.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)) {
+		t.Fatalf("按日期截止时间错误: %v %v", cutoff, ok)
+	}
+	// 切换为关闭：立即停止清理
+	if err := db.Model(&metadata.Metadata{}).Where("id = ?", gbalarm.NotifyPolicyID).Update("ext", `{"retention_mode":"off"}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.CleanupCutoff(now); ok {
+		t.Fatal("关闭清理后不得再执行")
+	}
+	// 读取配置失败（metadatas 表缺失）：跳过清理，不得回落默认/旧策略
+	if err := db.Migrator().DropTable(new(metadata.Metadata)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.CleanupCutoff(now); ok {
+		t.Fatal("读取策略失败时不得执行清理")
+	}
+}

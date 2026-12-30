@@ -33,7 +33,10 @@ type retentionAggregate struct {
 func (s retentionAggregate) GBAlarm() GBAlarmStorer { return s.store }
 
 func defaultRetentionCutoff(now time.Time) (time.Time, bool) {
-	return DefaultNotifyPolicy().RetentionCutoff(now)
+	p := DefaultNotifyPolicy()
+	p.RetentionMode = RetentionModeDays
+	p.RetentionDays = DefaultRetentionDays
+	return p.RetentionCutoff(now)
 }
 
 func TestRetentionTickerRetriesAndStops(t *testing.T) {

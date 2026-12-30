@@ -31,13 +31,10 @@ func (c Core) PurgeBefore(ctx context.Context, cutoff time.Time) (int64, error) 
 	}
 }
 
-// PurgeExpired 按默认保留策略（保留最近 100 天）清理，保留给默认策略调用与测试使用。
+// PurgeExpired 按默认保留天数（100 天）清理，保留给底层存储测试与兼容调用使用；
+// 定时任务不走这里，而是通过 StartRetention + 策略截止时间决定是否清理。
 func (c Core) PurgeExpired(ctx context.Context, now time.Time) (int64, error) {
-	cutoff, ok := DefaultNotifyPolicy().RetentionCutoff(now)
-	if !ok {
-		return 0, nil
-	}
-	return c.PurgeBefore(ctx, cutoff)
+	return c.PurgeBefore(ctx, now.Add(-DefaultRetentionDays*24*time.Hour))
 }
 
 // StartRetention 启动每小时清理任务；cutoff 回调根据当前清理策略（关闭/按天数/按日期）

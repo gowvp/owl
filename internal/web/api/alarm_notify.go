@@ -33,7 +33,9 @@ func newAlarmPolicyStore(db *gorm.DB, ttl time.Duration) *alarmPolicyStore {
 	return s
 }
 
-func (s *alarmPolicyStore) reloadLocked() {
+// reloadLocked 从 metadatas 读取策略；返回 true 表示读取成功或确认未配置（可安全使用策略），
+// 返回 false 表示读取失败（调用方不得据此执行任何删除）。
+func (s *alarmPolicyStore) reloadLocked() bool {
 	row := struct {
 		Ext string `gorm:"column:ext"`
 	}{}
@@ -42,13 +44,16 @@ func (s *alarmPolicyStore) reloadLocked() {
 	case err == nil:
 		s.policy = gbalarm.ParseNotifyPolicy(row.Ext)
 	case errors.Is(err, gorm.ErrRecordNotFound):
-		// 未配置策略：保持默认（全部级别通知）
+		// 未配置策略：回落默认（通知全部级别、历史清理默认关闭）
 		s.policy = gbalarm.DefaultNotifyPolicy()
 	default:
 		// 读配置失败（库不可用/表缺失等）：通知侧保持上一次策略（初始为默认）
 		slog.Warn("读取报警通知策略失败，保留上一次策略", "err", err)
+		s.loadedAt = time.Now()
+		return false
 	}
 	s.loadedAt = time.Now()
+	return true
 }
 
 // Get 返回当前策略（TTL 过期后重新读取，前端保存设置后最多一个 TTL 延迟生效）
@@ -59,6 +64,18 @@ func (s *alarmPolicyStore) Get() gbalarm.NotifyPolicy {
 		s.reloadLocked()
 	}
 	return s.policy
+}
+
+// CleanupCutoff 供每小时清理任务使用：绕过 TTL 直接读取最新策略，
+// 避免刚切换为「不自动清理」仍被旧缓存触发删除；
+// 读取配置失败时返回 false 跳过本轮，绝不拿默认或旧策略去删数据。
+func (s *alarmPolicyStore) CleanupCutoff(now time.Time) (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.reloadLocked() {
+		return time.Time{}, false
+	}
+	return s.policy.RetentionCutoff(now)
 }
 
 // alarmNotifier 把设备高频报警按通道分别合并为窗口内最多一条通知。
