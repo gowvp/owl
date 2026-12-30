@@ -346,6 +346,16 @@ In **Settings → Webhook**, choose online and/or offline events, paste a group 
 
 The server stores credentials in `[DevicePush]` in `configs/config.toml`. Protect this file. Only administrators can manage these settings. GB28181 and ONVIF device transitions use the same events as WebSocket notifications. Each bot has a bounded in-memory queue. No delivery records are stored in the database. Failed deliveries and excess events are dropped without retries. The separate alarm webhook settings below are unchanged.
 
+## GB28181 alarm notification settings
+
+In **Settings → Notifications** (also reachable from the **Notify Settings** button on the GB28181 alarms page), administrators can configure notification levels separately for **in-site popups** (WebSocket) and **Webhook notifications** (device-push robots):
+
+- Levels follow GB/T 28181-2022 `AlarmPriority` (level 1–4); when a device sends no priority or an invalid value it is grouped as *Unclassified*. Unchecked levels are stored without notification (visible under Alerts → GB28181 alarms).
+- Most NVR motion detection and video occlusion events are reported as **level 4**; unchecking level 4 silences them.
+- In-site and Webhook levels are configured independently; Webhook delivery is also bounded by the **GB alarm** master switch and bot URLs under **Settings → Webhook**.
+- Shared options: muted alarm types (method + type), dedupe window in seconds, and quiet hours.
+- The policy is stored in the `metadatas` row `gb_alarm_notify` (JSON) and takes effect within about 10 seconds after saving.
+
 ## Webhook Alert Push & Receive
 
 GoWVP supports pushing alert events to external systems via HTTP Webhook, and receiving pushes from other GoWVP instances for **master-slave cascading** deployments.
