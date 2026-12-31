@@ -3,9 +3,7 @@ package ipcdb
 import (
 	"context"
 	"strconv"
-	"strings"
 
-	"github.com/gowvp/owl/internal/core/bz"
 	"github.com/gowvp/owl/internal/core/ipc"
 	"github.com/ixugo/goddd/pkg/orm"
 	"github.com/ixugo/goddd/pkg/reason"
@@ -108,15 +106,16 @@ func (d ChannelDB) List(ctx context.Context, in *ipc.FindChannelInput) ([]*ipc.C
 	if in.DeviceID != "" {
 		db = db.Where("device_id = ?", in.DeviceID)
 	}
+	if in.ID != "" {
+		db = db.Where("id = ?", in.ID)
+	}
 	if in.Key != "" {
-		if strings.HasPrefix(in.Key, bz.IDPrefixGBChannel) ||
-			strings.HasPrefix(in.Key, bz.IDPrefixRTMP) ||
-			strings.HasPrefix(in.Key, bz.IDPrefixRTSP) {
-			db = db.Where("id = ?", in.Key)
-		} else {
-			db = db.Where("channel_id LIKE ? OR name LIKE ? OR app LIKE ? OR stream LIKE ?",
-				"%"+in.Key+"%", "%"+in.Key+"%", "%"+in.Key+"%", "%"+in.Key+"%")
-		}
+		// key 是统一模糊搜索：不再按 ch/mp/sp 前缀提前当内部 ID 精确匹配，
+		// 否则搜索包含 channel 等普通名称会被误判为 ID 查询；内部 ID 精确匹配单独走 id 参数
+		//（key 同时保留 id 精确匹配，兼容旧调用方按内部 ID 搜索）。
+		like := "%" + in.Key + "%"
+		db = db.Where("id = ? OR channel_id LIKE ? OR name LIKE ? OR app LIKE ? OR stream LIKE ?",
+			in.Key, like, like, like, like)
 	}
 	if in.IsOnline == "true" || in.IsOnline == "false" {
 		isOnline, _ := strconv.ParseBool(in.IsOnline)

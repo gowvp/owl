@@ -328,9 +328,14 @@ paths:
           description: 国标编码
           schema:
             type: string
+        - name: id
+          in: query
+          description: 内部通道 ID 精确查询
+          schema:
+            type: string
         - name: key
           in: query
-          description: 名称/国标编码 模糊搜索，id 精确搜索
+          description: 名称/国标编码/应用/流/内部 ID 模糊搜索
           schema:
             type: string
         - name: is_online
