@@ -291,3 +291,49 @@ func TestChannelEmptyID(t *testing.T) {
 		t.Fatal("Delete 空 ID 应返回错误")
 	}
 }
+
+// key 搜索不能再把 ch/mp/sp 前缀一律当内部 ID 精确查询；id 参数用于内部 ID 精确查询
+func TestChannelListKeySearchAndIDFilter(t *testing.T) {
+	s := testStore(t)
+	store := s.Channel()
+	ctx := context.Background()
+	seedChannel(t, store, "ch1_100", "dev_1", "north gate", ipc.TypeGB28181, "", "")
+	seedChannel(t, store, "ch1_200", "dev_1", "channel camera", ipc.TypeGB28181, "", "")
+	seedChannel(t, store, "mp_300", "dev_2", "lobby", ipc.TypeRTMP, "push", "stream-300")
+
+	// 名称包含 channel 的通道必须能通过 key=channel 搜到（不能因 ch 前缀被当成 id 精确查询）
+	items, total, err := store.List(ctx, &ipc.FindChannelInput{Key: "channel"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(items) != 1 || items[0].ID != "ch1_200" {
+		t.Fatalf("key=channel 应匹配名称包含 channel 的通道，实际 total=%d items=%+v", total, items)
+	}
+
+	// 普通文本搜索
+	items, total, err = store.List(ctx, &ipc.FindChannelInput{Key: "north"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(items) != 1 || items[0].ID != "ch1_100" {
+		t.Fatalf("key=north 应匹配名称，实际 total=%d items=%+v", total, items)
+	}
+
+	// key 仍兼容旧调用方按内部 ID 精确查询
+	items, total, err = store.List(ctx, &ipc.FindChannelInput{Key: "ch1_100"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(items) != 1 || items[0].ID != "ch1_100" {
+		t.Fatalf("key=ch1_100 应命中内部 ID，实际 total=%d", total)
+	}
+
+	// id 参数用于精确内部 ID 查询
+	items, total, err = store.List(ctx, &ipc.FindChannelInput{ID: "mp_300"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(items) != 1 || items[0].ID != "mp_300" {
+		t.Fatalf("id=mp_300 应精确命中，实际 total=%d items=%+v", total, items)
+	}
+}
