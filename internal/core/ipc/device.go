@@ -11,6 +11,9 @@ import (
 	"github.com/jinzhu/copier"
 )
 
+// allDeviceChannelsLimit 设备通道列表单次拉取上限（与 goddd PagerFilter.Limit 的最大值一致）
+const allDeviceChannelsLimit = 10000
+
 // DeviceStorer Instantiation interface
 type DeviceStorer interface {
 	WithTx(orm.Tx) (DeviceStorer, error)
@@ -29,9 +32,10 @@ func (c Core) ListChannelsForDevice(ctx context.Context, in *FindDeviceInput) ([
 	}
 
 	for _, item := range items {
-		const size = 5
 		childInput := &FindChannelInput{
-			Size:    size,
+			// 返回设备下全部通道（PagerFilter.Limit 上限 10000）；
+			// 原固定 5 条会让设备录像等页面只能看到前 5 个通道，其余通道无法选择。
+			Size:    allDeviceChannelsLimit,
 			DID:     item.ID,
 			Key:     in.Key,
 			OrderBy: "created_at ASC",
