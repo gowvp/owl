@@ -2,19 +2,57 @@ openapi: 3.1.0
 info:
   title: 国标报警
   version: 1.6.0
-  description: 2026-12-16 更新。成功直接返回实体，失败使用 HTTP 状态码、reason、msg 和可选 trace_id。报警记录以平台接收时间 created_at 为准，默认保留 100 天；每小时分批自动清理严格超过保留期的记录。
+  description: >-
+    2026-12-31 更新。成功直接返回实体，失败使用 HTTP 状态码、reason、msg 和可选 trace_id。
+    报警记录以平台接收时间 created_at 为准，包含设备上报的报警描述 alarm_description（如 Local Channel05 Motion）。
+    列表筛选 alarm_priority=unknown 表示未分级（设备未上报 AlarmPriority 或取值不在 1~4）。
+    历史告警清理默认不自动清理（retention_mode=off）；可在报警通知设置（metadata gb_alarm_notify）中显式选择
+    保留最近 N 天（retention_mode=days，retention_days 范围 1~3650，默认 100）或清理指定日期 00:00 之前
+    （retention_mode=before，retention_before=YYYY-MM-DD）；每小时分批清理，读取策略失败、非法配置或未来日期时跳过。
+    兼容旧版 retention_enabled/retain_days（仅显式 enabled=true 且天数有效才启用，仅 retain_days 不启用清理）。
 paths:
   /alarms:
     get:
       tags:
       - admin/国标报警
       summary: 国标报警列表
+      description: 按时间范围/设备/方式/级别筛选报警事件；返回 items（含 alarm_description 等字段）和 total。
       responses:
         '200':
           description: 成功
         default:
           description: 失败，返回 reason、msg 和可选 trace_id
       parameters:
+      - name: page
+        in: query
+        schema:
+          type: integer
+          default: 1
+      - name: size
+        in: query
+        schema:
+          type: integer
+          default: 20
+      - name: did
+        in: query
+        schema:
+          type: string
+        description: 平台设备 ID（devices.id）
+      - name: device_id
+        in: query
+        schema:
+          type: string
+        description: 报警源国标编码（设备编码或 NVR 通道编码）
+      - name: alarm_method
+        in: query
+        schema:
+          type: string
+        description: 报警方式：1 电话 2 设备 3 短信 4 GPS 5 视频 6 设备故障 7 其他
+      - name: alarm_priority
+        in: query
+        schema:
+          type: string
+        description: 报警级别 1~4；unknown 表示未分级（设备未填或取值不在 1~4）
       - name: start_at
         in: query
         schema:
@@ -53,3 +91,21 @@ paths:
           deprecated: true
           description: v1.6.0 起弃用，仍可使用。请改为 end_at
         deprecated: true
+  /alarms/{id}:
+    get:
+      tags:
+      - admin/国标报警
+      summary: 国标报警详情
+      description: 返回单条报警记录（含 alarm_description、alarm_type、alarm_type_param 等字段）。
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        '200':
+          description: 成功
+        default:
+          description: 失败，返回 reason、msg 和可选 trace_id

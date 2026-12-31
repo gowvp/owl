@@ -52,7 +52,12 @@ func (d GBAlarmDB) List(ctx context.Context, in *gbalarm.ListGBAlarmInput) ([]*g
 		db = db.Where("alarm_method = ?", in.AlarmMethod)
 	}
 	if in.AlarmPriority != "" {
-		db = db.Where("alarm_priority = ?", in.AlarmPriority)
+		if in.AlarmPriority == gbalarm.PriorityUnknown {
+			// unknown 表示未分级：筛选设备未填或取值不在 1~4 的记录
+			db = db.Where("alarm_priority NOT IN ?", []string{"1", "2", "3", "4"})
+		} else {
+			db = db.Where("alarm_priority = ?", in.AlarmPriority)
+		}
 	}
 	if !in.StartAt.IsZero() && !in.EndAt.IsZero() {
 		db = db.Where("created_at >= ? AND created_at <= ?", in.StartAt.Time, in.EndAt.Time)
